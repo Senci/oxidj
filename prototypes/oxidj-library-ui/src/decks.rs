@@ -267,11 +267,18 @@ impl DeckTrack {
         }
     }
 
-    /// Track BPM at `ms`: the constant fit when the grid is constant, else
-    /// the local beat length.
+    /// Track BPM at `ms`: use the constant fit, including the coarser
+    /// quantization of computed beat times, else the local beat length.
+    /// This display tolerance does not relax SYNC's stricter grid gate.
     pub(crate) fn bpm_at(&self, ms: f64) -> Option<f64> {
         match self.fit {
-            Some(fit) if fit.constant() => Some(fit.bpm()),
+            Some(fit)
+                if fit.constant()
+                    || (matches!(self.grid, Some((_, GridSource::Computed)))
+                        && fit.residual_ms <= 10.0) =>
+            {
+                Some(fit.bpm())
+            }
             _ => beat_len_at(self.beat_grid()?, ms).map(|len| 60_000.0 / len),
         }
     }

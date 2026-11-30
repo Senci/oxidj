@@ -206,6 +206,36 @@ fn close(a: f32, b: f32) -> bool {
 }
 
 #[test]
+fn long_deck_notice_does_not_overlap_audio_status_at_800() {
+    let (root, db) = catalog_root("status-overlap");
+    let mut shell = Shell::new(&db, 800.0);
+    shell.app.notice = format!(
+        "Loaded {} to deck B",
+        "Synthetic 124 BPM click track ".repeat(4)
+    );
+    let audio_status = shell.app.decks.status().0.to_string();
+    let out = shell.frame(vec![], Default::default());
+    let painted_text = |label: &str| {
+        out.shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect().intersect(shape.clip_rect))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing painted text: {label}"))
+    };
+    let notice = painted_text(&shell.app.notice);
+    let audio = painted_text(&audio_status);
+    assert!(
+        !notice.intersects(audio),
+        "notice {notice:?} overlaps audio {audio:?}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn defaults_one_row_toolbar_status_bar_and_full_width_table() {
     let (root, db) = catalog_root("defaults");
     for width in [1440.0, 900.0] {

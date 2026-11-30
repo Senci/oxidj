@@ -1174,6 +1174,9 @@ impl LibraryApp {
                 ui.separator();
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // The inline badge deliberately lays out unwrapped text. Restrict its
+                // paint to the remaining cell so it cannot cover audio status.
+                ui.set_clip_rect(ui.clip_rect().intersect(ui.available_rect_before_wrap()));
                 if self.notice.is_empty() {
                     ui.label(egui::RichText::new("Ready").color(tokens.text));
                     return;
