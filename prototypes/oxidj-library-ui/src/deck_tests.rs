@@ -47,9 +47,10 @@ fn synthetic_124_bpm_analysis_and_deck_grid_diagnostic() {
         deck.fit
     );
     assert_eq!(format!("{display:.1}"), "124.0");
-    assert!(
-        (display - stored.grid.bpm()).abs() < 0.5,
-        "display disagrees with analyzer"
+    assert_eq!(
+        display,
+        stored.grid.bpm(),
+        "deck shows the analyser BPM, not a fit over quantized beats"
     );
     assert!(
         !deck.fit.unwrap().constant(),

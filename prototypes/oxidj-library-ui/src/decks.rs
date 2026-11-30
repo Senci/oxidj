@@ -229,6 +229,9 @@ pub(crate) struct DeckTrack {
     pub(crate) fit: Option<GridFit>,
     /// Analyser confidence of a computed grid (`None` for imported grids).
     pub(crate) confidence: Option<f32>,
+    /// Analyser BPM of a computed grid: its beat times are quantized, so the
+    /// display uses this instead of a fit over them.
+    pub(crate) computed_bpm: Option<f64>,
 }
 
 impl DeckTrack {
@@ -236,9 +239,11 @@ impl DeckTrack {
         let loaded = Loaded::read(catalog, item);
         let peaks = loaded.computed.ok().flatten();
         let grid = loaded.grid.ok().flatten();
-        let confidence = match (&grid, &loaded.tempo) {
-            (Some((_, GridSource::Computed)), Ok(Some(tempo))) => Some(tempo.confidence),
-            _ => None,
+        let (confidence, computed_bpm) = match (&grid, &loaded.tempo) {
+            (Some((_, GridSource::Computed)), Ok(Some(tempo))) => {
+                (Some(tempo.confidence), Some(tempo.bpm))
+            }
+            _ => (None, None),
         };
         let fit = grid.as_ref().and_then(|(g, _)| GridFit::of(g));
         let (uri, _) = oxidj_application::location_uri(&item.track.path);
@@ -264,21 +269,19 @@ impl DeckTrack {
             loudest,
             fit,
             confidence,
+            computed_bpm,
         }
     }
 
-    /// Track BPM at `ms`: use the constant fit, including the coarser
-    /// quantization of computed beat times, else the local beat length.
-    /// This display tolerance does not relax SYNC's stricter grid gate.
+    /// Track BPM at `ms`: the analyser BPM of a computed grid, the constant
+    /// fit when the grid is constant, else the local beat length. Display
+    /// only: SYNC keeps its own grid gate.
     pub(crate) fn bpm_at(&self, ms: f64) -> Option<f64> {
+        if self.computed_bpm.is_some() {
+            return self.computed_bpm;
+        }
         match self.fit {
-            Some(fit)
-                if fit.constant()
-                    || (matches!(self.grid, Some((_, GridSource::Computed)))
-                        && fit.residual_ms <= 10.0) =>
-            {
-                Some(fit.bpm())
-            }
+            Some(fit) if fit.constant() => Some(fit.bpm()),
             _ => beat_len_at(self.beat_grid()?, ms).map(|len| 60_000.0 / len),
         }
     }
