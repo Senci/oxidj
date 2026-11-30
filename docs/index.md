@@ -148,11 +148,11 @@ Engineering rules and conventions, committed in-repo for reproducibility.
 
 ## Planning
 
-- [plan/MVP.md](../plan/MVP.md) — milestone roadmap M0 through M7 (condensed).
+- [plan/MVP.md](../plan/MVP.md) — milestone roadmap M0 through M8 (condensed).
 - [plan/STATUS.md](../plan/STATUS.md) — stages, workstreams, NOT DEMONSTRATED
   gates and next actions. Read for the live project state.
 - [docs/history/](history/) — full pre-condensation text of both files
-  (`status-2026-11-02.md`, `mvp-2026-11-02.md`): per-increment evidence,
+  (`status-2026-11-30.md`, `status-2026-11-02.md`, `mvp-2026-11-02.md`): per-increment evidence,
   decisions, risks, M0-09 verification.
 - [docs/milestones/](milestones/README.md) — chronological UI progress timeline
   (v0.1–v0.11, key synthetic screenshots per version); raw per-change evidence in

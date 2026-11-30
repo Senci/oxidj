@@ -18,6 +18,48 @@ use std::path::{Path, PathBuf};
 type Frame = egui::FullOutput;
 
 #[test]
+fn synthetic_124_bpm_analysis_and_deck_grid_diagnostic() {
+    let root = temp_root("tempo-124-diagnostic");
+    let path = root.join("audio/click-124.wav");
+    write_loop_wav(&path, 60.0, 124.0, 0.9);
+    let db = root.join("catalog.sqlite");
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    let item = track_of(&catalog, "click-124.wav");
+    oxidj_application::analyze_track_waveform(&mut catalog, item.track.id, false).unwrap();
+    oxidj_application::analyze_track_tempo(
+        &mut catalog,
+        item.track.id,
+        oxidj_application::DEFAULT_TEMPO_RANGE,
+    )
+    .unwrap();
+    let stored = catalog
+        .computed_beat_grid(item.track.id)
+        .unwrap()
+        .expect("computed grid");
+    let deck = decks::DeckTrack::read(Some(&catalog), &item);
+    let display = deck.bpm_at(0.0).expect("deck grid");
+    eprintln!(
+        "124 BPM synthetic: analyzer={}, deck={display:.3}, fit={:?}",
+        stored.grid.bpm(),
+        deck.fit
+    );
+    assert_eq!(format!("{display:.1}"), "124.0");
+    assert_eq!(
+        display,
+        stored.grid.bpm(),
+        "deck shows the analyser BPM, not a fit over quantized beats"
+    );
+    assert!(
+        !deck.fit.unwrap().constant(),
+        "SYNC threshold must remain unchanged"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn audio_metrics_distinguish_missing_measurements_from_zero() {
     use oxidj_audio::{OutputKind, StatsSnapshot};
     let device = OutputKind::Device {
