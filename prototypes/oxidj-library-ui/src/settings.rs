@@ -198,7 +198,8 @@ pub struct Settings {
     /// D4 crossfader curve.
     pub xfader_curve: Curve,
     /// Deck album artwork: show the artwork (or vinyl placeholder) in the
-    /// detail view. Off = no artwork and no placeholder.
+    /// deck control strip, so it hides with the strip. Off = no artwork and
+    /// no placeholder.
     pub show_artwork: bool,
     /// Pixel/cache memory budget in MiB, including the deck texture allowance.
     pub artwork_cache_mib: u32,
