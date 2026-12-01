@@ -53,8 +53,61 @@ fn synthetic_124_bpm_analysis_and_deck_grid_diagnostic() {
         "deck shows the analyser BPM, not a fit over quantized beats"
     );
     assert!(
-        !deck.fit.unwrap().constant(),
-        "SYNC threshold must remain unchanged"
+        deck.fit.unwrap().residual_ms <= 10.0,
+        "computed beat quantization stays within one 10 ms onset frame"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn sync_accepts_analyzed_constant_tempos_in_both_directions() {
+    let root = temp_root("sync-computed");
+    for bpm in [124, 128] {
+        write_loop_wav(
+            &root.join(format!("audio/click-{bpm}.wav")),
+            60.0,
+            bpm as f32,
+            0.9,
+        );
+    }
+    let mut catalog = Catalog::open(root.join("catalog.sqlite")).unwrap();
+    catalog
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    let mut decks = [decks::Deck::default(), decks::Deck::default()];
+    for (d, bpm) in [124, 128].into_iter().enumerate() {
+        let item = track_of(&catalog, &format!("click-{bpm}.wav"));
+        oxidj_application::analyze_track_waveform(&mut catalog, item.track.id, false).unwrap();
+        oxidj_application::analyze_track_tempo(
+            &mut catalog,
+            item.track.id,
+            oxidj_application::DEFAULT_TEMPO_RANGE,
+        )
+        .unwrap();
+        decks[d].track = Some(decks::DeckTrack::read(Some(&catalog), &item));
+        decks[d].audio = DeckAudio::Ready { rate: 44_100 };
+    }
+    for (d, expected) in [(0, 128.0 / 124.0), (1, 124.0 / 128.0)] {
+        let plan = decks::sync_plan(&decks, d, 16.0).expect("computed constant grid must sync");
+        assert!(
+            (plan.speed / expected - 1.0).abs() < 0.001,
+            "{} vs {expected}",
+            plan.speed
+        );
+    }
+    let mut beats = grid(120.0, 30.0, 0.0);
+    let last = beats.last().unwrap().time_ms;
+    beats.extend(grid(126.0, 30.0, 0.0).into_iter().skip(1).map(|mut beat| {
+        beat.time_ms += last;
+        beat
+    }));
+    let variable = crate::beat_grid::BeatGrid::new(&beats, 60_000.0).unwrap();
+    let track = decks[0].track.as_mut().unwrap();
+    track.fit = decks::GridFit::of(&variable);
+    track.grid = Some((variable, crate::track_waveform::GridSource::Computed));
+    assert_eq!(
+        decks::sync_plan(&decks, 0, 16.0).unwrap_err(),
+        "SYNC: deck A has a variable-tempo grid"
     );
     std::fs::remove_dir_all(root).unwrap();
 }

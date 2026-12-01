@@ -20,6 +20,8 @@ pub use library_import::{
     location_uri, onelibrary_cross_check, remove_library_playlist_member, rename_library_playlist,
     reorder_library_playlist_members,
 };
+/// Tempo analyser onset resolution, used when interpreting computed beat times.
+pub use oxidj_analysis::tempo::ONSETS_PER_SECOND;
 /// The neutral peak model, re-exported so UI adapters need no direct core edge.
 pub use oxidj_core::waveform::{Band as WaveformBand, Peak as WaveformPeak, WaveformPeaks};
 pub use oxidj_library::{LibraryCounts, LibraryNode, LibrarySnapshot, LibraryTrack};

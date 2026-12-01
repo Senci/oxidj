@@ -378,6 +378,16 @@ impl GridFit {
         self.residual_ms <= MAX_GRID_RESIDUAL_MS
     }
 
+    fn constant_for(&self, source: GridSource) -> bool {
+        // Taktus emits beats on a 100 Hz onset grid: one frame is 10 ms.
+        let tolerance = if matches!(source, GridSource::Computed) {
+            1000.0 / oxidj_application::ONSETS_PER_SECOND as f64
+        } else {
+            MAX_GRID_RESIDUAL_MS
+        };
+        self.residual_ms <= tolerance
+    }
+
     pub(crate) fn bpm(&self) -> f64 {
         60_000.0 / self.beat_ms
     }
@@ -423,7 +433,14 @@ pub(crate) fn sync_plan(decks: &[Deck; 2], d: usize, range_pct: f32) -> Result<S
             ));
         }
         match track.fit {
-            Some(fit) if fit.constant() => fits[k] = Some(fit),
+            Some(fit)
+                if track
+                    .grid
+                    .as_ref()
+                    .is_some_and(|(_, source)| fit.constant_for(*source)) =>
+            {
+                fits[k] = Some(fit)
+            }
             _ => return Err(format!("SYNC: deck {letter} has a variable-tempo grid")),
         }
     }
