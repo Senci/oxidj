@@ -273,6 +273,13 @@ impl DeckTrack {
         }
     }
 
+    /// The fit when the grid is constant for its source: what SYNC and the
+    /// seam readout both align on.
+    pub(crate) fn constant_fit(&self) -> Option<GridFit> {
+        let source = self.grid.as_ref()?.1;
+        self.fit.filter(|fit| fit.constant_for(source))
+    }
+
     /// Track BPM at `ms`: the analyser BPM of a computed grid, the constant
     /// fit when the grid is constant, else the local beat length. Display
     /// only: SYNC keeps its own grid gate.
@@ -432,15 +439,8 @@ pub(crate) fn sync_plan(decks: &[Deck; 2], d: usize, range_pct: f32) -> Result<S
                 "SYNC: deck {letter} grid confidence is low ({c:.2})"
             ));
         }
-        match track.fit {
-            Some(fit)
-                if track
-                    .grid
-                    .as_ref()
-                    .is_some_and(|(_, source)| fit.constant_for(*source)) =>
-            {
-                fits[k] = Some(fit)
-            }
+        match track.constant_fit() {
+            Some(fit) => fits[k] = Some(fit),
             _ => return Err(format!("SYNC: deck {letter} has a variable-tempo grid")),
         }
     }
@@ -1206,8 +1206,8 @@ pub(crate) fn seam_readout(decks: &[Deck; 2]) -> Option<String> {
     let mut bpm = [0.0; 2];
     for (d, deck) in decks.iter().enumerate() {
         let track = deck.track.as_ref()?;
-        phase[d] = match track.fit {
-            Some(fit) if fit.constant() => (fit.beat_ms, fit.phase(deck.position_ms)),
+        phase[d] = match track.constant_fit() {
+            Some(fit) => (fit.beat_ms, fit.phase(deck.position_ms)),
             _ => phase_at(track.beat_grid()?, deck.position_ms)?,
         };
         bpm[d] = 60_000.0 / phase[d].0 * deck.speed();

@@ -95,6 +95,12 @@ fn sync_accepts_analyzed_constant_tempos_in_both_directions() {
             plan.speed
         );
     }
+    // The seam readout aligns on the same fit SYNC accepted, not on single
+    // quantized beat intervals (480 or 490 ms).
+    let fit = |d: usize| decks[d].track.as_ref().unwrap().constant_fit().unwrap();
+    let delta = format!("{:+.2} BPM", fit(0).bpm() - fit(1).bpm());
+    let readout = decks::seam_readout(&decks).unwrap();
+    assert!(readout.ends_with(&delta), "{readout} vs {delta}");
     let mut beats = grid(120.0, 30.0, 0.0);
     let last = beats.last().unwrap().time_ms;
     beats.extend(grid(126.0, 30.0, 0.0).into_iter().skip(1).map(|mut beat| {
