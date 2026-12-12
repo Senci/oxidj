@@ -98,6 +98,7 @@ impl LibraryApp {
         self.sync_artwork_settings();
         self.decks.pump_artwork(ctx);
         self.pump_waveform_job(ctx);
+        self.pump_tempo_job(ctx);
         self.pump_pdb_import(ctx);
         self.theme.apply(self.custom_tokens, ctx);
         let tokens = self.active_tokens();
@@ -477,12 +478,15 @@ impl LibraryApp {
                         .align(egui::Align2::LEFT_CENTER),
                 );
                 let import = ui
-                    .add_enabled_ui(self.waveform_job.is_none(), |ui| {
-                        (PrimaryActionButton {
-                            label: "Import references",
-                        })
-                        .show(ui, tokens)
-                    })
+                    .add_enabled_ui(
+                        self.waveform_job.is_none() && self.tempo_job.is_none(),
+                        |ui| {
+                            (PrimaryActionButton {
+                                label: "Import references",
+                            })
+                            .show(ui, tokens)
+                        },
+                    )
                     .inner;
                 if import.clicked() {
                     self.import();
@@ -514,6 +518,22 @@ impl LibraryApp {
                 ui.end_row();
             });
         ui.separator();
+        let can_analyze = self
+            .selected
+            .is_some_and(|id| self.tracks.iter().any(|t| t.track.id.as_u64() == id))
+            && self.waveform_job.is_none()
+            && self.tempo_job.is_none()
+            && self.pdb_job.is_none();
+        if ui
+            .add_enabled(
+                can_analyze,
+                egui::Button::new("Analyze selected track BPM, grid and key"),
+            )
+            .clicked()
+        {
+            self.start_selected_tempo();
+            close = true;
+        }
         if ui.button("Import Rekordbox PDB…").clicked() {
             self.pdb_import_open = true;
             close = true;
@@ -577,7 +597,7 @@ impl LibraryApp {
     }
 
     fn start_pdb_import(&mut self, ctx: &egui::Context, source: PathBuf, destination: PathBuf) {
-        if self.pdb_job.is_some() {
+        if self.pdb_job.is_some() || self.tempo_job.is_some() || self.waveform_job.is_some() {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();

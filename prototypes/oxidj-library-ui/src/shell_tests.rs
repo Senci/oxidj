@@ -781,6 +781,200 @@ fn more_menu_reaches_catalog_import_and_xml_controls() {
 }
 
 #[test]
+fn selected_tempo_action_analyzes_only_selected_audio_and_refuses_missing() {
+    let (root, db) = catalog_root("selected-tempo");
+    let source = root.join("audio/click.wav");
+    let rate = 22_050u32;
+    let n = 30 * rate;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + n * 2).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(rate.to_le_bytes());
+    wav.extend((rate * 2).to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend((n * 2).to_le_bytes());
+    for i in 0..n {
+        let t = i as f64 / rate as f64;
+        let hit = (t - 0.3).rem_euclid(0.5);
+        let sample = if t >= 0.3 && hit < 0.25 {
+            0.6 * (std::f64::consts::TAU * 55.0 * hit).sin() * (-hit / 0.06).exp()
+                + 0.3 * (std::f64::consts::TAU * 1800.0 * hit).sin() * (-hit / 0.004).exp()
+        } else {
+            0.0
+        };
+        wav.extend(((sample * 32_000.0) as i16).to_le_bytes());
+    }
+    std::fs::write(&source, &wav).unwrap();
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    let vendor = LibrarySnapshot {
+        tracks: vec![LibraryTrack {
+            title: "Synthetic vendor".into(),
+            location: "file://localhost/Contents/click.wav".into(),
+            beat_grid: vec![oxidj_library::LibraryBeat {
+                time_ms: 11,
+                tempo_hundredths_bpm: 12345,
+                beat_in_bar: 3,
+            }],
+            ..Default::default()
+        }],
+        roots: vec![],
+    };
+    catalog.import_library(&vendor).unwrap();
+    let vendor_before = catalog.list_library_tracks().unwrap();
+    drop(catalog);
+    let mut shell = Shell::new(&db, 1200.0);
+    let id = shell
+        .app
+        .tracks
+        .iter()
+        .find(|t| t.track.path.ends_with("click.wav"))
+        .unwrap()
+        .track
+        .id;
+    let other = shell
+        .app
+        .tracks
+        .iter()
+        .find(|t| t.track.id != id)
+        .unwrap()
+        .track
+        .id;
+    shell.app.selected = Some(id.as_u64());
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    shell.app.tempo_gate = Some(gate.clone());
+    let out = shell.click(shell.app.shell.more.unwrap().center());
+    let action = find(&nodes(&out), "Analyze selected track BPM, grid and key")
+        .2
+        .center();
+    shell.click(action);
+    assert!(shell.app.tempo_job.is_some());
+    shell.app.start_selected_tempo();
+    assert!(
+        shell.app.tempo_job.is_some(),
+        "repeat command retains worker"
+    );
+    shell.app.selected = Some(other.as_u64());
+    shell.settle();
+    assert!(
+        shell.app.tempo_job.is_some(),
+        "UI stays responsive while worker is held"
+    );
+    gate.wait();
+    let start = std::time::Instant::now();
+    while shell.app.tempo_job.is_some() {
+        assert!(start.elapsed().as_secs() < 60);
+        shell.settle();
+        std::thread::yield_now();
+    }
+    assert!(
+        shell.app.notice.contains("Beat grid analyzed"),
+        "{}",
+        shell.app.notice
+    );
+    assert!(
+        shell.app.notice.contains("key") || shell.app.notice.contains("Key"),
+        "{}",
+        shell.app.notice
+    );
+    let reopened = Catalog::open(&db).unwrap();
+    assert!(reopened.computed_beat_grid(id).unwrap().is_some());
+    assert!(reopened.computed_beat_grid(other).unwrap().is_none());
+    assert_eq!(reopened.list_library_tracks().unwrap(), vendor_before);
+    assert_eq!(std::fs::read(&source).unwrap(), wav);
+    std::fs::remove_file(&source).unwrap();
+    shell.app.selected = Some(id.as_u64());
+    shell.settle();
+    let out = shell.click(shell.app.shell.more.unwrap().center());
+    shell.click(
+        find(&nodes(&out), "Analyze selected track BPM, grid and key")
+            .2
+            .center(),
+    );
+    while shell.app.tempo_job.is_some() {
+        assert!(start.elapsed().as_secs() < 60);
+        shell.settle();
+        std::thread::yield_now();
+    }
+    assert!(shell.app.notice.contains("failed"), "{}", shell.app.notice);
+    assert!(
+        shell.app.notice.contains("could not be read"),
+        "{}",
+        shell.app.notice
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn selected_local_track_has_explicit_tempo_analysis_action() {
+    let (root, db) = catalog_root("selected-tempo-action");
+    write_wav(&root.join("audio").join("tone.wav"), 0.4);
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    let mut shell = Shell::new(&db, 1200.0);
+    shell.app.selected = Some(shell.app.tracks[0].track.id.as_u64());
+    shell.settle();
+    let out = shell.click(shell.app.shell.more.unwrap().center());
+    assert!(
+        nodes(&out)
+            .iter()
+            .any(|node| node.1.as_deref() == Some("Analyze selected track BPM, grid and key")),
+        "selected local track must expose an explicit analysis action"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tempo_completion_from_another_catalog_does_not_change_current_ui() {
+    let (root, db) = catalog_root("stale-tempo");
+    let mut shell = Shell::new(&db, 1200.0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    shell.app.tempo_job = Some((root.join("old.sqlite"), rx));
+    shell.app.notice = "current catalog".into();
+    tx.send(Err("stale error".into())).unwrap();
+    shell.settle();
+    assert_eq!(shell.app.notice, "current catalog");
+    assert!(shell.app.tempo_job.is_none());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tempo_completion_reports_no_grid_and_no_key() {
+    let (root, db) = catalog_root("no-tempo");
+    let mut shell = Shell::new(&db, 1200.0);
+    let id = shell.app.tracks[0].track.id;
+    let (tx, rx) = std::sync::mpsc::channel();
+    shell.app.tempo_job = Some((db, rx));
+    tx.send(Ok(oxidj_application::TempoReport {
+        outcomes: vec![(id, Ok(oxidj_application::TempoOutcome::NoGrid))],
+        keys: vec![(id, Ok(None))],
+        unavailable_library_audio: 0,
+    }))
+    .unwrap();
+    shell.settle();
+    assert!(
+        shell.app.notice.contains("No reliable beat grid"),
+        "{}",
+        shell.app.notice
+    );
+    assert!(
+        shell.app.notice.contains("No confident key suggestion"),
+        "{}",
+        shell.app.notice
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn waveform_job_failure_is_reported_as_failed_by_production_ui() {
     let (root, db) = catalog_root("waveform-failure-count");
     let mut shell = Shell::new(&db, 1200.0);
