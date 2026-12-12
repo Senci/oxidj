@@ -143,6 +143,17 @@ Both FAT32 and exFAT passed direct CLI export, no-clobber, corruption controls,
 bounded EFBIG and byte verification after read-only remount. The lead found no
 associated loop devices afterward; `fsck.fat -n` and `fsck.exfat -n` each exited 0.
 
+Follow-up with installed `e204bf1`: independent read-only FAT32 extraction
+with 7z and exFAT extraction using the single contiguous extents reported by
+`dump.exfat -s / -r -c` yielded identical XML and three PCM files. Both passed
+the lab verifier. Separate D: and E: exports changed only the URI drive prefix;
+neither letter was observed in a guest.
+
+A separate 16 KiB private tmpfs with zero free blocks produced real ENOSPC
+(CLI exit 1, OS error 28). No partial or temporary file remained. The sentinel
+and catalog stayed unchanged, and retry after freeing space matched the FAT32
+XML. This exercised staging failure, not a full FAT/exFAT copy fallback.
+
 **NOT RUN:** full-image ENOSPC;
 Windows USB enumeration and Rekordbox import/playback of these images;
 physical USB/CDJ/XDJ. Existing owner-reported Rekordbox results concern earlier
