@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Build an archive from the two native executables, without touching user data."""
 import argparse
+import gzip
 from pathlib import Path
+import shutil
 import tarfile
 import zipfile
 
@@ -26,14 +28,24 @@ def main():
     if suffix:
         with zipfile.ZipFile(args.output / f'oxidj-{args.platform}.zip', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
             for name, file in files.items():
-                archive.write(file, name)
+                info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                info.create_system = 3  # Unix mode, independent of the packaging host.
+                info.external_attr = (0o100755 if name.startswith('oxidj-') else 0o100644) << 16
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with file.open('rb') as source, archive.open(info, 'w') as destination:
+                    shutil.copyfileobj(source, destination)
     else:
-        with tarfile.open(args.output / f'oxidj-{args.platform}.tar.gz', 'w:gz') as archive:
-            for name, file in files.items():
-                info = archive.gettarinfo(str(file), arcname=name)
-                info.mode = 0o755 if name.startswith('oxidj-') else 0o644
-                with file.open('rb') as source:
-                    archive.addfile(info, source)
+        with (args.output / f'oxidj-{args.platform}.tar.gz').open('wb') as output:
+            with gzip.GzipFile(filename='', mode='wb', fileobj=output, mtime=0) as compressed:
+                with tarfile.open(fileobj=compressed, mode='w') as archive:
+                    for name, file in files.items():
+                        info = tarfile.TarInfo(name)
+                        info.size = file.stat().st_size
+                        info.mode = 0o755 if name.startswith('oxidj-') else 0o644
+                        info.uid = info.gid = info.mtime = 0
+                        info.uname = info.gname = ''
+                        with file.open('rb') as source:
+                            archive.addfile(info, source)
 
 
 if __name__ == '__main__':

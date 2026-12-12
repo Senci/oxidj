@@ -2,6 +2,8 @@
 
 OxiDJ publishes experimental archives, not installers or qualified builds. The library UI is a separate Cargo workspace with its own lockfile; build it with `--manifest-path prototypes/oxidj-library-ui/Cargo.toml --locked` as well as `cargo build -p oxidj-cli --locked`. The repo's `rust-toolchain.toml` controls both. The UI defaults to a catalog in its current directory; the archives document `--db` to avoid accidentally using an unrelated catalog. `import_destination.rs` deliberately rejects destination admission outside Linux, so native builds do not mean feature parity.
 
+Archives are reproducible for identical input bytes and the same Python/compression toolchain, regardless of source paths, modes, mtimes or packaging time. Tar/gzip uses timestamp zero, numeric owner/group zero without names, and no gzip filename; ZIP uses the 1980-01-01 timestamp and explicit Unix attributes. Both record executables as 0755 and documents as 0644. This covers packaging, not reproducible compilation or differences between compression toolchain versions.
+
 ## Sources and decisions
 
 - [ripgrep release workflow](https://github.com/BurntSushi/ripgrep/blob/master/.github/workflows/release.yml): target-specific builds and archives, tag/version checks, checksums and provenance. OxiDJ uses native runners, staged workflow artifacts, and a single publication job after all builds; its checksum is integrity-only, not a signature.
