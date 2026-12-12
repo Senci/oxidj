@@ -25,6 +25,12 @@ v0.2–v0.6 are interoperability evidence (CLI/test oracles rendered as cards), 
 | [v0.17](v17-waveform-bands/README.md) | 2026-11-05 | W12 | W12: 3-band deck waveforms — detail and overviews in warm/cool low/mid/high nested layers, overview auto-gain and mean envelope, played part dimmed, readable cue flags with hover names, 16-bar phrase ticks. | <img src="v17-waveform-bands/02-after-three-bands-loaded.png" width="240" alt="v0.17 key screenshot"> |
 | [v0.18](v18-imported-playlists/README.md) | 2026-11-07 | `8068744` | M8 imported-playlist UI: browse nested playlists, inspect stored-order members, then explicitly load a selected member to deck A or B from its exact imported location. | <img src="v18-imported-playlists/01-imported-playlist-load-controls.png" width="175" alt="Selected synthetic imported playlist member with explicit Load A and Load B controls"> |
 
+## Deck captures
+
+- [v19 — Deck and mixer layouts](v19-deck-layout-v2/README.md)
+- [v20 — Library and mixer audit](v20-audit-2026-11/README.md)
+- [v21 — Two decks on computed grids](v21-analysis-sync/README.md) · [Running in silent mode](v21-analysis-sync/02-running.png)
+
 ## Before → after
 
 | | Before | After |
