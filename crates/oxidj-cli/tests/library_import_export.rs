@@ -2840,12 +2840,12 @@ fn computed_grids_option_writes_one_tempo_for_the_grid_less_track_only() {
     let device = dir.join("device");
     std::fs::create_dir_all(device.join("PIONEER/rekordbox")).unwrap();
     let pdb = device.join("PIONEER/rekordbox/export.pdb");
-    std::fs::write(&pdb, synthetic_pdb_with(None, "/Contents/C.wav")).unwrap();
+    std::fs::write(&pdb, synthetic_pdb_with(None, "/Contents/Lab A.wav")).unwrap();
     write_analysis(&device);
     let local = dir.join("local");
     std::fs::create_dir_all(local.join("Contents")).unwrap();
     let wav = click_wav(128.0);
-    std::fs::write(local.join("Contents/C.wav"), &wav).unwrap();
+    std::fs::write(local.join("Contents/Lab A.wav"), &wav).unwrap();
     let catalog = dir.join("catalog.sqlite");
     stdout(&cli(&[
         s("catalog"),
@@ -2870,6 +2870,20 @@ fn computed_grids_option_writes_one_tempo_for_the_grid_less_track_only() {
         catalog.as_os_str(),
     ]));
     assert!(analysed.contains("Analyzed: 1"), "{analysed}");
+
+    // An exact device-relative record shadows the analyzed suffix, but records the same bytes.
+    let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+    let source = db.list_tracks().unwrap().remove(0);
+    db.insert_track(
+        "exact-shadow",
+        "/Contents/Lab A.wav",
+        source.sha256,
+        source.byte_length,
+    )
+    .unwrap();
+    let before_tracks = db.list_tracks().unwrap();
+    let before_library = db.library_snapshot().unwrap();
+    drop(db);
 
     // Oracle values straight from the stored computed grid.
     let stored = oxidj_library::Catalog::open(&catalog)
@@ -2896,12 +2910,55 @@ fn computed_grids_option_writes_one_tempo_for_the_grid_less_track_only() {
         .iter_mut()
         .find(|(k, _)| k == "Location")
         .unwrap()
-        .1 = "file://localhost/Contents/C.wav".into();
+        .1 = "file://localhost/Contents/Lab%20A.wav".into();
     let plain = dir.join("plain.xml");
     let plain_report = stdout(&export_with(&catalog, &plain, &[]));
     assert!(!plain_report.contains("ComputedGrid"), "{plain_report}");
     let plain_bytes = std::fs::read(&plain).unwrap();
     assert_eq!(decode(&plain_bytes), oracle, "no flag: unchanged export");
+
+    // Both negative controls travel through the real CLI export and XML oracle.
+    let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+    db.store_computed_beat_grid(source.id, [0; 32], stored.basis, &stored.grid)
+        .unwrap();
+    drop(db);
+    let mismatch_xml = dir.join("mismatch.xml");
+    let mismatch = stdout(&export_with(&catalog, &mismatch_xml, &["--computed-grids"]));
+    assert!(
+        mismatch.lines().any(|l| l == "ComputedGridWritten: 0"),
+        "{mismatch}"
+    );
+    assert!(
+        mismatch.lines().any(|l| l == "SkippedNotAnalyzed: 1"),
+        "{mismatch}"
+    );
+    assert_eq!(decode(&std::fs::read(&mismatch_xml).unwrap()), oracle);
+    let low = oxidj_core::tempo::TempoGrid::new(
+        stored.grid.bpm(),
+        stored.grid.beats_ms().to_vec(),
+        0.1,
+        stored.grid.algorithm(),
+    )
+    .unwrap();
+    let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+    db.store_computed_beat_grid(source.id, source.sha256, stored.basis, &low)
+        .unwrap();
+    drop(db);
+    let low_xml = dir.join("low.xml");
+    let low_report = stdout(&export_with(&catalog, &low_xml, &["--computed-grids"]));
+    assert!(
+        low_report.lines().any(|l| l == "ComputedGridWritten: 0"),
+        "{low_report}"
+    );
+    assert!(
+        low_report.lines().any(|l| l == "SkippedLowConfidence: 1"),
+        "{low_report}"
+    );
+    assert_eq!(decode(&std::fs::read(&low_xml).unwrap()), oracle);
+    let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+    db.store_computed_beat_grid(source.id, stored.source_sha256, stored.basis, &stored.grid)
+        .unwrap();
+    drop(db);
 
     let xml = dir.join("computed.xml");
     let report = stdout(&export_with(&catalog, &xml, &["--computed-grids"]));
@@ -2950,6 +3007,13 @@ fn computed_grids_option_writes_one_tempo_for_the_grid_less_track_only() {
     assert_eq!(out.status.code(), Some(2));
     assert!(!twice.exists());
     // Sources are only read.
-    assert_eq!(std::fs::read(local.join("Contents/C.wav")).unwrap(), wav);
+    let db = oxidj_library::Catalog::open(&catalog).unwrap();
+    assert_eq!(db.list_tracks().unwrap(), before_tracks);
+    assert_eq!(db.library_snapshot().unwrap(), before_library);
+    drop(db);
+    assert_eq!(
+        std::fs::read(local.join("Contents/Lab A.wav")).unwrap(),
+        wav
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
