@@ -1,6 +1,113 @@
 //! Actual production multi-frame browsing, drop, and keyboard interactions.
 use super::*;
 
+#[test]
+fn catalog_export_computed_grid_opt_in_is_reset_and_preserves_vendor_data() {
+    use oxidj_core::tempo::TempoGrid;
+    use oxidj_library::{LibraryBeat, TempoBasis};
+    let (root, db) = catalog_root("computed-export");
+    let mut catalog = Catalog::open(&db).unwrap();
+    let basis = TempoBasis {
+        sample_rate: 44_100,
+        duration_ms: 30_000,
+        range_min_bpm: 70,
+        range_max_bpm: 180,
+    };
+    for name in ["vendor.wav", "eligible.wav"] {
+        let id = catalog
+            .insert_track(name, &format!("/m/Contents/{name}"), [1; 32], 1)
+            .unwrap()
+            .id;
+        let grid = TempoGrid::new(128.0, vec![300, 769, 1238], 0.9, "synthetic").unwrap();
+        catalog
+            .store_computed_beat_grid(id, [1; 32], basis, &grid)
+            .unwrap();
+    }
+    let track = |name: &str, vendor: bool| LibraryTrack {
+        title: name.into(),
+        location: format!("file://localhost/Contents/{name}"),
+        duration_seconds: 30,
+        beat_grid: if vendor {
+            vec![LibraryBeat {
+                time_ms: 11,
+                tempo_hundredths_bpm: 12345,
+                beat_in_bar: 3,
+            }]
+        } else {
+            vec![]
+        },
+        ..Default::default()
+    };
+    catalog
+        .import_library(&LibrarySnapshot {
+            tracks: vec![track("vendor.wav", true), track("eligible.wav", false)],
+            roots: vec![oxidj_library::LibraryNode::Playlist {
+                name: "Set".into(),
+                members: vec![1, 0, 1],
+            }],
+        })
+        .unwrap();
+    drop(catalog);
+    let mut shell = Shell::new(&db, 1440.0);
+    let menu = shell.click(shell.app.shell.more.unwrap().center());
+    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    assert_eq!(
+        find(&nodes(&out), "Include OxiDJ computed beat grids").0,
+        Role::CheckBox
+    );
+    let plain = root.join("plain.xml");
+    shell.app.catalog_export_path = plain.display().to_string();
+    shell.app.catalog_export_drive = "d".into();
+    shell.click(find(&nodes(&out), "Export catalog XML").2.center());
+    let out = shell.settle();
+    shell.click(
+        find(&nodes(&out), "Include OxiDJ computed beat grids")
+            .2
+            .center(),
+    );
+    let computed = root.join("computed.xml");
+    shell.app.catalog_export_path = computed.display().to_string();
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "Export catalog XML").2.center());
+    assert!(
+        shell.app.notice.contains("1 computed beat grid"),
+        "{}",
+        shell.app.notice
+    );
+    let check = std::process::Command::new("python3").args(["-c", r#"import sys, xml.etree.ElementTree as E
+a,b = [E.parse(p).getroot() for p in sys.argv[1:]]
+for root in (a,b):
+ t=root.find('COLLECTION').findall('TRACK')
+ assert [x.attrib['Location'] for x in t] == ['file://localhost/D:/Contents/vendor.wav','file://localhost/D:/Contents/eligible.wav']
+ assert [x.attrib['Key'] for x in root.findall('./PLAYLISTS/NODE/NODE/TRACK')] == ['2','1','2']
+ assert t[0].find('TEMPO').attrib == {'Inizio':'0.011','Bpm':'123.45','Metro':'4/4','Battito':'3'}
+assert a.find('COLLECTION').findall('TRACK')[1].find('TEMPO') is None
+assert b.find('COLLECTION').findall('TRACK')[1].find('TEMPO').attrib == {'Inizio':'0.300','Bpm':'128.00','Metro':'4/4','Battito':'1'}
+"#]).arg(&plain).arg(&computed).output().unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let existing = root.join("existing.xml");
+    std::fs::write(&existing, b"sentinel").unwrap();
+    shell.app.catalog_export_path = existing.display().to_string();
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "Export catalog XML").2.center());
+    assert_eq!(std::fs::read(&existing).unwrap(), b"sentinel");
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "Cancel").2.center());
+    let menu = shell.click(shell.app.shell.more.unwrap().center());
+    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let reset = root.join("reset.xml");
+    shell.app.catalog_export_path = reset.display().to_string();
+    shell.click(find(&nodes(&out), "Export catalog XML").2.center());
+    let check = std::process::Command::new("python3").args(["-c", "import sys,xml.etree.ElementTree as E; assert E.parse(sys.argv[1]).getroot().find('COLLECTION').findall('TRACK')[1].find('TEMPO') is None"]).arg(reset).status().unwrap();
+    assert!(check.success());
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[path = "column_tests.rs"]
 mod column_tests;
 

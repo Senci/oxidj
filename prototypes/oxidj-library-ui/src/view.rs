@@ -520,6 +520,7 @@ impl LibraryApp {
         }
         if ui.button("Export catalog XML…").clicked() {
             self.catalog_export_open = true;
+            self.catalog_export_computed_grids = false;
             close = true;
         }
         ui.horizontal(|ui| {
@@ -645,7 +646,8 @@ impl LibraryApp {
             ui.label("Export to a new Rekordbox XML file; existing files are never overwritten.");
             ui.horizontal(|ui| { ui.label("New XML destination"); ui.text_edit_singleline(&mut self.catalog_export_path); });
             ui.horizontal(|ui| { ui.label("Windows drive letter (optional)"); ui.text_edit_singleline(&mut self.catalog_export_drive); });
-            ui.label("Computed grids are not included.");
+            ui.checkbox(&mut self.catalog_export_computed_grids, "Include OxiDJ computed beat grids");
+            ui.label("Only eligible tracks missing vendor beat grids are filled; vendor grids are preserved.");
             ui.horizontal(|ui| {
                 if ui.button("Export catalog XML").clicked() {
                     let drive = self.catalog_export_drive.trim();
@@ -653,8 +655,14 @@ impl LibraryApp {
                     if self.catalog_export_path.trim().is_empty() {
                         self.notice = "Catalog export refused: choose a new XML destination".into();
                     } else if let Some(drive) = drive {
-                        match oxidj_application::export_library_xml(&self.db_path, &self.catalog_export_path, drive, false) {
-                            Ok(report) => self.notice = format!("Catalog exported to {}: {} tracks, {} folders, {} playlists, {} entries. Some metadata cannot be carried in XML.", self.catalog_export_path, report.counts.tracks, report.counts.folders, report.counts.playlists, report.counts.memberships),
+                        match oxidj_application::export_library_xml(&self.db_path, &self.catalog_export_path, drive, self.catalog_export_computed_grids) {
+                            Ok(report) => {
+                                let grids = if self.catalog_export_computed_grids {
+                                    let count = report.computed_grids.iter().filter(|decision| **decision == oxidj_application::ComputedGridDecision::Written).count();
+                                    format!(" {count} computed beat grids added.")
+                                } else { String::new() };
+                                self.notice = format!("Catalog exported to {}: {} tracks, {} folders, {} playlists, {} entries.{} Some metadata cannot be carried in XML.", self.catalog_export_path, report.counts.tracks, report.counts.folders, report.counts.playlists, report.counts.memberships, grids);
+                            }
                             Err(error) => self.notice = format!("Catalog export failed: {error}"),
                         }
                     } else {

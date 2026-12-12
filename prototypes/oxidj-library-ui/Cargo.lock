@@ -2958,6 +2958,7 @@ dependencies = [
  "oxidj-analysis",
  "oxidj-application",
  "oxidj-audio",
+ "oxidj-core",
  "oxidj-library",
  "oxidj-rekordbox",
  "quick-xml 0.42.0",
