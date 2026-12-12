@@ -29,13 +29,13 @@ Local `master` at `cff14b8`: `cargo xtask ci-full` all pass; installed. This is 
 - **Production GUI/accessibility/platform (ADR-001):** the prototype is provisional; Bot Screen smoke for newer increments NOT RUN; screen-reader/platform checks NOT RUN; the normal standalone prototype production build is not claimed.
 - **500k / 60fps:** representative 500k SQLite qualification is NOT READY / NO-GO and the runner NOT PASSED; no benchmark, fault campaign, fixture qualification or 500k qualification has run; 500k-row 60fps is deferred and unverified. The 10,000-track cap is a scope boundary, not capacity evidence. Process-crash/reopen/backup evidence is not OS/power-loss or representative-scale qualification.
 - **Waveform:** native display, accessibility, real-library waveform quality beyond a single eyeballed track (no reference waveform), GPU upload and presented FPS, realtime/playback-synchronised rendering, Rekordbox visual parity. Vendor PWV strip is covered by a UI test only, not by a capture.
-- **Real FAT/exFAT export:** [virtual USB lab](../docs/virtual-usb-lab.md) supplies an owner-only disposable FAT32/exFAT helper plus a verified real-CLI synthetic directory smoke (playable PCM, metadata/path/playlist order, no-clobber, corrupted-copy controls, bounded EFBIG and cleanup). Mount lifecycle tests use simulated OS commands only. Independent review pending. Actual mounted images, full-image ENOSPC, VM and physical-device checks remain NOT RUN; no mounted-filesystem or hardware claim.
+- **FAT32/exFAT:** [virtual USB lab](../docs/virtual-usb-lab.md) approved at `0f62899`. Owner verified direct export and read-only remount on both Linux image filesystems with synthetic audio (2026-12-12); read-only filesystem checks passed. Full-image ENOSPC, Windows VM and physical-device checks remain NOT RUN.
 
 Revised local M1–M3 acceptance is complete; the named `local-catalog-alpha-v1` exception (PR #13, merge `671ae2b3df933ada97297bbba19ea1394657c14e`) covers that bounded slice only. Do not claim historical M1, 500k readiness, or qualification PASS. WAL/FULL (ADR-002) is binding. Full qualification detail: history file, "Qualification checkpoint" and "Blockers".
 
 ## Next actions
 
 1. Owner: check the five computed-grid tracks in Rekordbox.
-2. Exercise export on a real FAT/exFAT mount — NOT RUN.
+2. Verify Windows USB enumeration and Rekordbox XML playback from the synthetic images; this is not native device-database recognition.
 3. Qualify CDJ/XDJ and physical hardware — NOT DEMONSTRATED.
 4. A3: obtain applicable public source URL/revision or native container/format/version metadata with a verified read-only view; independent agreement and lawful extraction/preservation remain required.

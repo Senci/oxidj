@@ -136,9 +136,14 @@ Implementation run: real CLI **directory** import/export, independent reopen,
 PCM/audio byte comparison, metadata/path/playlist checks, specific no-clobber
 refusal, three corruption controls, bounded EFBIG and cleanup passed. The Python
 OS-boundary tests passed with simulated commands only. See the task/commit for
-exact test and repository gate output; independent review is requested separately.
+exact test and repository gate output. Sol approved `0f62899` on `t_ef4f2419`.
 
-**NOT RUN:** actual FAT32/exFAT formatting/mount/remount; full-image ENOSPC;
+**2026-12-12 — mounted images PASS.** The owner ran `--keep-images` on Linux.
+Both FAT32 and exFAT passed direct CLI export, no-clobber, corruption controls,
+bounded EFBIG and byte verification after read-only remount. The lead found no
+associated loop devices afterward; `fsck.fat -n` and `fsck.exfat -n` each exited 0.
+
+**NOT RUN:** full-image ENOSPC;
 Windows USB enumeration and Rekordbox import/playback of these images;
 physical USB/CDJ/XDJ. Existing owner-reported Rekordbox results concern earlier
 exports, not this new lab. M7 remains in progress.
