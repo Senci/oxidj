@@ -708,7 +708,7 @@ impl LibraryApp {
 
     pub(crate) fn import(&mut self) {
         // Keep the active job's completion receiver and avoid overlapping writers.
-        if self.waveform_job.is_some() || self.tempo_job.is_some() {
+        if self.waveform_job.is_some() || self.tempo_job.is_some() || self.pdb_job.is_some() {
             return;
         }
         match &mut self.catalog {
@@ -880,7 +880,7 @@ impl LibraryApp {
                     None => "Beat grid outcome unavailable".to_owned(),
                 };
                 let key = match report.keys.first().map(|(_, r)| r) {
-                    Some(Ok(Some(key))) => format!("Key suggestion: {key:?}"),
+                    Some(Ok(Some(key))) => format!("Key suggestion: {key}"),
                     Some(Ok(None)) => "No confident key suggestion".to_owned(),
                     Some(Err(error)) => format!("Key analysis failed: {error}"),
                     None => "Key outcome unavailable".to_owned(),

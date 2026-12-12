@@ -25,6 +25,22 @@ pub enum Key {
     Minor(u8),
 }
 
+impl std::fmt::Display for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (tonic, mode) = match self {
+            Self::Major(tonic) => (*tonic, "major"),
+            Self::Minor(tonic) => (*tonic, "minor"),
+        };
+        let names = [
+            "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
+        ];
+        match names.get(tonic as usize) {
+            Some(name) => write!(f, "{name} {mode}"),
+            None => write!(f, "unknown {mode} tonic ({tonic})"),
+        }
+    }
+}
+
 /// Streaming PCM-to-key estimator. It retains at most one analysis frame.
 #[derive(Clone, Debug)]
 pub struct KeyBuilder {

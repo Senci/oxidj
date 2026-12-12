@@ -479,7 +479,9 @@ impl LibraryApp {
                 );
                 let import = ui
                     .add_enabled_ui(
-                        self.waveform_job.is_none() && self.tempo_job.is_none(),
+                        self.waveform_job.is_none()
+                            && self.tempo_job.is_none()
+                            && self.pdb_job.is_none(),
                         |ui| {
                             (PrimaryActionButton {
                                 label: "Import references",
@@ -572,9 +574,9 @@ impl LibraryApp {
                 ui.label(format!("Read PDB: {}", source.display()));
                 ui.label(format!("Create NEW catalog: {}", destination.display()));
                 ui.label("Confirm creation? Existing files and the active catalog will not be reused or merged.");
-                if ui.button("Confirm import").clicked() {
+                if ui.add_enabled(self.tempo_job.is_none() && self.waveform_job.is_none(), egui::Button::new("Confirm import")).clicked() {
                     self.start_pdb_import(ctx, source, destination);
-                    self.pdb_pending = None;
+                    if self.pdb_job.is_some() { self.pdb_pending = None; }
                 }
             } else {
                 ui.horizontal(|ui| { ui.label("PDB source"); ui.text_edit_singleline(&mut self.pdb_source_path); });

@@ -885,7 +885,8 @@ fn selected_tempo_action_analyzes_only_selected_audio_and_refuses_missing() {
         shell.app.notice
     );
     let reopened = Catalog::open(&db).unwrap();
-    assert!(reopened.computed_beat_grid(id).unwrap().is_some());
+    let grid_before = reopened.computed_beat_grid(id).unwrap();
+    assert!(grid_before.is_some());
     assert!(reopened.computed_beat_grid(other).unwrap().is_none());
     assert_eq!(reopened.list_library_tracks().unwrap(), vendor_before);
     assert_eq!(std::fs::read(&source).unwrap(), wav);
@@ -908,6 +909,10 @@ fn selected_tempo_action_analyzes_only_selected_audio_and_refuses_missing() {
         shell.app.notice.contains("could not be read"),
         "{}",
         shell.app.notice
+    );
+    assert_eq!(
+        Catalog::open(&db).unwrap().computed_beat_grid(id).unwrap(),
+        grid_before
     );
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -970,6 +975,33 @@ fn tempo_completion_reports_no_grid_and_no_key() {
         shell.app.notice.contains("No confident key suggestion"),
         "{}",
         shell.app.notice
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tempo_completion_displays_musical_key_suggestion() {
+    let (root, db) = catalog_root("key-name");
+    let mut shell = Shell::new(&db, 1200.0);
+    let id = shell.app.tracks[0].track.id;
+    let (tx, rx) = std::sync::mpsc::channel();
+    shell.app.tempo_job = Some((db, rx));
+    tx.send(Ok(oxidj_application::TempoReport {
+        outcomes: vec![(id, Ok(oxidj_application::TempoOutcome::Analyzed))],
+        keys: vec![(id, Ok(Some(oxidj_analysis::key::Key::Minor(9))))],
+        unavailable_library_audio: 0,
+    }))
+    .unwrap();
+    let out = shell.settle();
+    assert!(
+        shell.app.notice.contains("Key suggestion: A minor"),
+        "{}",
+        shell.app.notice
+    );
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(text, _)| text.contains("Key suggestion: A minor"))
     );
     std::fs::remove_dir_all(root).unwrap();
 }

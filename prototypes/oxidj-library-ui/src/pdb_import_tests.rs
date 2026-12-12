@@ -38,6 +38,88 @@ fn source(root: &Path) -> PathBuf {
 }
 
 #[test]
+fn pending_confirmation_survives_busy_analysis_until_started_or_cancelled() {
+    let (root, db) = catalog_root("pdb-pending-busy");
+    let pdb = source(&root);
+    let destination = root.join("new.sqlite");
+    let mut shell = Shell::new(&db, 1440.0);
+    review(&mut shell, &pdb, &destination);
+    let (tx, rx) = std::sync::mpsc::channel();
+    shell.app.tempo_job = Some((db.clone(), rx));
+    confirm(&mut shell);
+    assert!(
+        shell.app.pdb_pending.is_some(),
+        "busy click must retain confirmation"
+    );
+    assert!(shell.app.pdb_job.is_none());
+    assert!(!destination.exists());
+    drop(tx);
+    shell.settle();
+    confirm(&mut shell);
+    assert!(shell.app.pdb_pending.is_none());
+    assert!(shell.app.pdb_job.is_some());
+    finish(&mut shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pdb_confirmation_waits_for_reference_import_waveforms() {
+    let (root, db) = catalog_root("reference-first");
+    let pdb = source(&root);
+    let destination = root.join("new.sqlite");
+    let mut shell = Shell::new(&db, 1440.0);
+    let extra = root.join("extra");
+    std::fs::create_dir_all(&extra).unwrap();
+    write_wav(&extra.join("new.wav"), 0.4);
+    shell.app.import_root = extra.display().to_string();
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    shell.app.waveform_gate = Some(gate.clone());
+    let menu = shell.click(shell.app.shell.more.unwrap().center());
+    shell.click(find(&nodes(&menu), "Import references").2.center());
+    assert!(shell.app.waveform_job.is_some());
+    review(&mut shell, &pdb, &destination);
+    confirm(&mut shell);
+    assert!(shell.app.pdb_pending.is_some());
+    assert!(shell.app.pdb_job.is_none());
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "Cancel").2.center());
+    assert!(shell.app.pdb_pending.is_none());
+    gate.wait();
+    let start = std::time::Instant::now();
+    while shell.app.waveform_job.is_some() {
+        assert!(start.elapsed().as_secs() < 30);
+        shell.settle();
+        std::thread::yield_now();
+    }
+    assert!(!destination.exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reference_import_refuses_while_pdb_job_is_running() {
+    let (root, db) = catalog_root("pdb-reference-conflict");
+    let pdb = source(&root);
+    let destination = root.join("new.sqlite");
+    let mut shell = Shell::new(&db, 1440.0);
+    review(&mut shell, &pdb, &destination);
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    shell.app.pdb_gate = Some(gate.clone());
+    confirm(&mut shell);
+    assert!(shell.app.pdb_job.is_some());
+    shell.app.import_root = root.join("audio").display().to_string();
+    shell.app.notice = "held".into();
+    shell.app.import();
+    assert_eq!(shell.app.notice, "held");
+    let menu = shell.click(shell.app.shell.more.unwrap().center());
+    shell.click(find(&nodes(&menu), "Import references").2.center());
+    assert!(shell.app.waveform_job.is_none());
+    assert_eq!(shell.app.notice, "held");
+    gate.wait();
+    finish(&mut shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn pdb_import_confirm_cancel_and_background_completion_preserve_active_state() {
     let (root, db) = catalog_root("pdb-import-success");
     let pdb = source(&root);
