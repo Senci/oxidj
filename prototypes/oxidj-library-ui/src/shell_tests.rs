@@ -1892,6 +1892,110 @@ fn imported_playlist_opens_members_in_main_table() {
 }
 
 #[test]
+fn device_relative_playlist_action_resolves_and_refuses_ambiguous_or_missing() {
+    let (root, db) = catalog_root("device-relative");
+    let contents = root.join("Contents");
+    std::fs::create_dir_all(&contents).unwrap();
+    let audio = contents.join("Lab A.wav");
+    write_wav(&audio, 0.6);
+    let snapshot = LibrarySnapshot {
+        tracks: vec![LibraryTrack {
+            title: "device song".into(),
+            location: "file://localhost/Contents/Lab%20A.wav".into(),
+            ..Default::default()
+        }],
+        roots: vec![oxidj_library::LibraryNode::Playlist {
+            name: "Device set".into(),
+            members: vec![0],
+        }],
+    };
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog.import_library(&snapshot).unwrap();
+    catalog
+        .import_audio_directory(contents.to_str().unwrap())
+        .unwrap();
+    let references = catalog.list_tracks().unwrap();
+    drop(catalog);
+    let mut shell = Shell::new(&db, 1440.0);
+    let load = |shell: &mut Shell| {
+        let out = shell.settle();
+        let row = texts(&out)
+            .into_iter()
+            .find(|(s, _)| s == "1 · device song")
+            .unwrap()
+            .1;
+        shell.right_click(row.center());
+        let out = shell.settle();
+        let menu = texts(&out)
+            .into_iter()
+            .find(|(s, _)| s.contains("Load to deck A"))
+            .unwrap()
+            .1;
+        shell.click(menu.center());
+    };
+    let out = shell.settle();
+    let playlist = texts(&out)
+        .into_iter()
+        .find(|(s, _)| s.contains("♫ Device set"))
+        .unwrap()
+        .1;
+    shell.click(playlist.center());
+    load(&mut shell);
+    assert_eq!(shell.app.decks.decks[0].track.as_ref().unwrap().path, audio);
+    let loaded = shell.app.decks.loaded();
+    let source = std::fs::read(&audio).unwrap();
+    std::fs::remove_file(&audio).unwrap();
+    load(&mut shell);
+    assert!(shell.app.notice.starts_with("Playlist load refused:"));
+    assert_eq!(shell.app.decks.loaded(), loaded);
+    assert_eq!(
+        shell.app.catalog.as_ref().unwrap().list_tracks().unwrap(),
+        references
+    );
+    std::fs::write(&audio, source).unwrap();
+    let rival = root.join("other/Contents");
+    std::fs::create_dir_all(&rival).unwrap();
+    write_wav(&rival.join("Lab A.wav"), 0.6);
+    shell
+        .app
+        .catalog
+        .as_mut()
+        .unwrap()
+        .import_audio_directory(rival.to_str().unwrap())
+        .unwrap();
+    let ambiguous_refs = shell.app.catalog.as_ref().unwrap().list_tracks().unwrap();
+    load(&mut shell);
+    assert!(shell.app.notice.starts_with("Playlist load refused:"));
+    assert_eq!(shell.app.decks.loaded(), loaded);
+    assert_eq!(
+        shell.app.catalog.as_ref().unwrap().list_tracks().unwrap(),
+        ambiguous_refs
+    );
+    std::fs::remove_file(rival.join("Lab A.wav")).unwrap();
+    std::fs::remove_file(&audio).unwrap();
+    load(&mut shell);
+    assert!(shell.app.notice.starts_with("Playlist load refused:"));
+    assert_eq!(shell.app.decks.loaded(), loaded);
+    assert_eq!(
+        shell.app.catalog.as_ref().unwrap().list_tracks().unwrap(),
+        ambiguous_refs
+    );
+    assert_eq!(
+        shell
+            .app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .library_snapshot()
+            .unwrap(),
+        snapshot
+    );
+    assert!(ambiguous_refs.len() > references.len());
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn imported_nested_playlist_loads_ordered_members_to_both_decks_and_refuses_missing_audio() {
     let (root, db) = catalog_root("playlist-load");
     let paths = ["tone-a.wav", "tone-b.wav", "tone-c.wav"].map(|n| root.join("audio").join(n));

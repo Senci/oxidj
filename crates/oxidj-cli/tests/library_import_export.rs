@@ -2751,6 +2751,85 @@ fn click_wav(bpm: f64) -> Vec<u8> {
     wav
 }
 
+#[test]
+fn device_relative_pdb_audio_is_analyzed_once_from_local_import() {
+    let dir = scratch();
+    let device = dir.join("device");
+    std::fs::create_dir_all(device.join("PIONEER/rekordbox")).unwrap();
+    let pdb = device.join("PIONEER/rekordbox/export.pdb");
+    let mut bytes = synthetic_pdb(None);
+    let rows: Vec<_> = [(42, "A", 12800), (7, "B", 9050), (9, "C", 10000)]
+        .into_iter()
+        .map(|(id, letter, bpm)| {
+            track_row_with(
+                id,
+                1,
+                bpm,
+                1,
+                &format!("Lab {letter}"),
+                &format!("/Contents/Lab {letter}.wav"),
+                &Meta::default(),
+            )
+        })
+        .collect();
+    bytes[4096..8192].fill(0);
+    add_table(&mut bytes, 0, 0, &rows);
+    std::fs::write(&pdb, &bytes).unwrap();
+    let contents = dir.join("local/Contents");
+    std::fs::create_dir_all(&contents).unwrap();
+    let wav = click_wav(128.0);
+    for letter in ["A", "B", "C"] {
+        std::fs::write(contents.join(format!("Lab {letter}.wav")), &wav).unwrap();
+    }
+    let catalog = dir.join("catalog.sqlite");
+    stdout(&cli(&[
+        s("catalog"),
+        s("import-library"),
+        s("--pdb"),
+        pdb.as_os_str(),
+        s("--catalog"),
+        catalog.as_os_str(),
+    ]));
+    stdout(&cli(&[
+        s("catalog"),
+        s("import"),
+        s("--dir"),
+        contents.as_os_str(),
+        s("--db"),
+        catalog.as_os_str(),
+    ]));
+    let before = oxidj_library::Catalog::open(&catalog)
+        .unwrap()
+        .library_snapshot()
+        .unwrap();
+    assert!(
+        before
+            .tracks
+            .iter()
+            .any(|t| t.location.contains("Lab%20A.wav"))
+    );
+    let report = stdout(&cli(&[
+        s("catalog"),
+        s("analyze-tempo"),
+        s("--db"),
+        catalog.as_os_str(),
+    ]));
+    assert!(report.contains("Analyzed: 3"), "{report}");
+    assert!(!report.contains("UnavailableLibraryAudio:"), "{report}");
+    let db = oxidj_library::Catalog::open(&catalog).unwrap();
+    assert_eq!(db.list_tracks().unwrap().len(), 3);
+    assert_eq!(db.library_snapshot().unwrap(), before);
+    assert_eq!(std::fs::read(&pdb).unwrap(), bytes);
+    for letter in ["A", "B", "C"] {
+        assert_eq!(
+            std::fs::read(contents.join(format!("Lab {letter}.wav"))).unwrap(),
+            wav
+        );
+    }
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// M7 slice 5 end to end: a click-track WAV under a local `Contents/` tree is
 /// imported and analysed; `--computed-grids` writes exactly one constant TEMPO
 /// (first computed beat, computed BPM, 4/4, beat 1) for the library track that

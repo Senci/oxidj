@@ -60,6 +60,12 @@ pub enum LibraryComputedGrid {
     Ambiguous,
 }
 
+pub(crate) enum LocalMatch {
+    Found(TrackId),
+    NoMatch,
+    Ambiguous,
+}
+
 fn track_key(id: TrackId) -> Result<i64, CatalogError> {
     i64::try_from(id.as_u64())
         .map_err(|_| CatalogError::InvalidRecord("track ID exceeds SQLite range"))
@@ -164,8 +170,22 @@ impl Catalog {
         &self,
         location: &str,
     ) -> Result<LibraryComputedGrid, CatalogError> {
+        Ok(match self.local_track_for_library_location(location)? {
+            LocalMatch::Found(id) => match self.computed_beat_grid(id)? {
+                Some(stored) => LibraryComputedGrid::Found(stored),
+                None => LibraryComputedGrid::NotAnalyzed,
+            },
+            LocalMatch::NoMatch => LibraryComputedGrid::NoMatch,
+            LocalMatch::Ambiguous => LibraryComputedGrid::Ambiguous,
+        })
+    }
+
+    pub(crate) fn local_track_for_library_location(
+        &self,
+        location: &str,
+    ) -> Result<LocalMatch, CatalogError> {
         let Some(wanted) = super::waveform_store::decoded_path(location) else {
-            return Ok(LibraryComputedGrid::NoMatch);
+            return Ok(LocalMatch::NoMatch);
         };
         let mut statement = self
             .connection
@@ -193,7 +213,7 @@ impl Catalog {
                     .filter(|(_, path)| path.as_bytes().ends_with(&wanted))
                     .collect();
                 match hits.as_slice() {
-                    [] => return Ok(LibraryComputedGrid::NoMatch),
+                    [] => return Ok(LocalMatch::NoMatch),
                     [(id, path)] => {
                         let mut rivals = self
                             .connection
@@ -216,16 +236,13 @@ impl Catalog {
                     _ => None,
                 }
             }
-            None => return Ok(LibraryComputedGrid::NoMatch),
+            None => return Ok(LocalMatch::NoMatch),
         };
         let Some(id) = found else {
-            return Ok(LibraryComputedGrid::Ambiguous);
+            return Ok(LocalMatch::Ambiguous);
         };
         let id = TrackId::new(u64::try_from(id).map_err(|_| bad())?).map_err(|_| bad())?;
-        Ok(match self.computed_beat_grid(id)? {
-            Some(stored) => LibraryComputedGrid::Found(stored),
-            None => LibraryComputedGrid::NotAnalyzed,
-        })
+        Ok(LocalMatch::Found(id))
     }
 
     /// The computed grid of track `id`; `None` when none is stored. A row with
