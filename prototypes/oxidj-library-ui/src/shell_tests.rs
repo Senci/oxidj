@@ -206,6 +206,62 @@ fn close(a: f32, b: f32) -> bool {
 }
 
 #[test]
+fn analysis_notice_is_fully_painted_without_overlapping_audio() {
+    let (root, db) = catalog_root("analysis-status");
+    for width in [800.0, 1440.0] {
+        let mut shell = Shell::new(&db, width);
+        shell.screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 600.0));
+        shell.app.notice = "Track 1: No reliable beat grid; Key suggestion: A minor".into();
+        shell.ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("test-audio-status"),
+                (
+                    "JACK · Synthetic output".to_owned(),
+                    "latency 2.5 ms · peak DSP 12.3%".to_owned(),
+                ),
+            )
+        });
+        let audio_status = "JACK · Synthetic output";
+        let out = shell.settle();
+        let text = |label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some((text.visual_bounding_rect(), shape.clip_rect))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing painted text: {label}"))
+        };
+        let (notice, clip) = text(&shell.app.notice);
+        let (audio, audio_clip) = text(&audio_status);
+        let (metrics, metrics_clip) = text("latency 2.5 ms · peak DSP 12.3%");
+        assert!(
+            metrics_clip.contains_rect(metrics),
+            "width {width}: metrics clipped"
+        );
+        assert!(
+            !notice.intersects(metrics),
+            "width {width}: notice overlaps metrics"
+        );
+        assert!(
+            clip.contains_rect(notice),
+            "width {width}: notice {notice:?} clipped by {clip:?}"
+        );
+        assert!(
+            audio_clip.contains_rect(audio),
+            "width {width}: audio {audio:?} clipped by {audio_clip:?}"
+        );
+        assert!(
+            !notice.intersects(audio),
+            "width {width}: notice {notice:?} overlaps audio {audio:?}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn long_deck_notice_does_not_overlap_audio_status_at_800() {
     let (root, db) = catalog_root("status-overlap");
     let mut shell = Shell::new(&db, 800.0);

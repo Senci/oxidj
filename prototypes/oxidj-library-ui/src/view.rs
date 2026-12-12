@@ -1185,7 +1185,31 @@ impl LibraryApp {
     /// left; track count and shortcut legend as small muted hints (W11).
     fn status_bar(&mut self, ui: &mut egui::Ui, tokens: theme::ColorTokens) {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-        let row = egui::vec2(ui.available_width(), theme::CONTROL_HEIGHT);
+        let notice_width =
+            egui::WidgetText::from(egui::RichText::new(&self.notice).small().color(tokens.text))
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Small,
+                )
+                .size()
+                .x
+                + 12.0;
+        let full_width = ui.available_width();
+        let mut defer_notice = false;
+        let kind = if self.notice.starts_with("Import failed:")
+            || self.notice.starts_with("Track Name export failed:")
+            || self.notice.starts_with("Track Artist export failed:")
+            || self.notice.starts_with("Catalog unavailable:")
+        {
+            StatusKind::Error
+        } else if self.notice.contains("incomplete") {
+            StatusKind::Warning
+        } else {
+            StatusKind::Success
+        };
+        let row = egui::vec2(full_width, theme::CONTROL_HEIGHT);
         ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let muted = |text: String| egui::RichText::new(text).small().color(tokens.muted_text);
             ui.label(muted(PANEL_SHORTCUTS.into()));
@@ -1194,8 +1218,12 @@ impl LibraryApp {
             ui.separator();
             if self.show_decks {
                 let (status, ok) = self.decks.status();
+                let metrics = crate::decks::audio_metrics(&self.decks.engine.output(), self.decks.engine.stats());
+                #[cfg(test)]
+                let (status, metrics) = ui.ctx().data(|data| data.get_temp::<(String, String)>(egui::Id::unique("test-audio-status")))
+                    .map_or((status.clone(), metrics.clone()), |(status, metrics)| (status, Some(metrics)));
                 let colour = if ok { tokens.muted_text } else { tokens.warning };
-                if let Some(metrics) = crate::decks::audio_metrics(&self.decks.engine.output(), self.decks.engine.stats()) {
+                if let Some(metrics) = metrics {
                     ui.label(muted(metrics)).on_hover_text("Latency reported by the output host; peak DSP is the worst callback load since the stream opened.");
                     ui.separator();
                 }
@@ -1204,6 +1232,10 @@ impl LibraryApp {
                 ui.separator();
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if !self.notice.is_empty() && notice_width > ui.available_width() && notice_width <= full_width {
+                    defer_notice = true;
+                    return;
+                }
                 // The inline badge deliberately lays out unwrapped text. Restrict its
                 // paint to the remaining cell so it cannot cover audio status.
                 ui.set_clip_rect(ui.clip_rect().intersect(ui.available_rect_before_wrap()));
@@ -1211,17 +1243,6 @@ impl LibraryApp {
                     ui.label(egui::RichText::new("Ready").color(tokens.text));
                     return;
                 }
-                let kind = if self.notice.starts_with("Import failed:")
-                    || self.notice.starts_with("Track Name export failed:")
-                    || self.notice.starts_with("Track Artist export failed:")
-                    || self.notice.starts_with("Catalog unavailable:")
-                {
-                    StatusKind::Error
-                } else if self.notice.contains("incomplete") {
-                    StatusKind::Warning
-                } else {
-                    StatusKind::Success
-                };
                 StatusBadge {
                     label: &self.notice,
                     kind,
@@ -1229,6 +1250,13 @@ impl LibraryApp {
                 .show_inline(ui, tokens);
             });
         });
+        if defer_notice {
+            StatusBadge {
+                label: &self.notice,
+                kind,
+            }
+            .show_inline(ui, tokens);
+        }
     }
 
     /// The guarded Rekordbox XML preview/edit window (one panel per workflow).
