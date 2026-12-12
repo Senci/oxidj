@@ -1,0 +1,144 @@
+# Virtual USB lab (M7, synthetic only)
+
+## Run
+
+From the repository, as your ordinary user in an **owner terminal**:
+
+```sh
+bash scripts/virtual-usb-lab.sh --images
+```
+
+This single command creates and tests **both FAT32 and exFAT**, then removes
+its scratch directory. Requires Linux, Cargo/the repository toolchain, Python 3
+(stdlib only), `dosfstools` (`mkfs.fat`), `exfatprogs` (`mkfs.exfat`), util-linux
+(`mount`, `umount`, `findmnt`, `losetup`), and sudo permission for mount/unmount.
+Do not sudo the whole script: formatting and all OxiDJ commands run as your
+ordinary user; only mount/unmount are elevated. Hermes must **not** run this
+mode: formatting and privileged mounting are owner-only operations.
+
+No existing image, device, destination, input library or mountpoint argument is
+accepted. There is no physical-device mode and no VM configuration is changed.
+
+Unprivileged smoke (also the default):
+
+```sh
+bash scripts/virtual-usb-lab.sh --directory
+python3 -m unittest discover -s scripts/tests -p test_virtual_usb_lab.py -v
+```
+
+Keep the two **unmounted** images on successful completion for optional guest use:
+
+```sh
+bash scripts/virtual-usb-lab.sh --keep-images
+```
+
+The command prints the unique private scratch path. Retained files are synthetic
+only; copy them somewhere persistent before temporary-directory pruning if
+needed. No reuse/remount-existing-image option is provided.
+
+## What the helper exercises
+
+- Creates a fresh mode-0700 directory under Python's temporary root (`TMPDIR`
+  when set); exclusively creates new regular 96 MiB image files there. Maximum
+  logical image allocation is 192 MiB, plus small host build/catalog artifacts.
+  Sparse files are used; the script never fills the host disk as a fault test.
+- Uses a test-only Rust emitter sharing the synthetic DeviceSQL fixture builder.
+  Three one-second 8 kHz PCM sine-wave WAV files, synthetic metadata, shuffled
+  playlist rows, ordered duplicate members, nested and empty nodes; no private
+  library or copyrighted audio is read. PDB/SQLite remain on the host filesystem
+  because new-catalog publication requires hard links.
+- Runs the real `catalog import-library` and **directly** invokes
+  `catalog export-library-xml` with the mounted filesystem as output. It does
+  not stage XML on the host and copy it across, so FAT's no-hard-link publication
+  fallback is actually reached when the owner runs the image mode.
+- Before writes, requires an exact mountpoint, expected `vfat`/`exfat`,
+  `rw,nodev,nosuid,noexec`, exactly one loop mapping, and that loop's backing file
+  equal to the new image. A missing mount cannot silently become a directory
+  smoke. Mount options map ownership to the ordinary user.
+- Independently decodes the CLI's actual XML using Python ElementTree and WAV
+  headers using `wave`; checks track metadata, decoded relative audio paths,
+  playlist hierarchy/member order (including duplicates), and exact audio bytes.
+  Repeated export must give **`refusing to overwrite existing output`** and leave
+  all exported bytes unchanged.
+- Corrupts host-only copies of title metadata, audio bytes, and playlist order;
+  requires the respective exact verification refusal, not an unrelated failure.
+- Bounds a failing CLI child to a 128-byte file limit (`RLIMIT_FSIZE`), requires
+  `File too large` and no final/temporary export residue. WAL shared memory is
+  materialised by a host read transaction first so this targets export writing,
+  not SQLite setup. This is **injected EFBIG, not a full-image ENOSPC test**.
+- Unmounts, mounts read-only afresh, revalidates the backing and `ro` option,
+  reopens every exported file, and compares exact bytes against the first pass.
+  Checks the host synthetic PDB remained byte-identical.
+
+## Cleanup and failure handling
+
+Normal failures, Ctrl+C and SIGTERM unwind through mount identity validation
+and unmount. The mount helper's automatic loop allocation/detach is checked
+with `losetup --associated` after unmount. Cleanup never detaches arbitrary loops
+or lazily/forcibly unmounts. Before recursive deletion it checks **all** mount
+entries below the scratch path and both image associations. Failed unmount,
+wrong backing, unreadable topology or any remaining loop means **preserve the
+scratch tree and report failure**, not remove files through a live mount.
+
+SIGKILL, power loss or a second interruption during cleanup cannot guarantee
+unmount. If scratch is preserved, inspect `findmnt` and `losetup --associated`
+in the same host namespace before manually releasing the exact owned mount.
+Never remove the tree while anything under it is mounted. A retained image
+must have no loop association and no host/guest open writer before guest use.
+
+The Python tests simulate only external format/mount commands for lifecycle,
+missing/wrong-backing refusal, injected export failure, failed unmount, exclusive
+creation and cleanup tests. They **do not** format or mount anything. Their
+passing results are not mounted-filesystem evidence.
+
+## Optional Windows/QEMU handoff (NOT RUN; do not alter a live VM)
+
+With the VM stopped, after the helper reports both images unmounted and loop
+associations empty, an owner may attach **one** regular raw image to a QEMU
+USB bus. Illustrative additional QEMU arguments (use the actual bus from the
+VM configuration; do not add a competing controller blindly):
+
+```text
+-drive if=none,id=oxidj_lab,format=raw,file=/ABSOLUTE/SCRATCH/fat32.img,readonly=on
+-device usb-storage,drive=oxidj_lab,bus=EXISTING_USB_BUS
+```
+
+For a standalone VM with no USB controller, `-device qemu-xhci,id=lab_xhci`
+provides `lab_xhci.0` as that bus. Substitute `exfat.img` to test the other
+filesystem. These are whole-volume/superfloppy images, not partitioned native
+vendor devices; Windows recognition of this exact setup is **NOT RUN**.
+Use exclusive access: never mount the host image while QEMU owns it; never
+attach one image to two guests. Start read-only; guest writes require a separate
+owner decision. Release the guest before any host access.
+
+Windows assigns a drive letter dynamically. Confirm it in Explorer; XML inside
+the image uses `file://localhost/Contents/...`, **not** an assumed Windows drive.
+For example, if it is `E:`, export a separate drive-qualified file from the
+retained synthetic host catalog (replace paths with the printed scratch path):
+
+```sh
+target/debug/oxidj-cli catalog export-library-xml \
+  --catalog /ABSOLUTE/SCRATCH/catalog.sqlite \
+  --output /ABSOLUTE/SCRATCH/windows-E.xml --drive E
+```
+
+Transfer this XML to a local Windows folder before choosing it in Rekordbox;
+a UNC/network-share XML can fail to open independently of its content. Verify
+that all three tracks resolve to the attached drive and play; inspect `Top`
+with order B, A, A and the nested playlists. A letter change needs a fresh
+new-file export. XML import is **not native Rekordbox USB-device recognition**:
+these images contain XML/audio, not a native PIONEER export database. This lab
+cannot qualify CDJ/XDJ gear, physical USB behavior or vendor metadata accuracy.
+
+## Recorded evidence
+
+Implementation run: real CLI **directory** import/export, independent reopen,
+PCM/audio byte comparison, metadata/path/playlist checks, specific no-clobber
+refusal, three corruption controls, bounded EFBIG and cleanup passed. The Python
+OS-boundary tests passed with simulated commands only. See the task/commit for
+exact test and repository gate output; independent review is requested separately.
+
+**NOT RUN:** actual FAT32/exFAT formatting/mount/remount; full-image ENOSPC;
+Windows USB enumeration and Rekordbox import/playback of these images;
+physical USB/CDJ/XDJ. Existing owner-reported Rekordbox results concern earlier
+exports, not this new lab. M7 remains in progress.

@@ -289,6 +289,47 @@ fn s(value: &str) -> &std::ffi::OsStr {
 
 include!("support/library_pdb_fixture.rs");
 
+/// Test-only fixture emitter for the owner-operated virtual USB lab. No private
+/// data, external tools, mounts, or formatting. The caller owns an empty host
+/// scratch directory; exclusive publication refuses an existing fixture.
+#[test]
+#[ignore = "invoked explicitly by scripts/virtual-usb-lab.sh"]
+fn emit_virtual_usb_lab_fixture() {
+    use std::io::Write as _;
+    let destination = std::env::var_os("OXIDJ_USB_LAB_FIXTURE").expect("fixture destination");
+    let mut bytes = synthetic_pdb(None);
+    let rows: Vec<_> = [(42, "A", 12800), (7, "B", 9050), (9, "C", 10000)]
+        .into_iter()
+        .map(|(id, letter, bpm)| {
+            track_row_with(
+                id,
+                1,
+                bpm,
+                1,
+                &format!("Lab {letter}"),
+                &format!("/Contents/Lab {letter}.wav"),
+                &Meta {
+                    sample_rate: 8000,
+                    file_size: 16044,
+                    comment: "Synthetic & disposable",
+                    ..Meta::default()
+                },
+            )
+        })
+        .collect();
+    // Replace the track table only; retain shuffled sibling/member rows,
+    // duplicate members and empty nodes from the independently checked fixture.
+    bytes[4096..8192].fill(0);
+    add_table(&mut bytes, 0, 0, &rows);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .unwrap();
+    file.write_all(&bytes).unwrap();
+    file.sync_all().unwrap();
+}
+
 // --- synthetic ANLZ builder (big-endian tagged sections per the public format
 // reference; independent of the production decoder) ---
 
