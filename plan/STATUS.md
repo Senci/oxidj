@@ -1,8 +1,10 @@
 # Project Status
 
-## Current snapshot — 2026-11-30
+## Local release candidate — 2026-12-13
 
-Local `master` at `cff14b8`: `cargo xtask ci-full` all pass; installed. This is the product snapshot before this documentation-only reconciliation. The [previous status](../docs/history/status-2026-11-30.md) is archived verbatim as historical, not current; earlier history is [here](../docs/history/status-2026-11-02.md). See [MVP milestones](MVP.md) for acceptance.
+Installed `d43da09` on Linux. `cargo xtask ci-full` passed on `d80658f` (UI: 405 passed, two ignored). The subsequent packaging-only change `d43da09` passed `cargo xtask ci`, eight Python packaging/validation tests and independent review (`t_f23e75cb`). [Reproduction and scope](../docs/release-engineering.md#local-linux-candidate). This is an unsigned local candidate, not a published release. See [MVP milestones](MVP.md) and [earlier status](../docs/history/status-2026-11-30.md).
+
+GitHub readback: PRs #36–40 merged; each merge tree matched its PR head and each merge's push CI succeeded. Remote `master` was `30106a7`. The blocked publication cards for #36–39 reflect an unauthenticated completion hook, not missing merges. Do not republish. These checks do not cover the local candidate.
 
 - M0 complete; M1–M3 complete only for the revised bounded local contract. M4 interoperability and M6 analysis remain in progress; M5 local metadata scope is complete. M7 remains in progress; M8 D0–D4 local deliverables are installed, not hardware-qualified.
 - M7 includes in-app PDB import into a new catalog (independently approved `63d80e5`, task `t_169085d9`), imported-folder playlist creation (`3003929`, PR #37), nested playlist occurrence moves (`fe77935`, PR #38), and canonical-source PDB analysis (`17070bf`, PR #39). Synthetic tests do not establish device compatibility. The owner previously confirmed Rekordbox import/playback and an edit/reimport round trip; computed-grid verification remains open.
@@ -13,7 +15,7 @@ Local `master` at `cff14b8`: `cargo xtask ci-full` all pass; installed. This is 
 - M6 selected-track background analysis (`3087f09`) stores computed grids separately from vendor data and suggests a named key. Synthetic UI tests cover conflicting jobs and missing-audio preservation. Independently reviewed and installed `fd7a7a3` (`t_a9de47c8`): the live 800×600 Bot Screen showed “No reliable beat grid; Key suggestion: A minor” for a sustained synthetic chord alongside JACK status and metrics. Painted bounds also passed at 1440×600 in egui. This does not qualify hardware playback.
 - Track-table columns, sorting and filters were independently reviewed at `6c5e313` (`t_764eab32`); the earlier isolated-integration pending-review text is historical. Dependency migration was approved with documented exceptions (`t_bf244c1b`); it is not an all-latest claim. See [dependency inventory](../docs/dependency-update-2026-11.md).
 - UI audit after that snapshot: status-bar clipping, default startup size and computed-grid BPM display fixed (`b13ccf1`, `307210d`; `cargo xtask ci-full` all pass, installed); deck tempo wheel (`2198fb5`, `7b1c0a3`) independently reviewed. Synthetic-only captures: [v20](../docs/milestones/v20-audit-2026-11/README.md). Native display, accessibility and performance remain NOT DEMONSTRATED.
-- A muted synthetic JACK run and a virtual cue check are not physical hardware evidence; USB reconnect, physical four-channel cue, Windows ASIO and macOS audio remain NOT RUN. See [audio handoff](AUDIO.md).
+- Two muted, synthetic, 600.2-second JACK runs at 48 kHz on `4c97172` (audio crate unchanged through `d43da09`) reported both decks playing at every minute, zero xruns and zero errors. The host delivered 512 frames despite a 256-frame request: 56,269 callbacks, 15.96 ms reported latency, 4.3% mean / 17.2% peak load. An isolated PipeWire null sink delivered 256 frames: 112,530 callbacks, 5.33 ms, 4.7% mean / 41.3% peak. Builds ran concurrently. Neither proves idle-host performance or physical output. USB reconnect, physical four-channel cue, Windows ASIO and macOS audio remain NOT RUN. See [audio handoff](AUDIO.md).
 
 ## M4 workstreams
 

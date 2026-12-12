@@ -4,6 +4,26 @@ OxiDJ publishes experimental archives, not installers or qualified builds. The l
 
 Archives are reproducible for identical input bytes and the same Python/compression toolchain, regardless of source paths, modes, mtimes or packaging time. Tar/gzip uses timestamp zero, numeric owner/group zero without names, and no gzip filename; ZIP uses the 1980-01-01 timestamp and explicit Unix attributes. Both record executables as 0755 and documents as 0644. This covers packaging, not reproducible compilation or differences between compression toolchain versions.
 
+## Local Linux candidate
+
+Two clean targets from one `git archive d80658f` extraction produced identical CLI and JACK UI binaries on x86-64 Linux, Rust/Cargo 1.100.0. In the extracted tree, set `root` to its absolute path and use a different empty target directory for each run:
+
+```sh
+root=$PWD
+for run in first second; do
+    export CARGO_TARGET_DIR="$root/$run"
+    export RUSTFLAGS="--remap-path-prefix=$root=/build/src --remap-path-prefix=$root/$run=/build/target"
+    cargo build --offline --locked --release -p oxidj-cli || exit 1
+    cargo build --offline --locked --release --manifest-path prototypes/oxidj-library-ui/Cargo.toml --features jack || exit 1
+done
+cmp first/release/oxidj-cli second/release/oxidj-cli &&
+cmp first/release/oxidj-library-ui second/release/oxidj-library-ui
+```
+
+Use a subshell or fresh shell so these settings do not affect installation. Dependencies must already be cached. The more specific remap must come **last**: reversing the order left different `jack-sys` generated source paths in the UI binaries. This is a same-environment comparison, not a cross-host guarantee or the hosted release workflow.
+
+For each run, stage its two binaries at the paths expected by `scripts/package-release.py` in a fresh `d43da09` extraction (`target/release/oxidj-cli` and `prototypes/oxidj-library-ui/target/release/oxidj-library-ui`). Run `python -B scripts/package-release.py linux-x86_64 dist`. With Python 3.14.9 the archives matched byte-for-byte, SHA-256 `b2547f8690147903eeb883bd8f3a35ac963ce82f404a35017aa1d8ef2583ad1f`. The extracted CLI passed the grid export controls; the extracted UI stayed alive for 15 seconds and created a disposable catalog on the Bot Screen. No native Windows or macOS build was tested in this comparison.
+
 ## Sources and decisions
 
 - [ripgrep release workflow](https://github.com/BurntSushi/ripgrep/blob/master/.github/workflows/release.yml): target-specific builds and archives, tag/version checks, checksums and provenance. OxiDJ uses native runners, staged workflow artifacts, and a single publication job after all builds; its checksum is integrity-only, not a signature.
