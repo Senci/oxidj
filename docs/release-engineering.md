@@ -6,6 +6,20 @@ Archives are reproducible for identical input bytes and the same Python/compress
 
 ## Local Linux candidate
 
+**2026-12-13 — `ed56633`** includes the `f8083ce` SYNC display fix and
+corrected packaging notes. Two clean targets from the same source archive
+produced identical CLI and JACK UI binaries and identical unsigned tarballs
+using the remap order below. Linux x86-64 archive SHA-256:
+`ee9c83fec72ae0f175c426ae42ea7a8187cf7630d0bb8c35ef168c1def68f78c`.
+The extracted UI requires glibc 2.44 (`cosh` and `sinh` in libm), opened a
+scratch catalog and stayed alive for 15 seconds. The extracted CLI exported
+three synthetic five-minute grids with final click errors of −2.0, −2.0 and
+−11.7 ms at 140, 127.37 and 123.456 BPM. All three overwrite attempts failed
+with the expected refusal and preserved the files. This is a local build,
+not an Ubuntu compatibility test, hosted release or cross-host comparison.
+
+### Previous candidate
+
 **2026-12-13 — `2ddb80e`** (includes `730693a`). Using the commands below
 with `2ddb80e` for both source and packaging, two clean targets produced
 byte-identical CLI binaries, JACK UI binaries and unsigned Linux archives

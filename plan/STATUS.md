@@ -2,6 +2,8 @@
 
 ## Local release candidate — 2026-12-13
 
+The [current unsigned Linux archive](../docs/release-engineering.md#local-linux-candidate) is `ed56633` (x86-64, glibc 2.44). Two local builds matched byte for byte, including packaging. Extracted CLI grid and no-overwrite checks and UI startup passed. Later changes through `8ee783f` are documentation and test fixtures only. The independently reviewed fixture fix passed both previously failing tests and the new long-URL regression in a long checkout without a scratch override.
+
 Installed `f8083ce` after independent Sol approval (`t_c33c03fc`), ten filtered UI tests and `cargo xtask ci`. Both installed binaries matched the release outputs. [Fresh synthetic captures](../docs/milestones/v23-sync-strips/README.md) show both strips at 140.0 BPM in active SYNC. The earlier `2ddb80e` archive below predates this display fix and its UI requires glibc 2.44, not stock Ubuntu 22.04.
 
 Installed `730693a` on Linux after independent Sol approval (`t_347adee0`) and `cargo xtask ci`. Both binaries matched the release builds; the installed launcher opened a new scratch catalog on the Bot Screen and SQLite `quick_check` passed. `cargo xtask ci-full` passed on `2e99782` (UI: 405 passed, two ignored). The [unsigned Linux candidate](../docs/release-engineering.md#local-linux-candidate) at `2ddb80e` reproduced byte-for-byte, including both binaries, and passed extracted CLI and UI smokes. [Installed deck captures and waveform checks](../docs/milestones/v22-grid-playback/README.md) use synthetic clicks. No public release. See [MVP milestones](MVP.md) and [earlier status](../docs/history/status-2026-11-30.md).
@@ -46,6 +48,6 @@ Revised local M1–M3 acceptance is complete; the named `local-catalog-alpha-v1`
 ## Next actions
 
 1. Qualify real-track phase separately: none of the five [Windows playback targets](../docs/virtual-usb-lab.md#windows-collection-playback) met the 10 ms constant-fit guard. Installed CLI XML for 300 s clicks at 140, 127.37 and 123.456 BPM had final errors of −2.0, −2.0 and −11.7 ms against the last generated click. Rekordbox 7.2.19.0342 played the first two synthetic tempos and recalled hot cue A, loop C and the memory cue. [Collection re-export](../docs/virtual-usb-lab.md#rekordbox-collection-re-export) preserved tested playlist order, computed grids and marker times, but changed marker colors, WAV duration and bitrate fields and omitted a redundant beat.
-2. Verify Windows USB enumeration and Rekordbox XML playback from the synthetic images; this is not native device-database recognition.
+2. Verify Windows USB enumeration and Rekordbox XML playback from the synthetic images. [Linux emulated USB](../docs/virtual-usb-lab.md) passed for FAT32 and exFAT; it does not establish Windows or native device-database recognition. Do not modify the live VM to attach images.
 3. Qualify CDJ/XDJ and physical hardware — NOT DEMONSTRATED.
 4. A3: obtain applicable public source URL/revision or native container/format/version metadata with a verified read-only view; independent agreement and lawful extraction/preservation remain required.

@@ -175,6 +175,20 @@ retry matched the reference XML on read-only remount. The original XML, three
 WAVs, catalog and backing images stayed unchanged. This ad hoc test used
 virtio block devices, not USB passthrough.
 
+**2026-12-13 — Linux emulated USB, read-only PASS.** Separate networkless
+QEMU/KVM boots attached one disposable image copy at a time through
+`qemu-xhci` and `usb-storage` with `readonly=on`. Both `/sys/block/sda`
+paths traversed USB, the kernel reported `ro=1`, and the guest mounted
+each volume as `vfat` or `exfat` with `ro,nosuid,nodev,noexec`. The XML
+matched the reference and all three WAV checksums matched on each volume.
+The guest unmounted each volume before shutdown. Backing hashes did not change.
+
+Ad hoc negative controls changed only the guest's expected data. An extra
+byte in the reference XML caused `cmp` to report EOF on the FAT32 copy.
+An incorrect expected checksum for Lab A failed on both filesystems while
+Lab B and Lab C still matched. Each negative check exited 1 without a pass
+marker. These checks exercise Linux USB storage, not Windows or Pioneer gear.
+
 **NOT RUN:** Windows USB enumeration and Rekordbox import/playback of these images;
 physical USB/CDJ/XDJ. Existing owner-reported Rekordbox results concern earlier
 exports, not this new lab. M7 remains in progress.
