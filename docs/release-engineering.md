@@ -6,6 +6,16 @@ Archives are reproducible for identical input bytes and the same Python/compress
 
 ## Local Linux candidate
 
+**2026-12-13 — `f63addb`** adds the sample-rate correction for key suggestions.
+Two clean targets on the same host produced byte-identical CLI and JACK UI
+binaries and unsigned Linux x86-64 archives. Archive SHA-256:
+`b215fd88b174e793499f694cc7759ffa3fccebf73437d4d5e7d9a6ba8f0b176f`.
+Both extracted binaries and the README matched their inputs. The extracted
+CLI and the installed CLI each identified all 24 synthetic 96 kHz PCM16 keys.
+The extracted UI created a scratch catalog and stayed alive for 15 seconds.
+It still imports `cosh` and `sinh` from glibc 2.44. This is a local build,
+not a published release or a cross-host reproducibility claim.
+
 **2026-12-13 — `ed56633`** includes the `f8083ce` SYNC display fix and
 corrected packaging notes. Two clean targets from the same source archive
 produced identical CLI and JACK UI binaries and identical unsigned tarballs

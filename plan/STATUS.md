@@ -2,7 +2,9 @@
 
 ## Local release candidate — 2026-12-13
 
-The [current unsigned Linux archive](../docs/release-engineering.md#local-linux-candidate) is `ed56633` (x86-64, glibc 2.44). Two local builds matched byte for byte, including packaging. Extracted CLI grid and no-overwrite checks and UI startup passed. Later changes through `8ee783f` are documentation and test fixtures only. The independently reviewed fixture fix passed both previously failing tests and the new long-URL regression in a long checkout without a scratch override.
+The [current unsigned Linux archive](../docs/release-engineering.md#local-linux-candidate) is `f63addb` (x86-64, glibc 2.44). The reviewed and installed key estimator fix (`t_cebf5c55`) passed `cargo xtask ci-full` in a clean archive. The release CLI identified all 24 synthetic major/minor progressions at each of 8, 44.1, 48 and 96 kHz, up from 24, 18, 15 and 0 respectively. These are synthetic results, not a real-music accuracy estimate. Both installed binaries matched the local release outputs.
+
+The previous candidate `ed56633` passed extracted CLI grid and no-overwrite checks and UI startup. Subsequent changes through `8ee783f` were documentation and test fixtures only. The independently reviewed fixture fix passed both previously failing tests and the new long-URL regression in a long checkout without a scratch override.
 
 `cargo xtask ci-full` passed on a clean archive of `8ee783f` with the default long scratch path (no override). A separate [rendered SYNC check](../docs/milestones/v23-sync-strips/README.md#rendered-audio-check) measured at most 11 frames between synthetic attacks in either direction over four minutes per run.
 
