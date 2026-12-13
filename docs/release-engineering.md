@@ -19,6 +19,12 @@ stayed alive for 15 seconds and created a disposable catalog. The [deck
 captures](milestones/v22-grid-playback/README.md) use the installed build,
 not the remapped binaries. No public release or cross-host claim.
 
+**Compatibility correction:** the `2ddb80e` archive's README incorrectly
+described the local build as built on Ubuntu 22.04. That is the GitHub runner,
+not the local build host. `readelf -Ws` on the extracted UI shows required
+`cosh@GLIBC_2.44` and `sinh@GLIBC_2.44` symbols in `libm.so.6`. This archive
+requires glibc 2.44 or later and will not run on stock Ubuntu 22.04.
+
 ### Earlier comparison and reproduction commands
 
 Two clean targets from one `git archive d80658f` extraction produced identical CLI and JACK UI binaries on x86-64 Linux, Rust/Cargo 1.100.0. In the extracted tree, set `root` to its absolute path and use a different empty target directory for each run:

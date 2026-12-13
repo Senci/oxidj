@@ -31,6 +31,7 @@ v0.2–v0.6 are interoperability evidence (CLI/test oracles rendered as cards), 
 - [v20 — Library and mixer audit](v20-audit-2026-11/README.md)
 - [v21 — Two decks on computed grids](v21-analysis-sync/README.md) · [Running in silent mode](v21-analysis-sync/02-running.png)
 - [v22 — Five-minute click tracks on the installed decks](v22-grid-playback/README.md) · [Synced playback in silent mode](v22-grid-playback/02-running.png)
+- [v23 — Matching SYNC strip tempos](v23-sync-strips/README.md) · [Running](v23-sync-strips/02-running.png)
 
 ## Before → after
 
