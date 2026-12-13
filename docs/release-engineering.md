@@ -6,6 +6,24 @@ Archives are reproducible for identical input bytes and the same Python/compress
 
 ## Local Linux candidate
 
+**2026-12-13 — `63ae19e`** includes the computed-grid warning and CLI report
+fixes. Two clean targets from the same Git archive, built offline with locked
+dependencies and the remaps below, produced byte-identical CLI binaries, JACK
+UI binaries and unsigned Linux x86-64 archives. SHA-256:
+`2d6dc3878335aaa9d5297e67999739e59884ac5e7f3046117b25862dfa516c4a`.
+The extracted binaries and README matched their inputs. The UI created a
+scratch catalog and stayed open for 15 seconds. The extracted CLI preserved
+playlist order `1,2,3,1` and identical XML with normal stdout, a closed pipe
+and a full report device. These tests did not fill the destination disk.
+Same host only; the UI still requires GLIBC_2.44 for `cosh` and `sinh`.
+
+With a backup of the [installed UI's synthetic catalog](milestones/v26-grid-export/README.md),
+the extracted CLI reproduced both the UI export and the earlier Windows-tested
+XML byte for byte. Compared with default export, opting in added two `TEMPO`
+elements anchored at 0.298 s and filled their zero `AverageBpm` values with
+140.00 and 127.37. The rest of the parsed XML matched, including the imported
+tempo changes, markers and playlists. This was not a new Windows run.
+
 **2026-12-13 — `1d761a8`** supersedes `835f8df` with a neutral missing-waveform
 label and a PDB test race fix. Two clean builds of the matching tracked tree
 using the remaps below produced identical CLI and JACK UI binaries and identical
