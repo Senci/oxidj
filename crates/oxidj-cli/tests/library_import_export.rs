@@ -2830,6 +2830,113 @@ fn device_relative_pdb_audio_is_analyzed_once_from_local_import() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn long_computed_grid_export_tracks_known_clicks() {
+    let mut failures = Vec::new();
+    for bpm in [140.0_f64, 127.37] {
+        let dir = scratch();
+        let device = dir.join("device");
+        std::fs::create_dir_all(device.join("PIONEER/rekordbox")).unwrap();
+        let pdb = device.join("PIONEER/rekordbox/export.pdb");
+        std::fs::write(&pdb, synthetic_pdb_with(None, "/Contents/Lab A.wav")).unwrap();
+        write_analysis(&device);
+        let local = dir.join("local/Contents");
+        std::fs::create_dir_all(&local).unwrap();
+        let rate = 44_100u32;
+        let count = 300 * rate as usize;
+        let mut samples = vec![0.0_f32; count];
+        let period = 60.0 / bpm;
+        for n in 0.. {
+            let hit = 0.3 + n as f64 * period;
+            if hit >= 300.0 {
+                break;
+            }
+            let start = (hit * f64::from(rate)).round() as usize;
+            for i in 0..(rate / 4) as usize {
+                let Some(slot) = samples.get_mut(start + i) else {
+                    break;
+                };
+                let t = i as f64 / f64::from(rate);
+                *slot += (0.6 * (std::f64::consts::TAU * 55.0 * t).sin() * (-t / 0.06).exp()
+                    + 0.3 * (std::f64::consts::TAU * 1800.0 * t).sin() * (-t / 0.004).exp())
+                    as f32;
+            }
+        }
+        let pcm: Vec<u8> = samples
+            .iter()
+            .flat_map(|x| ((*x * 30000.0) as i16).to_le_bytes())
+            .collect();
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + pcm.len() as u32).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(rate.to_le_bytes());
+        wav.extend((rate * 2).to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend((pcm.len() as u32).to_le_bytes());
+        wav.extend(pcm);
+        std::fs::write(local.join("Lab A.wav"), wav).unwrap();
+        let catalog = dir.join("catalog.sqlite");
+        stdout(&cli(&[
+            s("catalog"),
+            s("import-library"),
+            s("--pdb"),
+            pdb.as_os_str(),
+            s("--catalog"),
+            catalog.as_os_str(),
+        ]));
+        stdout(&cli(&[
+            s("catalog"),
+            s("import"),
+            s("--dir"),
+            local.parent().unwrap().as_os_str(),
+            s("--db"),
+            catalog.as_os_str(),
+        ]));
+        let report = stdout(&cli(&[
+            s("catalog"),
+            s("analyze-tempo"),
+            s("--db"),
+            catalog.as_os_str(),
+        ]));
+        assert!(report.contains("Analyzed: 1"), "{report}");
+        let db = oxidj_library::Catalog::open(&catalog).unwrap();
+        let stored = db
+            .computed_beat_grid(oxidj_core::TrackId::new(1).unwrap())
+            .unwrap()
+            .unwrap();
+        let first = stored.grid.beats_ms()[0];
+        let last = *stored.grid.beats_ms().last().unwrap();
+        drop(db);
+        let output = dir.join("output.xml");
+        stdout(&export_with(&catalog, &output, &["--computed-grids"]));
+        let decoded = decode(&std::fs::read(output).unwrap());
+        let tempos: Vec<_> = decoded.children[2]
+            .iter()
+            .filter(|(name, _)| name == "TEMPO")
+            .collect();
+        assert_eq!(tempos.len(), 1);
+        let start: f64 = get(&tempos[0].1, "Inizio").parse().unwrap();
+        let exported_bpm: f64 = get(&tempos[0].1, "Bpm").parse().unwrap();
+        assert_eq!((start * 1000.0).round() as u32, first);
+        let i0 = ((start - 0.3) / period).round();
+        let il = ((f64::from(last) / 1000.0 - 0.3) / period).round();
+        let start_error = 1000.0 * (start - (0.3 + i0 * period));
+        let end_error = 1000.0 * (start + (il - i0) * 60.0 / exported_bpm - (0.3 + il * period));
+        if start_error.abs() > 20.0 || end_error.abs() > 20.0 {
+            failures.push(format!(
+                "{bpm} exported={exported_bpm} start={start_error:.2}ms end={end_error:.2}ms"
+            ));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("; "));
+}
+
 /// M7 slice 5 end to end: a click-track WAV under a local `Contents/` tree is
 /// imported and analysed; `--computed-grids` writes exactly one constant TEMPO
 /// (first computed beat, computed BPM, 4/4, beat 1) for the library track that
@@ -2916,6 +3023,34 @@ fn computed_grids_option_writes_one_tempo_for_the_grid_less_track_only() {
     assert!(!plain_report.contains("ComputedGrid"), "{plain_report}");
     let plain_bytes = std::fs::read(&plain).unwrap();
     assert_eq!(decode(&plain_bytes), oracle, "no flag: unchanged export");
+
+    // Short and irregular tracked grids retain the detector BPM through the CLI.
+    for (name, beats) in [
+        ("short", vec![300, 800, 1300]),
+        (
+            "irregular",
+            (0..160)
+                .map(|i| 300 + i * 500 + if i >= 80 { 100 } else { 0 })
+                .collect(),
+        ),
+    ] {
+        let fallback =
+            oxidj_core::tempo::TempoGrid::new(119.91, beats, 0.9, stored.grid.algorithm()).unwrap();
+        let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+        db.store_computed_beat_grid(source.id, stored.source_sha256, stored.basis, &fallback)
+            .unwrap();
+        drop(db);
+        let path = dir.join(format!("fallback-{name}.xml"));
+        stdout(&export_with(&catalog, &path, &["--computed-grids"]));
+        let actual = decode(&std::fs::read(path).unwrap());
+        let tempos: Vec<_> = actual.children[2]
+            .iter()
+            .filter(|(name, _)| name == "TEMPO")
+            .collect();
+        assert_eq!(tempos.len(), 1);
+        assert_eq!(get(&tempos[0].1, "Bpm"), "119.91", "{name}");
+        assert_eq!(get(&tempos[0].1, "Inizio"), "0.300", "{name}");
+    }
 
     // Both negative controls travel through the real CLI export and XML oracle.
     let mut db = oxidj_library::Catalog::open(&catalog).unwrap();

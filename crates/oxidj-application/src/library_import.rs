@@ -233,6 +233,33 @@ impl ComputedGridDecision {
     }
 }
 
+/// Fit long, near-constant tracked beats; otherwise retain the detector BPM.
+/// The 10 ms residual allows one analyser onset frame, as in computed-grid SYNC.
+fn export_computed_bpm(grid: &oxidj_core::tempo::TempoGrid) -> f64 {
+    let beats = grid.beats_ms();
+    if beats.len() < 3 || beats.last().unwrap() - beats[0] < 60_000 {
+        return grid.bpm();
+    }
+    let n = beats.len() as f64;
+    let (mut si, mut st, mut sii, mut sit) = (0.0, 0.0, 0.0, 0.0);
+    for (i, t) in beats.iter().enumerate() {
+        let (i, t) = (i as f64, f64::from(*t));
+        (si, st, sii, sit) = (si + i, st + t, sii + i * i, sit + i * t);
+    }
+    let period = (n * sit - si * st) / (n * sii - si * si);
+    let anchor = (st - period * si) / n;
+    let residual = beats
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (f64::from(*t) - (anchor + i as f64 * period)).abs())
+        .fold(0.0, f64::max);
+    if period.is_finite() && period > 0.0 && residual <= 10.0 {
+        60_000.0 / period
+    } else {
+        grid.bpm()
+    }
+}
+
 /// Fill the empty beat grids of `snapshot` from computed grids (M7 slice 5):
 /// one constant beat at the first computed beat, `beat_in_bar` 1, and the
 /// computed BPM as the average BPM when the track has none. Vendor grids are
@@ -262,7 +289,7 @@ fn add_computed_grids(
                     ComputedGridDecision::LowConfidence
                 }
                 Lookup::Found(stored) => {
-                    let bpm = (stored.grid.bpm() * 100.0).round();
+                    let bpm = (export_computed_bpm(&stored.grid) * 100.0).round();
                     let first = stored.grid.beats_ms().first().copied();
                     let (Some(time_ms), true) = (first, (1.0..=f64::from(u32::MAX)).contains(&bpm))
                     else {
