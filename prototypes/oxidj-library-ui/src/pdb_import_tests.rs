@@ -57,8 +57,13 @@ fn pending_confirmation_survives_busy_analysis_until_started_or_cancelled() {
     shell.settle();
     confirm(&mut shell);
     assert!(shell.app.pdb_pending.is_none());
-    assert!(shell.app.pdb_job.is_some());
     finish(&mut shell);
+    assert!(
+        shell.app.notice.starts_with("Created catalog"),
+        "{}",
+        shell.app.notice
+    );
+    assert!(destination.is_file());
     std::fs::remove_dir_all(root).unwrap();
 }
 
