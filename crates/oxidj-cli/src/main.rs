@@ -1995,33 +1995,62 @@ fn run_analyze_tempo(args: &[String]) -> i32 {
     }
 }
 
-fn print_counts(counts: &oxidj_application::LibraryCounts) {
-    println!("Tracks: {}", counts.tracks);
-    println!("Folders: {}", counts.folders);
-    println!("Playlists: {}", counts.playlists);
-    println!("Memberships: {}", counts.memberships);
+fn print_counts(
+    out: &mut dyn std::io::Write,
+    counts: &oxidj_application::LibraryCounts,
+) -> std::io::Result<()> {
+    writeln!(out, "Tracks: {}", counts.tracks)?;
+    writeln!(out, "Folders: {}", counts.folders)?;
+    writeln!(out, "Playlists: {}", counts.playlists)?;
+    writeln!(out, "Memberships: {}", counts.memberships)?;
+    Ok(())
 }
 
-fn print_not_carried(not_carried: &oxidj_application::NotCarried, tracks: usize) {
+fn print_not_carried(
+    out: &mut dyn std::io::Write,
+    not_carried: &oxidj_application::NotCarried,
+    tracks: usize,
+) -> std::io::Result<()> {
     for (name, count) in &not_carried.absent {
-        println!(
+        writeln!(
+            out,
             "Carried\tTRACK@{name}\t{}",
             not_carried.carried(name, tracks)
-        );
-        println!("AbsentInSource\t{name}\t{count}");
+        )?;
+        writeln!(out, "AbsentInSource\t{name}\t{count}")?;
     }
     for (name, count) in &not_carried.elements_absent {
-        println!(
+        writeln!(
+            out,
             "Carried\tTRACK/{name}\t{}",
             not_carried.carried(name, tracks)
-        );
-        println!("AbsentInSource\t{name}\t{count}");
+        )?;
+        writeln!(out, "AbsentInSource\t{name}\t{count}")?;
     }
     for (name, count) in &not_carried.track_attributes {
-        println!("NotCarried\tTRACK@{name}\t{count}");
+        writeln!(out, "NotCarried\tTRACK@{name}\t{count}")?;
     }
     for (name, count) in &not_carried.track_elements {
-        println!("NotCarried\tTRACK/{name}\t{count}");
+        writeln!(out, "NotCarried\tTRACK/{name}\t{count}")?;
+    }
+    Ok(())
+}
+
+fn write_success_report(
+    operation: &str,
+    write: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
+) -> i32 {
+    use std::io::Write;
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let result = write(&mut out).and_then(|()| out.flush());
+    match result {
+        Ok(()) => OK,
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => OK,
+        Err(error) => {
+            eprintln!("error: {operation} succeeded but report failed: {error}");
+            DOMAIN
+        }
     }
 }
 
@@ -2043,13 +2072,18 @@ fn run_import_library(args: &[String]) -> i32 {
         }
     };
     match oxidj_application::import_library_from_pdb(pdb, catalog, onelibrary) {
-        Ok(report) => {
-            print_counts(&report.counts);
-            println!("LocationsUriEncoded: {}", report.locations_uri_encoded);
-            println!("SourceUnchanged: {}", report.source_unchanged);
-            println!("CatalogMatchesSource: {}", report.catalog_matches_source);
+        Ok(report) => write_success_report("import-library", |out| {
+            print_counts(out, &report.counts)?;
+            writeln!(out, "LocationsUriEncoded: {}", report.locations_uri_encoded)?;
+            writeln!(out, "SourceUnchanged: {}", report.source_unchanged)?;
+            writeln!(
+                out,
+                "CatalogMatchesSource: {}",
+                report.catalog_matches_source
+            )?;
             if let Some(check) = report.onelibrary {
-                println!(
+                writeln!(
+                    out,
                     "OneLibraryCrossCheck\ttracks={}\tplaylists={}\tmemberships={}\ttracks_equal={}\tplaylists_equal={}\tmemberships_equal={}\tsource_unchanged={}",
                     check.tracks,
                     check.playlists,
@@ -2058,14 +2092,14 @@ fn run_import_library(args: &[String]) -> i32 {
                     check.playlists_equal,
                     check.memberships_equal,
                     check.source_unchanged
-                );
+                )?;
             }
-            print_not_carried(&report.not_carried, report.counts.tracks);
+            print_not_carried(out, &report.not_carried, report.counts.tracks)?;
             for (name, count) in &report.unresolved {
-                println!("UnresolvedInSource\t{name}\t{count}");
+                writeln!(out, "UnresolvedInSource\t{name}\t{count}")?;
             }
-            OK
-        }
+            Ok(())
+        }),
         Err(error) => {
             eprintln!("error: import-library refused: {error}");
             DOMAIN
@@ -2364,10 +2398,10 @@ fn run_export_library_xml(args: &[String]) -> i32 {
         return USAGE;
     };
     match oxidj_application::export_library_xml(catalog, output, drive, computed) {
-        Ok(report) => {
-            print_counts(&report.counts);
-            println!("PreviewVerified: {}", report.preview_verified);
-            print_not_carried(&report.not_carried, report.counts.tracks);
+        Ok(report) => write_success_report("export-library-xml", |out| {
+            print_counts(out, &report.counts)?;
+            writeln!(out, "PreviewVerified: {}", report.preview_verified)?;
+            print_not_carried(out, &report.not_carried, report.counts.tracks)?;
             if computed {
                 for decision in oxidj_application::ComputedGridDecision::ALL {
                     let count = report
@@ -2375,11 +2409,11 @@ fn run_export_library_xml(args: &[String]) -> i32 {
                         .iter()
                         .filter(|d| **d == decision)
                         .count();
-                    println!("{}: {count}", decision.label());
+                    writeln!(out, "{}: {count}", decision.label())?;
                 }
             }
-            OK
-        }
+            Ok(())
+        }),
         Err(error) => {
             eprintln!("error: export-library-xml refused: {error}");
             DOMAIN

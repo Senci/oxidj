@@ -288,6 +288,125 @@ fn s(value: &str) -> &std::ffi::OsStr {
 include!("support/library_pdb_fixture.rs");
 
 #[test]
+fn closed_report_pipe_preserves_successful_import_and_export() {
+    let dir = scratch();
+    let pdb = dir.join("source.pdb");
+    std::fs::write(
+        &pdb,
+        synthetic_pdb_with(None, "file://localhost/synthetic.wav"),
+    )
+    .unwrap();
+    let catalog = dir.join("catalog.sqlite");
+    let output = dir.join("output.xml");
+    let run = |args: &[&std::ffi::OsStr]| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        Command::new(env!("CARGO_BIN_EXE_oxidj-cli"))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(writer))
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap()
+    };
+    let imported = run(&[
+        s("catalog"),
+        s("import-library"),
+        s("--pdb"),
+        pdb.as_os_str(),
+        s("--catalog"),
+        catalog.as_os_str(),
+    ]);
+    assert_eq!(imported.status.code(), Some(0), "{imported:?}");
+    assert!(imported.stderr.is_empty(), "{imported:?}");
+    let db = oxidj_library::Catalog::open(&catalog).unwrap();
+    assert!(!db.library_snapshot().unwrap().tracks.is_empty());
+    drop(db);
+    let exported = run(&[
+        s("catalog"),
+        s("export-library-xml"),
+        s("--catalog"),
+        catalog.as_os_str(),
+        s("--output"),
+        output.as_os_str(),
+    ]);
+    assert_eq!(exported.status.code(), Some(0), "{exported:?}");
+    assert!(exported.stderr.is_empty(), "{exported:?}");
+    assert!(
+        std::fs::read_to_string(&output)
+            .unwrap()
+            .contains("<DJ_PLAYLISTS")
+    );
+    let mut reader = Reader::from_file(&output).unwrap();
+    while !matches!(reader.read_event_into(&mut Vec::new()).unwrap(), Event::Eof) {}
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn report_write_failure_reports_completed_operations() {
+    let dir = scratch();
+    let pdb = dir.join("source.pdb");
+    std::fs::write(
+        &pdb,
+        synthetic_pdb_with(None, "file://localhost/synthetic.wav"),
+    )
+    .unwrap();
+    let catalog = dir.join("catalog.sqlite");
+    let xml = dir.join("output.xml");
+    let run = |args: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_oxidj-cli"))
+            .args(args)
+            .stdout(Stdio::from(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            ))
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap()
+    };
+    let import = run(&[
+        s("catalog"),
+        s("import-library"),
+        s("--pdb"),
+        pdb.as_os_str(),
+        s("--catalog"),
+        catalog.as_os_str(),
+    ]);
+    assert_eq!(import.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&import.stderr)
+            .contains("import-library succeeded but report failed")
+    );
+    assert!(
+        !oxidj_library::Catalog::open(&catalog)
+            .unwrap()
+            .library_snapshot()
+            .unwrap()
+            .tracks
+            .is_empty()
+    );
+    let export = run(&[
+        s("catalog"),
+        s("export-library-xml"),
+        s("--catalog"),
+        catalog.as_os_str(),
+        s("--output"),
+        xml.as_os_str(),
+    ]);
+    assert_eq!(export.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&export.stderr)
+            .contains("export-library-xml succeeded but report failed")
+    );
+    let mut reader = Reader::from_file(&xml).unwrap();
+    while !matches!(reader.read_event_into(&mut Vec::new()).unwrap(), Event::Eof) {}
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn devicesql_ascii_boundary_and_long_url_import_export() {
     let short = "x".repeat(126);
     let long = "x".repeat(127);
