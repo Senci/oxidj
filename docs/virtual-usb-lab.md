@@ -147,7 +147,15 @@ Follow-up with installed `e204bf1`: independent read-only FAT32 extraction
 with 7z and exFAT extraction using the single contiguous extents reported by
 `dump.exfat -s / -r -c` yielded identical XML and three PCM files. Both passed
 the lab verifier. Separate D: and E: exports changed only the URI drive prefix;
-neither letter was observed in a guest.
+neither synthetic image was attached to a guest for that check.
+
+**Windows handoff (2026-12-13):** Windows 11 Explorer showed an existing D:
+volume and the shared folder over RDP. The two real-library exports in the
+share were byte-identical. Their 1,331 track locations used D:, not a drive
+letter assigned to either lab image. The computed-grid check XML was copied
+to the guest Desktop and its icon verified. This verifies transfer only, not
+audio availability, Rekordbox parsing or grid alignment. Use the local copy,
+not the network share, when selecting the XML in Rekordbox.
 
 A separate 16 KiB private tmpfs with zero free blocks produced real ENOSPC
 (CLI exit 1, OS error 28). No partial or temporary file remained. The sentinel
