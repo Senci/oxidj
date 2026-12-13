@@ -2136,11 +2136,10 @@ fn run_create_library_playlist(args: &[String]) -> i32 {
         return USAGE;
     };
     match oxidj_application::create_library_playlist(catalog, name, ids) {
-        Ok(memberships) => {
-            println!("CreatedPlaylists: 1");
-            println!("Memberships: {memberships}");
-            OK
-        }
+        Ok(memberships) => write_success_report("create-library-playlist", |out| {
+            writeln!(out, "CreatedPlaylists: 1")?;
+            writeln!(out, "Memberships: {memberships}")
+        }),
         Err(error) => {
             eprintln!("error: create-library-playlist refused: {error}");
             DOMAIN
@@ -2185,10 +2184,9 @@ fn run_rename_library_playlist(args: &[String]) -> i32 {
         return USAGE;
     };
     match oxidj_application::rename_library_playlist(catalog, old, new) {
-        Ok(()) => {
-            println!("RenamedPlaylists: 1");
-            OK
-        }
+        Ok(()) => write_success_report("rename-library-playlist", |out| {
+            writeln!(out, "RenamedPlaylists: 1")
+        }),
         Err(error) => {
             eprintln!("error: rename-library-playlist refused: {error}");
             DOMAIN
@@ -2236,10 +2234,9 @@ fn run_remove_library_playlist_member(args: &[String]) -> i32 {
         return USAGE;
     };
     match oxidj_application::remove_library_playlist_member(catalog, name, ids, index, id) {
-        Ok(()) => {
-            println!("RemovedMemberships: 1");
-            OK
-        }
+        Ok(()) => write_success_report("remove-library-playlist-member", |out| {
+            writeln!(out, "RemovedMemberships: 1")
+        }),
         Err(error) => {
             eprintln!("error: remove-library-playlist-member refused: {error}");
             DOMAIN
@@ -2275,10 +2272,9 @@ fn run_reorder_library_playlist_members(args: &[String]) -> i32 {
         return USAGE;
     };
     match oxidj_application::reorder_library_playlist_members(catalog, name, ids) {
-        Ok(count) => {
-            println!("ReorderedMemberships: {count}");
-            OK
-        }
+        Ok(count) => write_success_report("reorder-library-playlist-members", |out| {
+            writeln!(out, "ReorderedMemberships: {count}")
+        }),
         Err(error) => {
             eprintln!("error: reorder-library-playlist-members refused: {error}");
             DOMAIN
@@ -2314,10 +2310,9 @@ fn run_append_library_playlist_members(args: &[String]) -> i32 {
         return USAGE;
     };
     match oxidj_application::append_library_playlist_members(catalog, name, ids) {
-        Ok(count) => {
-            println!("AppendedMemberships: {count}");
-            OK
-        }
+        Ok(count) => write_success_report("append-library-playlist-members", |out| {
+            writeln!(out, "AppendedMemberships: {count}")
+        }),
         Err(error) => {
             eprintln!("error: append-library-playlist-members refused: {error}");
             DOMAIN
@@ -2332,20 +2327,20 @@ fn run_list_library_tracks(args: &[String]) -> i32 {
         return USAGE;
     }
     match oxidj_application::list_library_tracks(&args[1]) {
-        Ok(tracks) => {
-            println!("ExportedTrackID\tTitle\tArtist");
+        Ok(tracks) => write_success_report("list-library-tracks", |out| {
+            writeln!(out, "ExportedTrackID\tTitle\tArtist")?;
             if tracks.is_empty() {
-                println!("(no imported tracks)");
+                writeln!(out, "(no imported tracks)")?;
             }
             for (id, title, artist) in tracks {
                 let artist = artist
                     .as_deref()
                     .map(escape_track_field)
                     .unwrap_or_else(|| "\\N".into());
-                println!("{id}\t{}\t{artist}", escape_track_field(&title));
+                writeln!(out, "{id}\t{}\t{artist}", escape_track_field(&title))?;
             }
-            OK
-        }
+            Ok(())
+        }),
         Err(error) => {
             eprintln!("error: list-library-tracks refused: {error}");
             DOMAIN

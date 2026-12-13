@@ -342,6 +342,115 @@ fn closed_report_pipe_preserves_successful_import_and_export() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn closed_pipe_list_and_reorder_preserve_success_and_order() {
+    let dir = scratch();
+    let pdb = dir.join("source.pdb");
+    let catalog = dir.join("catalog.sqlite");
+    std::fs::write(&pdb, synthetic_pdb(None)).unwrap();
+    assert!(
+        cli(&[
+            s("catalog"),
+            s("import-library"),
+            s("--pdb"),
+            pdb.as_os_str(),
+            s("--catalog"),
+            catalog.as_os_str()
+        ])
+        .status
+        .success()
+    );
+    assert!(
+        cli(&[
+            s("catalog"),
+            s("create-library-playlist"),
+            s("--catalog"),
+            catalog.as_os_str(),
+            s("--name"),
+            s("Reorder"),
+            s("--track-ids"),
+            s("3,1,3")
+        ])
+        .status
+        .success()
+    );
+    let run = |args: &[&std::ffi::OsStr]| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        Command::new(env!("CARGO_BIN_EXE_oxidj-cli"))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(writer))
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap()
+    };
+    let list_args = [
+        s("catalog"),
+        s("list-library-tracks"),
+        s("--catalog"),
+        catalog.as_os_str(),
+    ];
+    let listed = run(&list_args);
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    assert!(listed.stderr.is_empty(), "{listed:?}");
+    #[cfg(target_os = "linux")]
+    {
+        let failed = Command::new(env!("CARGO_BIN_EXE_oxidj-cli"))
+            .args(list_args)
+            .stdout(Stdio::from(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            ))
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        assert!(
+            String::from_utf8_lossy(&failed.stderr)
+                .contains("list-library-tracks succeeded but report failed")
+        );
+    }
+    let reordered = run(&[
+        s("catalog"),
+        s("reorder-library-playlist-members"),
+        s("--catalog"),
+        catalog.as_os_str(),
+        s("--playlist-name"),
+        s("Reorder"),
+        s("--track-ids"),
+        s("3,3,1"),
+    ]);
+    assert_eq!(reordered.status.code(), Some(0), "{reordered:?}");
+    assert!(reordered.stderr.is_empty(), "{reordered:?}");
+    let xml = dir.join("after.xml");
+    assert!(
+        cli(&[
+            s("catalog"),
+            s("export-library-xml"),
+            s("--catalog"),
+            catalog.as_os_str(),
+            s("--output"),
+            xml.as_os_str()
+        ])
+        .status
+        .success()
+    );
+    let mut expected = expected();
+    expected.children = vec![vec![], vec![], vec![]];
+    let Node::Folder(_, roots) = &mut expected.root else {
+        panic!("fixture root")
+    };
+    roots.push(Node::Playlist(
+        "Reorder".into(),
+        vec!["3".into(), "3".into(), "1".into()],
+    ));
+    assert_eq!(decode(&std::fs::read(xml).unwrap()), expected);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn report_write_failure_reports_completed_operations() {
