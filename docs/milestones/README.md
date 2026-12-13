@@ -33,6 +33,7 @@ v0.2–v0.6 are interoperability evidence (CLI/test oracles rendered as cards), 
 - [v22 — Five-minute click tracks on the installed decks](v22-grid-playback/README.md) · [Synced playback in silent mode](v22-grid-playback/02-running.png)
 - [v23 — Matching SYNC strip tempos](v23-sync-strips/README.md) · [Running](v23-sync-strips/02-running.png)
 - [v24 — Computed and vendor waveform provenance](v24-waveform-provenance/README.md) · [Three-band and synthetic PWV5](v24-waveform-provenance/02-three-band.png)
+- [v25 — SYNC without waveform analysis](v25-tempo-only-sync/README.md) · [Before](v25-tempo-only-sync/01-before.png) · [A following B](v25-tempo-only-sync/02-sync.png)
 
 ## Before → after
 

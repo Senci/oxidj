@@ -6,6 +6,16 @@ Archives are reproducible for identical input bytes and the same Python/compress
 
 ## Local Linux candidate
 
+**2026-12-13 — `835f8df`** includes the SYNC refusal and tempo-only deck fixes.
+The build snapshot matched every tracked file at this commit. Two clean targets
+using the remap order below produced byte-identical CLI and JACK UI binaries
+and identical Linux x86-64 tarballs. Unsigned archive SHA-256:
+`2a90e6e3d0c7a00bc9d2ba29b77fa6db234fdd2bef21bd50910a5e1241d5fd60`.
+Both extracted binaries matched their build outputs. The extracted UI created
+a scratch catalog and stayed alive for 15 seconds (system Python smoke runner).
+It still requires glibc 2.44. [Paused deck and XML checks](milestones/v25-tempo-only-sync/README.md)
+used the extracted binaries. This is same-host evidence, not publication.
+
 **2026-12-13 — `f63addb`** adds the sample-rate correction for key suggestions.
 Two clean targets on the same host produced byte-identical CLI and JACK UI
 binaries and unsigned Linux x86-64 archives. Archive SHA-256:
