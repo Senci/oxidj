@@ -181,6 +181,26 @@ exports, not this new lab. M7 remains in progress.
 
 ## Real-library XML browser check
 
+### Reproducing the set with the installed CLI
+
+On 2026-12-13, the installed `f8083ce` CLI prepared the same five-track set
+on a disposable SQLite backup of the private catalog (source opened read-only;
+backup `quick_check` passed). Starting with three tracks, the CLI appended the
+other two and a repeat of the first, removed the first occurrence using the
+expected order and ID, restored the intended five-track order, then renamed
+the playlist and exported with `--drive D --computed-grids`.
+
+The new playlist block matched the Windows preview below byte for byte.
+The CLI appended it while the preview placed it first. Removing that block
+from both files left identical bytes, including the collection and all original
+playlists. A separate guarded XML rating edit on a rated collection track changed
+only the selected attribute. Replaying the stale expectation failed with a
+rating-change error and created no file. OxiDJ preview reopened the edited XML.
+Neither new file was tested in Rekordbox; the Windows results concern the
+earlier preview, not this CLI run.
+
+### Windows preview
+
 Separate from the synthetic images: Rekordbox 7.2.19.0342 (Help → About)
 opened a guest-local copy of the real export with one added test playlist.
 Reversing just that insertion and the root count change reproduced the original
