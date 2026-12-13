@@ -241,5 +241,30 @@ clicks; the deck view is not a millisecond measurement. On the marker track,
 green hot cue A displayed `Drop & <go>` and started playback (−32.34 dBFS);
 the deck changed from 128.00 to 130.50 BPM. Pink hot loop C showed 01:04,
 highlighted the loop and wrapped from 01:12.1 to 01:05.1 between samples
-(XML 64.000–72.250 s). Exact cue/loop boundaries and the 30.001 s memory cue
-were not measured here. No claim about private music phase or hardware.
+(XML 64.000–72.250 s). Selecting MEMORY CUE displayed `00:30:001` and
+recalling it moved the stopped deck to `00:30.0` at 130.50 BPM.
+
+### Rekordbox collection re-export
+
+On the same guest, **File → Export Collection in xml format** produced a
+fresh private XML. Compare only the two test playlists: match collection
+tracks by unique percent-decoded, case-insensitive location, then resolve
+playlist keys through each file's own track IDs. Results on 2026-12-13:
+
+- Synthetic `Top` returned in order 2, 1, 1, 3 after mapping. Both computed
+  `TEMPO` elements retained every attribute. Cue A (1.500 s, `Drop & <go>`),
+  loop C (64.000–72.250 s) and memory cue (30.001 s) kept their times, types
+  and slots. Loop RGB changed from (255, 0, 128) to (255, 18, 123).
+- The marker grid retained 0.025 s at 128 BPM and 0.963 s at 130.50 BPM,
+  omitting the intermediate 0.494 s beat at unchanged tempo. For all three
+  WAVs, returned `TotalTime` was one second shorter than PCM frame count / rate
+  (89 instead of 90, 299 instead of 300); `BitRate` was 705 instead of 706
+  for 705.6 kb/s PCM. File sizes matched.
+- All five real tracks returned in order with every supplied track attribute
+  matching except identifiers and locations excluded from literal comparison.
+  All five `TEMPO` attribute sets matched. All seven markers retained name,
+  type, slot and exact start/end fields, but **all seven RGB values changed**.
+
+These are field comparisons, not a lossless collection claim. Do not adjust
+source colors or durations to compensate. XML times do not measure sample-level
+playback, musical phase or physical device behavior. No private XML is committed.
