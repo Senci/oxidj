@@ -278,6 +278,23 @@ highlighted the loop and wrapped from 01:12.1 to 01:05.1 between samples
 (XML 64.000–72.250 s). Selecting MEMORY CUE displayed `00:30:001` and
 recalling it moved the stopped deck to `00:30.0` at 130.50 BPM.
 
+### Reproducing the tested XML from the Linux candidate
+
+The extracted `f63addb` CLI reproduced the exact XML used in the Windows
+check above. The three retained synthetic WAVs and XML matched the transfer
+copies byte for byte. On a disposable backup of the prepared catalog, remove
+the two cached computed grids, bind the WAV directory read-only at the
+catalog's guest-style path in an isolated Linux namespace, then run
+`catalog analyze-tempo` and `catalog export-library-xml --computed-grids`.
+Three tracks were analyzed without error, two computed grids were written,
+and the complete XML matched, including marker fields and playlist order.
+
+Changing `Top` to 3, 1, 2, 1 and editing the exported raw rating from 255 to
+204 changed only those bytes. Restoring the original order in the catalog
+reproduced the original export. A stale expected rating produced no file;
+replacing a duplicate with a different member was refused and a fresh export
+still matched. This was not a second Windows import or a USB test.
+
 ### Rekordbox collection re-export
 
 On the same guest, **File → Export Collection in xml format** produced a
