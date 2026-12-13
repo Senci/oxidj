@@ -7,6 +7,8 @@
 //! `None` rather than inventing a key.
 
 const FRAME: usize = 4096;
+// Match the existing 8 kHz window duration, while bounding memory for unusual rates.
+const MAX_FRAME: usize = 49_152;
 const FIRST_MIDI: i32 = 36;
 const LAST_MIDI: i32 = 83;
 const MIN_ENERGY: f64 = 1e-8;
@@ -45,6 +47,7 @@ impl std::fmt::Display for Key {
 #[derive(Clone, Debug)]
 pub struct KeyBuilder {
     sample_rate: u32,
+    frame_size: usize,
     frame: Vec<f32>,
     chroma: [f64; 12],
     min_sample: f32,
@@ -55,9 +58,12 @@ pub struct KeyBuilder {
 impl KeyBuilder {
     /// Create an estimator; sample rates below 8 kHz fail closed at `finish`.
     pub fn new(sample_rate: u32) -> Self {
+        let frame_size = ((u64::from(sample_rate) * FRAME as u64 / 8_000)
+            .clamp(FRAME as u64, MAX_FRAME as u64)) as usize;
         Self {
             sample_rate,
-            frame: Vec::with_capacity(FRAME),
+            frame_size,
+            frame: Vec::with_capacity(frame_size),
             chroma: [0.0; 12],
             min_sample: f32::INFINITY,
             max_sample: f32::NEG_INFINITY,
@@ -80,7 +86,7 @@ impl KeyBuilder {
             self.min_sample = self.min_sample.min(sample);
             self.max_sample = self.max_sample.max(sample);
             self.frame.push(sample);
-            if self.frame.len() == FRAME {
+            if self.frame.len() == self.frame_size {
                 self.consume_frame();
             }
         }
@@ -91,7 +97,7 @@ impl KeyBuilder {
         if self.invalid || self.sample_rate < 8_000 || self.max_sample - self.min_sample < 1e-5 {
             return None;
         }
-        if self.frame.len() >= FRAME / 2 {
+        if self.frame.len() >= self.frame_size / 2 {
             self.consume_frame();
         }
         let total: f64 = self.chroma.iter().sum();
@@ -119,7 +125,7 @@ impl KeyBuilder {
     }
 
     fn consume_frame(&mut self) {
-        if self.frame.len() < FRAME / 2 {
+        if self.frame.len() < self.frame_size / 2 {
             return;
         }
         let n = self.frame.len();
