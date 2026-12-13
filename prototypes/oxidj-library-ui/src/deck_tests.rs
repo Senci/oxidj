@@ -60,6 +60,155 @@ fn synthetic_124_bpm_analysis_and_deck_grid_diagnostic() {
 }
 
 #[test]
+fn tempo_only_playable_decks_sync_without_waveforms() {
+    let root = temp_root("tempo-only-sync");
+    for name in ["a.wav", "b.wav"] {
+        write_loop_wav(&root.join("audio").join(name), 60.0, 120.0, 0.9);
+    }
+    let db = root.join("catalog.sqlite");
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    for name in ["a.wav", "b.wav"] {
+        let item = track_of(&catalog, name);
+        oxidj_application::analyze_track_tempo(
+            &mut catalog,
+            item.track.id,
+            oxidj_application::DEFAULT_TEMPO_RANGE,
+        )
+        .unwrap();
+        assert!(catalog.read_waveform(item.track.id).unwrap().is_none());
+        assert!(catalog.computed_beat_grid(item.track.id).unwrap().is_some());
+    }
+    drop(catalog);
+    let mut h = Harness::new(db.clone());
+    h.select_and_load("a.wav", egui::Key::A);
+    h.select_and_load("b.wav", egui::Key::B);
+    let out = h.settle();
+    for d in 0..2 {
+        let track = h.deck(d).track.as_ref().unwrap();
+        assert!(matches!(h.deck(d).audio, DeckAudio::Ready { .. }));
+        assert!(track.peaks.is_none());
+        assert_eq!(
+            track.grid.as_ref().unwrap().1,
+            crate::track_waveform::GridSource::Computed
+        );
+        assert!(
+            texts(&out)
+                .iter()
+                .any(|(s, r)| s == "120.0" && r.intersects(h.layout().bpm[d].unwrap()))
+        );
+    }
+    h.app.decks.decks[0].tempo_pct = 2.0;
+    h.seek(1, 5_000.0);
+    h.app.decks.decks[0].toggle_play();
+    h.app.decks.decks[1].toggle_play();
+    let button = h.layout().sync[1].unwrap().center();
+    h.click(button);
+    assert!(h.deck(1).sync, "{:?}", h.deck(1).sync_note);
+    assert!((h.deck(1).speed() - 1.02).abs() < 0.001);
+    assert_eq!(
+        h.app.decks.engine.deck(1).id,
+        Some(h.deck(1).track.as_ref().unwrap().id)
+    );
+    assert!(engine_phase_error_ms(&h) < 1.0);
+    // Missing waveform still paints the mm:ss grid rather than beat lines.
+    let out = h.settle();
+    let halves = h.layout().halves.unwrap();
+    for half in halves {
+        assert!(
+            texts(&out)
+                .iter()
+                .any(|(s, r)| half.contains_rect(*r) && s.contains(':') && s.len() <= 5)
+        );
+    }
+    drop(h);
+    let mut catalog = Catalog::open(&db).unwrap();
+    let a = track_of(&catalog, "a.wav");
+    let b = track_of(&catalog, "b.wav");
+    let stored = catalog.computed_beat_grid(b.track.id).unwrap().unwrap();
+    let low = oxidj_core::tempo::TempoGrid::new(
+        stored.grid.bpm(),
+        stored.grid.beats_ms().to_vec(),
+        0.3,
+        stored.grid.algorithm().to_owned(),
+    )
+    .unwrap();
+    catalog
+        .store_computed_beat_grid(b.track.id, stored.source_sha256, stored.basis, &low)
+        .unwrap();
+    drop(catalog);
+    let mut h = Harness::new(db.clone());
+    h.select_and_load("a.wav", egui::Key::A);
+    h.select_and_load("b.wav", egui::Key::B);
+    let applied = h.app.decks.engine.deck(1).applied;
+    h.click(h.layout().sync[1].unwrap().center());
+    assert_eq!(
+        h.deck(1).sync_note.as_deref(),
+        Some("SYNC: deck B grid confidence is low (0.30)")
+    );
+    assert!(!h.deck(1).sync);
+    assert_eq!(h.app.decks.engine.deck(1).applied, applied);
+    drop(h);
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog
+        .import_library(&LibrarySnapshot {
+            tracks: vec![LibraryTrack {
+                title: "a.wav".into(),
+                location: oxidj_application::location_uri(&a.track.path).0,
+                beat_grid: grid(110.0, 60.0, 0.0),
+                ..LibraryTrack::default()
+            }],
+            roots: vec![],
+        })
+        .unwrap();
+    let imported = decks::DeckTrack::read(Some(&catalog), &a);
+    assert_eq!(
+        imported.grid.as_ref().unwrap().1,
+        crate::track_waveform::GridSource::Library
+    );
+    assert!((imported.bpm_at(0.0).unwrap() - 110.0).abs() < 0.1);
+    catalog.remove_computed_beat_grid(b.track.id).unwrap();
+    let missing = decks::DeckTrack::read(Some(&catalog), &b);
+    assert!(missing.peaks.is_none() && missing.grid.is_none());
+    let mut stale = a.clone();
+    stale.track.sha256 = [42; 32];
+    // The imported grid still wins independently of stale computed analysis.
+    assert_eq!(
+        decks::DeckTrack::read(Some(&catalog), &stale)
+            .grid
+            .unwrap()
+            .1,
+        crate::track_waveform::GridSource::Library
+    );
+    for duration in [
+        None,
+        Some(0.0),
+        Some(-1.0),
+        Some(f64::NAN),
+        Some(f64::INFINITY),
+    ] {
+        let mut bad = a.clone();
+        bad.duration_seconds = duration;
+        assert!(decks::DeckTrack::read(Some(&catalog), &bad).grid.is_none());
+    }
+    drop(catalog);
+    let mut h = Harness::new(db);
+    h.select_and_load("a.wav", egui::Key::A);
+    h.select_and_load("b.wav", egui::Key::B);
+    let applied = h.app.decks.engine.deck(1).applied;
+    h.click(h.layout().sync[1].unwrap().center());
+    assert_eq!(
+        h.deck(1).sync_note.as_deref(),
+        Some("SYNC: deck B has no beat grid")
+    );
+    assert!(!h.deck(1).sync);
+    assert_eq!(h.app.decks.engine.deck(1).applied, applied);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn sync_accepts_analyzed_constant_tempos_in_both_directions() {
     let root = temp_root("sync-computed");
     for bpm in [124, 128] {

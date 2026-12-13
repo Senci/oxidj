@@ -2429,7 +2429,9 @@ impl LibraryApp {
                         }
                         lines.vertices.clear();
                         lines.indices.clear();
-                        if let (true, Some(grid)) = (beat_lines, track.beat_grid()) {
+                        if let (true, Some(grid), Some(_)) =
+                            (beat_lines, track.beat_grid(), &track.peaks)
+                        {
                             let gc = GridColours {
                                 beat: c.beat,
                                 bar: c.outer,
@@ -2439,7 +2441,7 @@ impl LibraryApp {
                         }
                     },
                 );
-                if track.beat_grid().is_none() {
+                if track.peaks.is_none() || track.beat_grid().is_none() {
                     time_grid(
                         &painter,
                         half,

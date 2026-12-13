@@ -192,12 +192,21 @@ impl Loaded {
                 Err(e) => Err(e.to_string()),
             }
         });
-        let grid = match (&computed, catalog) {
-            (Ok(Some(peaks)), Some(db)) => db
+        let duration_ms = match &computed {
+            Ok(Some(peaks)) => {
+                Some(peaks.sample_count() as f64 * 1000.0 / f64::from(peaks.sample_rate().max(1)))
+            }
+            Ok(None) => item
+                .duration_seconds
+                .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+                .map(|seconds| seconds * 1000.0)
+                .filter(|ms| ms.is_finite()),
+            Err(_) => None,
+        };
+        let grid = match (duration_ms, catalog) {
+            (Some(ms), Some(db)) => db
                 .beat_grid_for_locations(&[&item.track.path, &uri])
                 .map(|beats| {
-                    let ms = peaks.sample_count() as f64 * 1000.0
-                        / f64::from(peaks.sample_rate().max(1));
                     // The imported grid always wins; the computed one
                     // is only the fallback when no usable import exists.
                     BeatGrid::new(&beats, ms)
