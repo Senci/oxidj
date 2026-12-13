@@ -2184,7 +2184,8 @@ impl LibraryApp {
                     ui.label(egui::RichText::new(key).color(tokens.muted_text));
                     // Truncated, not wrapped: row heights must not depend
                     // on the (resizable) panel width or rows overlap.
-                    ui.add(egui::Label::new(&value).truncate()).on_hover_text(&value);
+                    ui.add(egui::Label::new(&value).truncate())
+                        .on_hover_text(&value);
                     ui.end_row();
                 }
                 ui.label(egui::RichText::new("Imported key").color(tokens.muted_text));
@@ -2198,19 +2199,24 @@ impl LibraryApp {
                     // Zero desired width: the row takes only its content's
                     // width, so it never widens the panel past its minimum.
                     let size = egui::vec2(0.0, ui.text_style_height(&egui::TextStyle::Body));
-                    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.label(format!("{bpm:.2}"));
-                        if confidence < crate::track_waveform::LOW_CONFIDENCE {
-                            StatusBadge {
-                                label: "low",
-                                kind: StatusKind::Muted,
+                    ui.allocate_ui_with_layout(
+                        size,
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.label(format!("{bpm:.2}"));
+                            if confidence < crate::track_waveform::LOW_CONFIDENCE {
+                                StatusBadge {
+                                    label: "low",
+                                    kind: StatusKind::Muted,
+                                }
+                                .show_inline(ui, tokens)
+                                .on_hover_text(format!(
+                                    "Analyser confidence {}: treat this BPM as a rough suggestion",
+                                    crate::track_waveform::format_confidence(confidence)
+                                ));
                             }
-                            .show_inline(ui, tokens)
-                            .on_hover_text(format!(
-                                "Analyser confidence {confidence:.2}: treat this BPM as a rough suggestion"
-                            ));
-                        }
-                    });
+                        },
+                    );
                     ui.end_row();
                 }
                 ui.label(egui::RichText::new("Availability").color(tokens.muted_text));
@@ -2226,8 +2232,10 @@ impl LibraryApp {
                 // click copies it.
                 let response = ui
                     .add(
-                        egui::Label::new(egui::RichText::new(truncate_middle(&hash, SHA_EDGE)).monospace())
-                            .sense(egui::Sense::click()),
+                        egui::Label::new(
+                            egui::RichText::new(truncate_middle(&hash, SHA_EDGE)).monospace(),
+                        )
+                        .sense(egui::Sense::click()),
                     )
                     .on_hover_text(format!("{hash}\nClick to copy"));
                 if response.clicked() {

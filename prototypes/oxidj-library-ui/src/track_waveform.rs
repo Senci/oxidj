@@ -33,6 +33,20 @@ pub const COMPUTED_GRID_NOTE: &str = "beats counted from first detected beat";
 /// badge. Confidence is taktus `sure` clamped to 0..=1, not a calibrated
 /// probability, so the badge is only a hint.
 pub const LOW_CONFIDENCE: f32 = 0.5;
+
+/// Avoid displaying a rejected value as if it met the confidence threshold.
+pub(crate) fn format_confidence(confidence: f32) -> String {
+    let displayed = format!("{confidence:.2}");
+    if confidence < LOW_CONFIDENCE
+        && displayed
+            .parse::<f32>()
+            .is_ok_and(|value| value >= LOW_CONFIDENCE)
+    {
+        format!("<{LOW_CONFIDENCE:.2}")
+    } else {
+        displayed
+    }
+}
 /// Height of the slim whole-track overview.
 pub const OVERVIEW_HEIGHT: f32 = 36.0;
 /// Where the detail window starts on a newly selected track (skips most intros).

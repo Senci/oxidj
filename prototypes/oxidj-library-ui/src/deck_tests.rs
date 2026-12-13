@@ -113,7 +113,7 @@ fn sync_accepts_analyzed_constant_tempos_in_both_directions() {
     track.grid = Some((variable, crate::track_waveform::GridSource::Computed));
     assert_eq!(
         decks::sync_plan(&decks, 0, 16.0).unwrap_err(),
-        "SYNC: deck A has a variable-tempo grid"
+        "SYNC: deck A grid does not fit a constant tempo"
     );
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -2316,6 +2316,10 @@ fn engine_phase_error_ms_unmatched(h: &Harness) -> f64 {
 /// would need a tempo beyond the fader range; nothing is sent then.
 #[test]
 fn sync_refuses_with_exact_visible_reasons() {
+    // The Details tooltip uses this same formatter.
+    assert_eq!(crate::track_waveform::format_confidence(0.499), "<0.50");
+    assert_eq!(crate::track_waveform::format_confidence(0.30), "0.30");
+    assert_eq!(crate::track_waveform::format_confidence(0.50), "0.50");
     let (root, mut h) = fresh("sync-refuse", 20.0);
     h.select_and_load("a-120.wav", egui::Key::A);
     let sync_a = h.layout().sync[0].unwrap();
@@ -2346,7 +2350,18 @@ fn sync_refuses_with_exact_visible_reasons() {
     // A computed grid below the confidence threshold.
     h.app.decks.decks[1].track.as_mut().unwrap().confidence = Some(0.3);
     refused(&mut h, "SYNC: deck B grid confidence is low (0.30)");
-    h.app.decks.decks[1].track.as_mut().unwrap().confidence = None;
+    let b = h.app.decks.decks[1].track.as_mut().unwrap();
+    let original_source = b.grid.as_ref().unwrap().1;
+    b.grid.as_mut().unwrap().1 = crate::track_waveform::GridSource::Computed;
+    b.confidence = Some(0.499);
+    refused(&mut h, "SYNC: deck B grid confidence is low (<0.50)");
+    h.app.decks.decks[1].track.as_mut().unwrap().confidence = Some(0.50);
+    h.click(sync_a.center());
+    assert!(h.deck(0).sync, "threshold confidence is eligible");
+    h.click(sync_a.center());
+    let b = h.app.decks.decks[1].track.as_mut().unwrap();
+    b.confidence = None;
+    b.grid.as_mut().unwrap().1 = original_source;
     // A tempo change in deck A's grid.
     let mut beats = grid(120.0, 10.0, 0.0);
     let shift = beats.last().unwrap().time_ms;
@@ -2359,7 +2374,7 @@ fn sync_refuses_with_exact_visible_reasons() {
     let saved = (a.grid.clone(), a.fit);
     a.fit = decks::GridFit::of(&variable);
     a.grid = Some((variable, crate::track_waveform::GridSource::Library));
-    refused(&mut h, "SYNC: deck A has a variable-tempo grid");
+    refused(&mut h, "SYNC: deck A grid does not fit a constant tempo");
     let a = h.app.decks.decks[0].track.as_mut().unwrap();
     (a.grid, a.fit) = saved;
     // ±6 %: B at -6 % → A needs 124 × 0.94 / 120 = -2.9 % (fine), but with

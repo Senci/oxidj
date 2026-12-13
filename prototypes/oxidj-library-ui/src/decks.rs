@@ -435,13 +435,18 @@ pub(crate) fn sync_plan(decks: &[Deck; 2], d: usize, range_pct: f32) -> Result<S
             .confidence
             .filter(|c| *c < crate::track_waveform::LOW_CONFIDENCE)
         {
+            let confidence = crate::track_waveform::format_confidence(c);
             return Err(format!(
-                "SYNC: deck {letter} grid confidence is low ({c:.2})"
+                "SYNC: deck {letter} grid confidence is low ({confidence})"
             ));
         }
         match track.constant_fit() {
             Some(fit) => fits[k] = Some(fit),
-            _ => return Err(format!("SYNC: deck {letter} has a variable-tempo grid")),
+            _ => {
+                return Err(format!(
+                    "SYNC: deck {letter} grid does not fit a constant tempo"
+                ));
+            }
         }
     }
     let (Some(fit), Some(master_fit)) = (fits[d], fits[master]) else {
