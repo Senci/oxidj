@@ -2,7 +2,7 @@
 
 ## Local release candidate — 2026-12-13
 
-Installed `d43da09` on Linux. `cargo xtask ci-full` passed on `d80658f` (UI: 405 passed, two ignored). The subsequent packaging-only change `d43da09` passed `cargo xtask ci`, eight Python packaging/validation tests and independent review (`t_f23e75cb`). [Reproduction and scope](../docs/release-engineering.md#local-linux-candidate). This is an unsigned local candidate, not a published release. See [MVP milestones](MVP.md) and [earlier status](../docs/history/status-2026-11-30.md).
+Installed `730693a` on Linux after independent Sol approval (`t_347adee0`) and `cargo xtask ci`. Both binaries matched the release builds; the installed launcher opened a new scratch catalog on the Bot Screen and SQLite `quick_check` passed. The [earlier reproducible archive](../docs/release-engineering.md#local-linux-candidate) predates the grid fix: `cargo xtask ci-full` passed on `d80658f` (UI: 405 passed, two ignored), and packaging change `d43da09` passed `cargo xtask ci`, eight Python packaging/validation tests and independent review (`t_f23e75cb`). No public release. See [MVP milestones](MVP.md) and [earlier status](../docs/history/status-2026-11-30.md).
 
 GitHub readback: PRs #36–40 merged; each merge tree matched its PR head and each merge's push CI succeeded. Remote `master` was `30106a7`. The blocked publication cards for #36–39 reflect an unauthenticated completion hook, not missing merges. Do not republish. These checks do not cover the local candidate.
 
@@ -37,13 +37,13 @@ GitHub readback: PRs #36–40 merged; each merge tree matched its PR head and ea
 - **Production GUI/accessibility/platform (ADR-001):** the prototype is provisional; Bot Screen smoke for newer increments NOT RUN; screen-reader/platform checks NOT RUN; the normal standalone prototype production build is not claimed.
 - **500k / 60fps:** representative 500k SQLite qualification is NOT READY / NO-GO and the runner NOT PASSED; no benchmark, fault campaign, fixture qualification or 500k qualification has run; 500k-row 60fps is deferred and unverified. The 10,000-track cap is a scope boundary, not capacity evidence. Process-crash/reopen/backup evidence is not OS/power-loss or representative-scale qualification.
 - **Waveform:** native display, accessibility, real-library waveform quality beyond a single eyeballed track (no reference waveform), GPU upload and presented FPS, realtime/playback-synchronised rendering, Rekordbox visual parity. Vendor PWV strip is covered by a UI test only, not by a capture.
-- **FAT32/exFAT:** [virtual USB lab](../docs/virtual-usb-lab.md) approved at `0f62899`. Owner verified direct export and read-only remount on both Linux image filesystems with synthetic audio (2026-12-12); read-only filesystem checks passed. Full-image ENOSPC, Windows VM and physical-device checks remain NOT RUN.
+- **FAT32/exFAT:** [virtual USB lab](../docs/virtual-usb-lab.md) approved at `0f62899`. Owner verified direct export and read-only remount on both Linux image filesystems with synthetic audio (2026-12-12); read-only filesystem checks passed. Both full-image copy failures, cleanup and retry passed separately in Linux KVM. Windows enumeration of the images and physical-device checks remain NOT RUN.
 
 Revised local M1–M3 acceptance is complete; the named `local-catalog-alpha-v1` exception (PR #13, merge `671ae2b3df933ada97297bbba19ea1394657c14e`) covers that bounded slice only. Do not claim historical M1, 500k readiness, or qualification PASS. WAL/FULL (ADR-002) is binding. Full qualification detail: history file, "Qualification checkpoint" and "Blockers".
 
 ## Next actions
 
-1. Windows 11 / Rekordbox 7.2.19.0342: [five-track import and playback](../docs/virtual-usb-lab.md#windows-collection-playback) passed for deck BPM, advancing transport and measured remote audio before and after seeking. Investigate possible late grid drift against known beat times. Beat alignment is not qualified.
+1. Windows 11 / Rekordbox 7.2.19.0342: [five-track import and playback](../docs/virtual-usb-lab.md#windows-collection-playback) passed before the fix. In an isolated test using the installed CLI, decoded XML for 300 s clicks at 140, 127.37 and 123.456 BPM had final errors of −2.0, −2.0 and −11.7 ms against the last generated click. Verify the corrected XML in Rekordbox separately. None of the five real tracks met the 10 ms constant-fit guard; their alignment remains unqualified.
 2. Verify Windows USB enumeration and Rekordbox XML playback from the synthetic images; this is not native device-database recognition.
 3. Qualify CDJ/XDJ and physical hardware — NOT DEMONSTRATED.
 4. A3: obtain applicable public source URL/revision or native container/format/version metadata with a verified read-only view; independent agreement and lawful extraction/preservation remain required.

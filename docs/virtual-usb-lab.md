@@ -162,8 +162,20 @@ A separate 16 KiB private tmpfs with zero free blocks produced real ENOSPC
 and catalog stayed unchanged, and retry after freeing space matched the FAT32
 XML. This exercised staging failure, not a full FAT/exFAT copy fallback.
 
-**NOT RUN:** full-image ENOSPC;
-Windows USB enumeration and Rekordbox import/playback of these images;
+**2026-12-13 — full-image copy failure PASS.** A separate networkless Linux
+QEMU/KVM guest used disposable snapshot overlays on copies of the retained
+96 MiB lab images. The installed CLI ran as UID 1000. After creating a fresh
+output directory, a filler left just enough space for the 1,523-byte XML
+staging file: three 512-byte FAT32 clusters or one 4,096-byte exFAT cluster.
+On both filesystems `strace` showed successful staging `fsync`, `linkat`
+returning EPERM, exclusive destination creation, `copy_file_range` returning
+ENOSPC and both files successfully unlinked. CLI exit 1 reported OS error 28.
+The directory was empty and free space recovered. After removing the filler,
+retry matched the reference XML on read-only remount. The original XML, three
+WAVs, catalog and backing images stayed unchanged. This ad hoc test used
+virtio block devices, not USB passthrough.
+
+**NOT RUN:** Windows USB enumeration and Rekordbox import/playback of these images;
 physical USB/CDJ/XDJ. Existing owner-reported Rekordbox results concern earlier
 exports, not this new lab. M7 remains in progress.
 
