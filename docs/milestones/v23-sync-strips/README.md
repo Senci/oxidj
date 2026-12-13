@@ -29,6 +29,17 @@ toward B, B exceeded A by 11.8 dB. This checks the change in the actual mix,
 not complete isolation at either endpoint. A separate centered capture
 reached full scale; this is not a clipping-free or hardware qualification.
 
+**Full scale versus clipping.** A separate ad hoc probe ran the unchanged
+`f63addb` Rust `Limiter` before the safety clamp. It summed the same WAVs
+from frame zero, linearly sampling B at 124/120 speed, with the sum on the
+left and a quarter of it on the right. At 48 kHz, 512-frame blocks and 1 ms
+look-ahead, the 3,072,000-frame input produced 127 left-channel overs with
+limiting disabled (peak 1.1709371). With limiting enabled one sample reached
+exactly 1.0, none exceeded it, and the 4:1 channel ratio survived the clamp
+exactly. A full-scale monitor reading alone therefore does not establish
+clipping. This reconstructed mix did not reproduce the live transport timing
+or measure intersample peaks.
+
 ## Rendered audio check
 
 Separate ad hoc probe, not part of CI. The extracted `ed56633` CLI imported and analyzed stereo copies of the v22 clicks: A (140 BPM) only on the left, B (127.37 BPM) only on the right. In an isolated source archive of the same revision, the UI test harness loaded both decks, sought to 12.000 and 12.450 seconds, started both and clicked the follower’s SYNC button at ±16% range. The manual sink rendered 22,500 blocks of 512 stereo frames at 48 kHz per direction, without further UI frames.
