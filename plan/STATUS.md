@@ -2,7 +2,7 @@
 
 ## Local release candidate — 2026-12-13
 
-The [current unsigned Linux archive](../docs/release-engineering.md#local-linux-candidate) is `835f8df` (x86-64, glibc 2.44). The reviewed and installed UI distinguishes stale or unreadable grids from missing analysis and uses valid grids without waveform peaks. Both installed binaries matched the local release outputs. [Extracted application captures](../docs/milestones/v25-tempo-only-sync/README.md) show paused SYNC without waveform records and document the XML comparison.
+The [current unsigned Linux archive](../docs/release-engineering.md#local-linux-candidate) is `1d761a8` (x86-64, glibc 2.44). The reviewed and installed UI distinguishes stale or unreadable grids from missing analysis, uses valid grids without waveform peaks and no longer implies an analysis job is running. Both installed binaries matched the local release outputs. [Synthetic captures and audio measurements](../docs/milestones/v25-tempo-only-sync/README.md) cover paused SYNC on `835f8df` and running SYNC on `1d761a8`, including XML comparisons. The earlier `835f8df` passed `cargo xtask ci-full` in a clean archive.
 
 The preceding `f63addb` key estimator fix (`t_cebf5c55`) passed `cargo xtask ci-full` in a clean archive. The release CLI identified all 24 synthetic major/minor progressions at each of 8, 44.1, 48 and 96 kHz, up from 24, 18, 15 and 0 respectively. These are synthetic results, not a real-music accuracy estimate.
 

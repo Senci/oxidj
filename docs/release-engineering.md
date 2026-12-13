@@ -6,6 +6,15 @@ Archives are reproducible for identical input bytes and the same Python/compress
 
 ## Local Linux candidate
 
+**2026-12-13 — `1d761a8`** supersedes `835f8df` with a neutral missing-waveform
+label and a PDB test race fix. Two clean builds of the matching tracked tree
+using the remaps below produced identical CLI and JACK UI binaries and identical
+unsigned archives (SHA-256 `d7d741860353472560ca928f14708835b7e86ff22de75b2ab07b483dbd812a3a`).
+Extracted binaries matched their build outputs; CLI help and the 15-second UI
+scratch-catalog smoke passed. The UI imports `cosh` and `sinh` at GLIBC_2.44.
+See [installed playback](milestones/v25-tempo-only-sync/README.md) for the
+separate running SYNC and XML comparison. Same host only; not published.
+
 **2026-12-13 — `835f8df`** includes the SYNC refusal and tempo-only deck fixes.
 The build snapshot matched every tracked file at this commit. Two clean targets
 using the remap order below produced byte-identical CLI and JACK UI binaries
