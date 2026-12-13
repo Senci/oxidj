@@ -10,6 +10,14 @@ On two authorized 48 kHz stereo AIFF files, fresh scratch analysis with `f63addb
 
 The installed CLI returned one key and one `NoKey`, with no analysis error. Mono PCM16 copies at 44.1, 48 and 96 kHz kept the same key or abstention and identical reported BPM per track; one track's beat count varied by one. There were no independent key labels. For a beat-phase diagnostic, compare 35–145 Hz RMS rises over 25 ms (5 ms bins, peaks above the 95th percentile, 250 ms spacing) to the nearest tracked beat within 70 ms. The two tracks scored 218/976 and 455/508, versus 275/976 and 19/508 after shifting hits by half a beat. Bass attacks can be offbeat. The mixed result does not establish musical phase or justify changing the estimator.
 
+### External beat and key references — GuitarSet
+
+Ad hoc evaluation, not a CI gate. [GuitarSet 1.1.0](https://doi.org/10.5281/zenodo.3371780) by Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye and Juan P. Bello ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Verified the published checksums of `audio_mono-mic.zip` and `annotation.zip`. Used all 72 Rock and Funk `_comp_mic.wav` performances across six players and their matching JAMS files. Neither [reported timing issue](https://github.com/marl/GuitarSet/issues/5) names these recordings. No dataset files shipped.
+
+- Installed `f63addb` imported all 72 and produced 68 grids. Against JAMS `tempo`, 54 were within 4% at the annotated tempo and seven more within 4% at half or double tempo. Match tracked beats to `beat_position` chronologically, one-to-one within 70 ms. Mean per-track F1 was 0.792 across the 68 grids (0.748 counting missing grids as zero), versus 0.173 on the 68 after moving labels forward by half the annotated period.
+- On a backup populated via `Catalog::import_library` with one gridless entry per local file, installed `export-library-xml --computed-grids` wrote one `TEMPO` across 72 tracks, consistent with the confidence gate. Projecting its serialized start and 117 BPM through the annotated duration scored 0.984 F1 versus 0.000 for shifted labels. This was an XML check, not a vendor import.
+- Compare exact tonic and mode against `key_mode`, folding enharmonic spellings. Recomputing on a separate catalog copy with `ed56633` gave 12 correct out of 45 suggestions; `f63addb` gave 23 out of 58, with 14 abstentions. Key suggestions remain unreliable on these recordings. These are short guitar accompaniments, not a representative DJ set or ground truth for the private Windows targets.
+
 ### Earlier candidate checks
 
 The previous candidate `ed56633` passed extracted CLI grid and no-overwrite checks and UI startup. Subsequent changes through `8ee783f` were documentation and test fixtures only. The independently reviewed fixture fix passed both previously failing tests and the new long-URL regression in a long checkout without a scratch override.
