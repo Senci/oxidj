@@ -670,6 +670,8 @@ impl LibraryApp {
             ui.horizontal(|ui| { ui.label("Windows drive letter (optional)"); ui.text_edit_singleline(&mut self.catalog_export_drive); });
             ui.checkbox(&mut self.catalog_export_computed_grids, "Include OxiDJ computed beat grids");
             ui.label("Only eligible tracks missing vendor beat grids are filled; vendor grids are preserved.");
+            ui.label("One constant tempo anchored at the first detected beat.");
+            ui.label("Alignment can drift; check near the start and end.");
             ui.horizontal(|ui| {
                 if ui.button("Export catalog XML").clicked() {
                     let drive = self.catalog_export_drive.trim();

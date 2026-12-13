@@ -51,6 +51,14 @@ fn catalog_export_computed_grid_opt_in_is_reset_and_preserves_vendor_data() {
     let mut shell = Shell::new(&db, 1440.0);
     let menu = shell.click(shell.app.shell.more.unwrap().center());
     let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let painted = texts(&out);
+    for label in [
+        "One constant tempo anchored at the first detected beat.",
+        "Alignment can drift; check near the start and end.",
+        "Only eligible tracks missing vendor beat grids are filled; vendor grids are preserved.",
+    ] {
+        assert!(painted.iter().any(|(text, _)| text == label), "{label}");
+    }
     assert_eq!(
         find(&nodes(&out), "Include OxiDJ computed beat grids").0,
         Role::CheckBox

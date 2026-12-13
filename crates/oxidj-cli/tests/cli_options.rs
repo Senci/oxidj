@@ -19,6 +19,8 @@ fn help_options_print_usage_to_stdout() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(stdout.contains("usage: oxidj-cli <command>"));
         assert!(stdout.contains("track-id"));
+        assert!(stdout.contains("one constant tempo anchored at the first detected beat"));
+        assert!(stdout.contains("alignment can drift; check near the start and end"));
         assert!(output.stderr.is_empty());
     }
 }
