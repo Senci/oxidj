@@ -34,6 +34,7 @@ v0.2–v0.6 are interoperability evidence (CLI/test oracles rendered as cards), 
 - [v23 — Matching SYNC strip tempos](v23-sync-strips/README.md) · [Running](v23-sync-strips/02-running.png)
 - [v24 — Computed and vendor waveform provenance](v24-waveform-provenance/README.md) · [Three-band and synthetic PWV5](v24-waveform-provenance/02-three-band.png)
 - [v25 — SYNC without waveform analysis](v25-tempo-only-sync/README.md) · [Before](v25-tempo-only-sync/01-before.png) · [A following B](v25-tempo-only-sync/02-sync.png)
+- [v26 — Computed-grid XML export](v26-grid-export/README.md) · [Opt in](v26-grid-export/01-opt-in.png) · [Export result](v26-grid-export/02-export.png)
 
 ## Before → after
 
