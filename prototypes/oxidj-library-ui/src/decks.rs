@@ -50,8 +50,8 @@ pub const GAP: f32 = 4.0;
 pub const PADS: usize = 8;
 /// Detail window per "bar" when a deck has no beat grid (2/4/8/16 s).
 pub const NO_GRID_BAR_MS: f64 = 2000.0;
-/// Quiet caption in a half/overview whose waveform is not analysed yet.
-pub const NOT_READY: &str = "analysing · waveform not ready";
+/// Quiet caption in a half/overview whose waveform is unavailable.
+pub const NOT_READY: &str = "Waveform not available";
 /// Rail width on each half's / overview's left edge.
 pub const RAIL: f32 = 4.0;
 /// Overview content starts after the rail and the deck chip.

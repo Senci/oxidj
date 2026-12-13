@@ -1170,9 +1170,18 @@ fn time_grid_when_no_waveform_or_grid_and_the_waveform_replaces_it_in_place() {
         clock_in(a) >= 1 && clock_in(b) >= 1,
         "mm:ss time grid in both halves"
     );
+    let [overview_a, overview_b] = h.layout().overviews.unwrap();
+    for (name, rect) in [("detail", a), ("overview", overview_a)] {
+        assert!(
+            t.iter()
+                .any(|(s, r)| s == "Waveform not available" && rect.contains_rect(*r)),
+            "neutral unavailable state in A {name}"
+        );
+    }
     assert!(
-        t.iter().any(|(s, r)| s == NOT_READY && a.contains_rect(*r)),
-        "quiet analysing state in A"
+        !t.iter()
+            .any(|(s, r)| s == "Waveform not available" && overview_b.contains_rect(*r)),
+        "B overview has its waveform"
     );
     assert!(
         !t.iter().any(|(s, r)| s == NOT_READY && b.contains_rect(*r)),
