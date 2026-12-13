@@ -4,6 +4,14 @@
 
 The [current unsigned Linux archive](../docs/release-engineering.md#local-linux-candidate) is `f63addb` (x86-64, glibc 2.44). The reviewed and installed key estimator fix (`t_cebf5c55`) passed `cargo xtask ci-full` in a clean archive. The release CLI identified all 24 synthetic major/minor progressions at each of 8, 44.1, 48 and 96 kHz, up from 24, 18, 15 and 0 respectively. These are synthetic results, not a real-music accuracy estimate. Both installed binaries matched the local release outputs.
 
+### Real audio checks on the installed candidate
+
+On two authorized 48 kHz stereo AIFF files, fresh scratch analysis with `f63addb` reproduced the stored waveform bytes, grid timestamps and BPM. Source digests matched before and after. An independent FFmpeg mono decode and SciPy second-order Butterworth split at 200/2,500 Hz checked the three bands in 40-sample columns, including partial tails. Of 5,902,212 quantized extrema, 3,251 differed by one level and none by more. Shifting the reference by one column produced 3,590,633 errors above one level. This ad hoc check covers stored envelopes, not screen rendering.
+
+The installed CLI returned one key and one `NoKey`, with no analysis error. Mono PCM16 copies at 44.1, 48 and 96 kHz kept the same key or abstention and identical reported BPM per track; one track's beat count varied by one. There were no independent key labels. For a beat-phase diagnostic, compare 35–145 Hz RMS rises over 25 ms (5 ms bins, peaks above the 95th percentile, 250 ms spacing) to the nearest tracked beat within 70 ms. The two tracks scored 218/976 and 455/508, versus 275/976 and 19/508 after shifting hits by half a beat. Bass attacks can be offbeat. The mixed result does not establish musical phase or justify changing the estimator.
+
+### Earlier candidate checks
+
 The previous candidate `ed56633` passed extracted CLI grid and no-overwrite checks and UI startup. Subsequent changes through `8ee783f` were documentation and test fixtures only. The independently reviewed fixture fix passed both previously failing tests and the new long-URL regression in a long checkout without a scratch override.
 
 `cargo xtask ci-full` passed on a clean archive of `8ee783f` with the default long scratch path (no override). A separate [rendered SYNC check](../docs/milestones/v23-sync-strips/README.md#rendered-audio-check) measured at most 11 frames between synthetic attacks in either direction over four minutes per run.
