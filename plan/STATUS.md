@@ -10,6 +10,25 @@ On two authorized 48 kHz stereo AIFF files, fresh scratch analysis with `f63addb
 
 The installed CLI returned one key and one `NoKey`, with no analysis error. Mono PCM16 copies at 44.1, 48 and 96 kHz kept the same key or abstention and identical reported BPM per track; one track's beat count varied by one. There were no independent key labels. For a beat-phase diagnostic, compare 35–145 Hz RMS rises over 25 ms (5 ms bins, peaks above the 95th percentile, 250 ms spacing) to the nearest tracked beat within 70 ms. The two tracks scored 218/976 and 455/508, versus 275/976 and 19/508 after shifting hits by half a beat. Bass attacks can be offbeat. The mixed result does not establish musical phase or justify changing the estimator.
 
+### Stored grid comparison — private library, aggregate only
+
+Read-only diagnostic, not musical ground truth. Match decoded `/Contents/`
+locations to a unique stored grid by path suffix, equal recorded length and
+SHA-256, and matching grid source digest. No audio reread or catalog changes.
+Among 1,310 pairs with imported beats, 1,272 computed tempos were within 1%
+of the imported track BPM. Chronological one-to-one beat matching within
+70 ms gave mean per-track F1 0.679; 542 reached 0.90. Moving imported beats
+forward half their median interval gave mean F1 0.226 and improved 302 scores.
+A second implementation using sorted interval searches agreed. Two imported
+grids contained intervals at most 140 ms, so matching must not reuse beats.
+
+Fit time against beat index by least squares over each full stored sequence.
+1,296 imported grids met the 3 ms maximum residual bound. No computed grid
+in these pairs met 10 ms (best 11.21 ms), even though 1,145 scored at least
+0.5 confidence. These are stored timestamp diagnostics, not actual deck
+admission counts: the UI prefers imported grids. BPM agreement alone does
+not establish usable phase. No threshold or source precedence changed.
+
 ### External beat and key references — GuitarSet
 
 Ad hoc evaluation, not a CI gate. [GuitarSet 1.1.0](https://doi.org/10.5281/zenodo.3371780) by Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye and Juan P. Bello ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Verified the published checksums of `audio_mono-mic.zip` and `annotation.zip`. Used all 72 Rock and Funk `_comp_mic.wav` performances across six players and their matching JAMS files. Neither [reported timing issue](https://github.com/marl/GuitarSet/issues/5) names these recordings. No dataset files shipped.
