@@ -424,13 +424,13 @@ fn run_rekordbox(args: &[String]) -> i32 {
         };
         return match oxidj_application::export_rekordbox_folder_create(&args[2], &args[4], &request)
         {
-            Ok(()) => {
-                println!(
+            Ok(()) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
                     "Created folder under folder[{}]: {:?}",
                     parent_index, args[10]
-                );
-                OK
-            }
+                )
+            }),
             Err(error) => {
                 eprintln!("error: folder creation rejected: {error}");
                 DOMAIN
@@ -465,13 +465,13 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_playlist_create(
             &args[2], &args[4], &request,
         ) {
-            Ok(()) => {
-                println!(
+            Ok(()) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
                     "Created playlist under folder[{}]: {:?}",
                     parent_index, args[10]
-                );
-                OK
-            }
+                )
+            }),
             Err(error) => {
                 eprintln!("error: playlist creation rejected: {error}");
                 DOMAIN
@@ -503,10 +503,9 @@ fn run_rekordbox(args: &[String]) -> i32 {
         };
         return match oxidj_application::export_rekordbox_folder_delete(&args[2], &args[4], &request)
         {
-            Ok(()) => {
-                println!("Deleted empty folder[{}]: {:?}", folder_index, args[8]);
-                OK
-            }
+            Ok(()) => write_success_report(&args[0], |out| {
+                writeln!(out, "Deleted empty folder[{}]: {:?}", folder_index, args[8])
+            }),
             Err(error) => {
                 eprintln!("error: empty folder deletion rejected: {error}");
                 DOMAIN
@@ -545,10 +544,9 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_playlist_delete(
             &args[2], &args[4], &request,
         ) {
-            Ok(()) => {
-                println!("Deleted playlist {}", args[8]);
-                OK
-            }
+            Ok(()) => write_success_report(&args[0], |out| {
+                writeln!(out, "Deleted playlist {}", args[8])
+            }),
             Err(error) => {
                 eprintln!("error: playlist deletion rejected: {error}");
                 DOMAIN
@@ -587,10 +585,13 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_playlist_member_insert(
             &args[2], &args[4], &request,
         ) {
-            Ok(()) => {
-                println!("Inserted playlist reference {} at {}", args[10], position);
-                OK
-            }
+            Ok(()) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
+                    "Inserted playlist reference {} at {}",
+                    args[10], position
+                )
+            }),
             Err(error) => {
                 eprintln!("error: playlist member insertion rejected: {error}");
                 DOMAIN
@@ -627,10 +628,9 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_playlist_clear(
             &args[2], &args[4], &request,
         ) {
-            Ok(()) => {
-                println!("Cleared playlist memberships");
-                OK
-            }
+            Ok(()) => write_success_report(&args[0], |out| {
+                writeln!(out, "Cleared playlist memberships")
+            }),
             Err(error) => {
                 eprintln!("error: playlist clear rejected: {error}");
                 DOMAIN
@@ -669,10 +669,9 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_playlist_member_append(
             &args[2], &args[4], &request,
         ) {
-            Ok(()) => {
-                println!("Appended playlist reference {}", args[10]);
-                OK
-            }
+            Ok(()) => write_success_report(&args[0], |out| {
+                writeln!(out, "Appended playlist reference {}", args[10])
+            }),
             Err(error) => {
                 eprintln!("error: playlist member append rejected: {error}");
                 DOMAIN
@@ -707,10 +706,9 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_playlist_member_delete(
             &args[2], &args[4], &request,
         ) {
-            Ok(()) => {
-                println!("Removed playlist reference {}", args[10]);
-                OK
-            }
+            Ok(()) => write_success_report(&args[0], |out| {
+                writeln!(out, "Removed playlist reference {}", args[10])
+            }),
             Err(error) => {
                 eprintln!("error: playlist member removal rejected: {error}");
                 DOMAIN
@@ -751,13 +749,13 @@ fn run_rekordbox(args: &[String]) -> i32 {
         };
         return match oxidj_application::export_rekordbox_track_delete(&args[2], &args[4], &request)
         {
-            Ok(()) => {
-                println!(
+            Ok(()) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
                     "Deleted collection track {} and guarded playlist memberships",
                     args[6]
-                );
-                OK
-            }
+                )
+            }),
             Err(error) => {
                 eprintln!("error: track deletion rejected: {error}");
                 DOMAIN
@@ -793,13 +791,13 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_track_attribute_edit(
             &args[2], &args[4], &request,
         ) {
-            Ok(change) => {
-                println!(
+            Ok(change) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
                     "{changed}track[{}]: {:?} to {:?}",
                     change.track_id, change.old, change.new
-                );
-                OK
-            }
+                )
+            }),
             Err(error) => {
                 eprintln!("error: track {label} edit rejected: {error}");
                 DOMAIN
@@ -830,13 +828,13 @@ fn run_rekordbox(args: &[String]) -> i32 {
         };
         return match oxidj_application::export_rekordbox_folder_rename(&args[2], &args[4], &request)
         {
-            Ok(change) => {
-                println!(
+            Ok(change) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
                     "Renamed folder[{}]: {:?} to {:?}",
                     change.folder_index, change.old_name, change.new_name
-                );
-                OK
-            }
+                )
+            }),
             Err(error) => {
                 eprintln!("error: folder rename rejected: {error}");
                 DOMAIN
@@ -871,10 +869,9 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_playlist_reorder(
             &args[2], &args[4], &request,
         ) {
-            Ok(()) => {
-                println!("Reordered playlist[{}]", playlist_index);
-                OK
-            }
+            Ok(()) => write_success_report(&args[0], |out| {
+                writeln!(out, "Reordered playlist[{}]", playlist_index)
+            }),
             Err(error) => {
                 eprintln!("error: playlist reorder rejected: {error}");
                 DOMAIN
@@ -911,10 +908,13 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_sibling_playlist_reorder(
             &args[2], &args[4], &request,
         ) {
-            Ok(()) => {
-                println!("Reordered direct playlists under folder[{}]", parent_index);
-                OK
-            }
+            Ok(()) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
+                    "Reordered direct playlists under folder[{}]",
+                    parent_index
+                )
+            }),
             Err(error) => {
                 eprintln!("error: sibling playlist reorder rejected: {error}");
                 DOMAIN
@@ -951,10 +951,13 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_sibling_folder_reorder(
             &args[2], &args[4], &request,
         ) {
-            Ok(()) => {
-                println!("Reordered direct folders under folder[{}]", parent_index);
-                OK
-            }
+            Ok(()) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
+                    "Reordered direct folders under folder[{}]",
+                    parent_index
+                )
+            }),
             Err(error) => {
                 eprintln!("error: sibling folder reorder rejected: {error}");
                 DOMAIN
@@ -1005,13 +1008,13 @@ fn run_rekordbox(args: &[String]) -> i32 {
         };
         return match oxidj_application::export_rekordbox_playlist_move(&args[2], &args[4], &request)
         {
-            Ok(()) => {
-                println!(
+            Ok(()) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
                     "Moved playlist[{}] to folder[{}]",
                     playlist_index, target_parent_index
-                );
-                OK
-            }
+                )
+            }),
             Err(error) => {
                 eprintln!("error: playlist move rejected: {error}");
                 DOMAIN
@@ -1061,13 +1064,13 @@ fn run_rekordbox(args: &[String]) -> i32 {
             expected_target_order: parse_order(&args[20]),
         };
         return match oxidj_application::export_rekordbox_folder_move(&args[2], &args[4], &request) {
-            Ok(()) => {
-                println!(
+            Ok(()) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
                     "Moved folder[{}] to folder[{}]",
                     folder_index, target_parent_index
-                );
-                OK
-            }
+                )
+            }),
             Err(error) => {
                 eprintln!("error: folder move rejected: {error}");
                 DOMAIN
@@ -1102,13 +1105,13 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_playlist_rename(
             &args[2], &args[4], &request,
         ) {
-            Ok(change) => {
-                println!(
+            Ok(change) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
                     "Renamed playlist[{}]: {:?} to {:?}",
                     change.playlist_index, change.old_name, change.new_name
-                );
-                OK
-            }
+                )
+            }),
             Err(error) => {
                 eprintln!("error: playlist rename rejected: {error}");
                 DOMAIN
@@ -1153,8 +1156,9 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_position_mark_delete(
             &args[2], &args[4], &request,
         ) {
-            Ok(change) => {
-                println!(
+            Ok(change) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
                     "Deleted TrackID={} POSITION_MARK[{}] Type={} Start={} Name={:?} End={:?}",
                     change.track_id,
                     change.mark_index,
@@ -1162,9 +1166,8 @@ fn run_rekordbox(args: &[String]) -> i32 {
                     change.deleted_start,
                     change.deleted_name,
                     change.deleted_end
-                );
-                OK
-            }
+                )
+            }),
             Err(error) => {
                 eprintln!("error: position mark delete rejected: {error}");
                 DOMAIN
@@ -1198,16 +1201,16 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_position_mark_end_edit(
             &args[2], &args[4], &request,
         ) {
-            Ok(change) => {
-                println!(
+            Ok(change) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
                     "Edited TrackID={} POSITION_MARK[{}].End {} to {}",
                     change.track_id,
                     change.mark_index,
                     change.old_end_seconds,
                     change.new_end_seconds
-                );
-                OK
-            }
+                )
+            }),
             Err(error) => {
                 eprintln!("error: position mark End edit rejected: {error}");
                 DOMAIN
@@ -1244,13 +1247,13 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_position_mark_name_edit(
             &args[2], &args[4], &request,
         ) {
-            Ok(change) => {
-                println!(
+            Ok(change) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
                     "Renamed TrackID={} POSITION_MARK[{}]: {:?} to {:?}",
                     change.track_id, change.mark_index, change.old_name, change.new_name
-                );
-                OK
-            }
+                )
+            }),
             Err(error) => {
                 eprintln!("error: position mark name edit rejected: {error}");
                 DOMAIN
@@ -1289,20 +1292,20 @@ fn run_rekordbox(args: &[String]) -> i32 {
                     return DOMAIN;
                 }
             };
-        println!(
-            "Planned: TrackID={} POSITION_MARK[{}].Start {} to {}",
-            prepared.change.track_id,
-            prepared.change.mark_index,
-            prepared.change.old_start_seconds,
-            prepared.change.new_start_seconds
-        );
         return match oxidj_application::export_rekordbox_position_mark_edit(
             &args[2], &args[4], &request,
         ) {
-            Ok(_) => {
-                println!("Wrote new XML: {}", args[4]);
-                OK
-            }
+            Ok(_) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
+                    "Planned: TrackID={} POSITION_MARK[{}].Start {} to {}",
+                    prepared.change.track_id,
+                    prepared.change.mark_index,
+                    prepared.change.old_start_seconds,
+                    prepared.change.new_start_seconds
+                )?;
+                writeln!(out, "Wrote new XML: {}", args[4])
+            }),
             Err(error) => {
                 eprintln!("error: position mark edit export failed: {error}");
                 DOMAIN
@@ -1340,18 +1343,18 @@ fn run_rekordbox(args: &[String]) -> i32 {
                 return DOMAIN;
             }
         };
-        println!(
-            "Planned: TrackID={} TEMPO[{}].Bpm {} to {}",
-            prepared.change.track_id,
-            prepared.change.tempo_index,
-            prepared.change.old_bpm,
-            prepared.change.new_bpm
-        );
         return match oxidj_application::export_rekordbox_tempo_edit(&args[2], &args[4], &request) {
-            Ok(_) => {
-                println!("Wrote new XML: {}", args[4]);
-                OK
-            }
+            Ok(_) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
+                    "Planned: TrackID={} TEMPO[{}].Bpm {} to {}",
+                    prepared.change.track_id,
+                    prepared.change.tempo_index,
+                    prepared.change.old_bpm,
+                    prepared.change.new_bpm
+                )?;
+                writeln!(out, "Wrote new XML: {}", args[4])
+            }),
             Err(error) => {
                 eprintln!("error: tempo edit export failed: {error}");
                 DOMAIN
@@ -1388,13 +1391,13 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_tempo_beat_edit(
             &args[2], &args[4], &request,
         ) {
-            Ok(change) => {
-                println!(
+            Ok(change) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
                     "Edited TrackID={} TEMPO[{}].Battito {} to {}",
                     change.track_id, change.tempo_index, change.old_beat, change.new_beat
-                );
-                OK
-            }
+                )
+            }),
             Err(error) => {
                 eprintln!("error: tempo Battito edit rejected: {error}");
                 DOMAIN
@@ -1431,13 +1434,13 @@ fn run_rekordbox(args: &[String]) -> i32 {
         return match oxidj_application::export_rekordbox_tempo_meter_edit(
             &args[2], &args[4], &request,
         ) {
-            Ok(change) => {
-                println!(
+            Ok(change) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
                     "Edited TrackID={} TEMPO[{}].Metro {:?} to {:?}",
                     change.track_id, change.tempo_index, change.old_meter, change.new_meter
-                );
-                OK
-            }
+                )
+            }),
             Err(error) => {
                 eprintln!("error: tempo Metro edit rejected: {error}");
                 DOMAIN
@@ -1479,20 +1482,20 @@ fn run_rekordbox(args: &[String]) -> i32 {
                     return DOMAIN;
                 }
             };
-        println!(
-            "Planned: TrackID={} TEMPO[{}].Inizio {} to {}",
-            prepared.change.track_id,
-            prepared.change.tempo_index,
-            prepared.change.old_start_seconds,
-            prepared.change.new_start_seconds
-        );
         return match oxidj_application::export_rekordbox_tempo_start_edit(
             &args[2], &args[4], &request,
         ) {
-            Ok(_) => {
-                println!("Wrote new XML: {}", args[4]);
-                OK
-            }
+            Ok(_) => write_success_report(&args[0], |out| {
+                writeln!(
+                    out,
+                    "Planned: TrackID={} TEMPO[{}].Inizio {} to {}",
+                    prepared.change.track_id,
+                    prepared.change.tempo_index,
+                    prepared.change.old_start_seconds,
+                    prepared.change.new_start_seconds
+                )?;
+                writeln!(out, "Wrote new XML: {}", args[4])
+            }),
             Err(error) => {
                 eprintln!("error: tempo start edit export failed: {error}");
                 DOMAIN
