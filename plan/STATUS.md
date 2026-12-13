@@ -31,6 +31,26 @@ in these pairs met 10 ms (best 11.21 ms), even though 1,145 scored at least
 admission counts: the UI prefers imported grids. BPM agreement alone does
 not establish usable phase. No threshold or source precedence changed.
 
+### Installed XML grid projection — aggregate only
+
+`1d761a8` passed clean-archive `cargo xtask ci-full` (ci, test, ui-test, deny).
+On a disposable SQLite backup, the installed `--computed-grids` export kept
+1,323 vendor grids and filled five gaps. To test what would happen without
+vendor data, hold out the imported beats and remove only `library_beats` on
+the backup. The second export wrote 1,150 grids; both previews verified.
+All 1,331 track locations stayed in order and their XML `POSITION_MARK`
+attributes were identical. The private backup and XML were removed.
+
+For 1,145 tracks with both references and computed output, project serialized
+`TEMPO` start and BPM through the last imported beat plus 70 ms. Chronological
+one-to-one F1 within 70 ms averaged 0.499 (0.242 shifting references forward
+half their median interval). 364 reached 0.90. Mean F1 fell from 0.583 in the
+first minute to 0.421 from 60 s before the last reference beat to the cutoff;
+297 went from at least 0.90 to below 0.50. This tests the constant XML
+projection, not the tracked beat sequence or Rekordbox playback. Imported
+beats are a comparison, not ground truth. Preview verification does not
+establish musical alignment; check computed grids near both ends of a track.
+
 ### External beat and key references — GuitarSet
 
 Ad hoc evaluation, not a CI gate. [GuitarSet 1.1.0](https://doi.org/10.5281/zenodo.3371780) by Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye and Juan P. Bello ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Verified the published checksums of `audio_mono-mic.zip` and `annotation.zip`. Used all 72 Rock and Funk `_comp_mic.wav` performances across six players and their matching JAMS files. Neither [reported timing issue](https://github.com/marl/GuitarSet/issues/5) names these recordings. No dataset files shipped.
