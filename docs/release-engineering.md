@@ -6,6 +6,21 @@ Archives are reproducible for identical input bytes and the same Python/compress
 
 ## Local Linux candidate
 
+**2026-12-13 — `2ddb80e`** (includes `730693a`). Using the commands below
+with `2ddb80e` for both source and packaging, two clean targets produced
+byte-identical CLI binaries, JACK UI binaries and unsigned Linux archives
+(Rust/Cargo 1.100.0, Python 3.14.9). Archive SHA-256:
+`3ecd694f59b4a56d6490288b2f4bd46d7bc6df9f7fcc4fb894526c9e08891245`.
+Both extracted binaries matched their build outputs. The extracted CLI exported
+the computed grid for `Contents/Lab A.wav` in three isolated catalogs: terminal
+errors −2.0, −2.0 and −11.7 ms at 140, 127.37 and 123.456 BPM. All three
+retries refused to overwrite and preserved the XML bytes. The extracted UI
+stayed alive for 15 seconds and created a disposable catalog. The [deck
+captures](milestones/v22-grid-playback/README.md) use the installed build,
+not the remapped binaries. No public release or cross-host claim.
+
+### Earlier comparison and reproduction commands
+
 Two clean targets from one `git archive d80658f` extraction produced identical CLI and JACK UI binaries on x86-64 Linux, Rust/Cargo 1.100.0. In the extracted tree, set `root` to its absolute path and use a different empty target directory for each run:
 
 ```sh

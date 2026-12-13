@@ -2,7 +2,7 @@
 
 ## Local release candidate — 2026-12-13
 
-Installed `730693a` on Linux after independent Sol approval (`t_347adee0`) and `cargo xtask ci`. Both binaries matched the release builds; the installed launcher opened a new scratch catalog on the Bot Screen and SQLite `quick_check` passed. The [earlier reproducible archive](../docs/release-engineering.md#local-linux-candidate) predates the grid fix: `cargo xtask ci-full` passed on `d80658f` (UI: 405 passed, two ignored), and packaging change `d43da09` passed `cargo xtask ci`, eight Python packaging/validation tests and independent review (`t_f23e75cb`). No public release. See [MVP milestones](MVP.md) and [earlier status](../docs/history/status-2026-11-30.md).
+Installed `730693a` on Linux after independent Sol approval (`t_347adee0`) and `cargo xtask ci`. Both binaries matched the release builds; the installed launcher opened a new scratch catalog on the Bot Screen and SQLite `quick_check` passed. `cargo xtask ci-full` passed on `2e99782` (UI: 405 passed, two ignored). The [unsigned Linux candidate](../docs/release-engineering.md#local-linux-candidate) at `2ddb80e` reproduced byte-for-byte, including both binaries, and passed extracted CLI and UI smokes. [Installed deck captures and waveform checks](../docs/milestones/v22-grid-playback/README.md) use synthetic clicks. No public release. See [MVP milestones](MVP.md) and [earlier status](../docs/history/status-2026-11-30.md).
 
 GitHub readback: PRs #36–40 merged; each merge tree matched its PR head and each merge's push CI succeeded. Remote `master` was `30106a7`. The blocked publication cards for #36–39 reflect an unauthenticated completion hook, not missing merges. Do not republish. These checks do not cover the local candidate.
 
