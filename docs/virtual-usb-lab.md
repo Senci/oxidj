@@ -175,12 +175,33 @@ Reversing just that insertion and the root count change reproduced the original
 bytes. The XML browser showed all five target rows with the expected displayed
 BPM and durations. For each row, **Show in Explorer** selected a file under
 `D:\Contents`. This includes two rows with identical BPM and duration but
-different file sizes. No collection import or device sync was requested.
+different file sizes. Device sync was declined.
 
 Three XML `Size` values differed from the catalog's recorded audio lengths.
 For the third row, Windows Properties confirmed the catalog length, not XML
 `Size`. The exporter carries forward the imported library size rather than
 restatting audio. This is not evidence of failed path resolution or corruption.
 Four displayed BPM values differ from the computed `TEMPO` values; the browser
-shows the track metadata, not proof of grid timing. Deck playback, decoded
-audio and beat alignment for these five rows remain unverified.
+shows the track metadata, not proof of grid timing. Across all 1,331 rows,
+decoded drive-relative paths in order, sizes, average BPM and durations
+matched the imported library fields.
+
+### Windows collection playback
+
+After **Import Playlist**, all five rows appeared in the collection playlist
+in the expected order. No manual BPM/grid reanalysis was requested. The first
+RDP connection disabled audio and Rekordbox reported no device; reconnecting
+with Remote Audio routed to a dedicated PipeWire null sink enabled playback.
+On deck 1, all five BPM readouts matched the respective XML `TEMPO` values.
+Each playhead advanced near the start and after seeking past 70% of the track.
+Two-second stereo monitor samples (44.1 kHz, signed 16-bit PCM, RMS relative
+to full scale) ranged from −44.25 to −29.12 dBFS across those ten checks,
+versus below −95 dBFS before and after. This is decoded remote audio, not a
+physical-output or continuous-playback test.
+
+**Phase accuracy remains open.** In particular, row four's early waveform
+attacks were close to the grid, but later attacks appeared offset after the
+seek. Stored waveform repetition also suggested a slightly different tempo
+on some rows. Neither visual sampling nor waveform correlation establishes
+ground truth, and a matching deck BPM alone cannot prove preserved phase.
+Test against known synthetic beat times before changing the estimator.
