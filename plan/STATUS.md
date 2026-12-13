@@ -43,7 +43,7 @@ Revised local M1–M3 acceptance is complete; the named `local-catalog-alpha-v1`
 
 ## Next actions
 
-1. Windows 11 / Rekordbox 7.2.19.0342: [five-track import and playback](../docs/virtual-usb-lab.md#windows-collection-playback) passed before the fix. In an isolated test using the installed CLI, decoded XML for 300 s clicks at 140, 127.37 and 123.456 BPM had final errors of −2.0, −2.0 and −11.7 ms against the last generated click. Verify the corrected XML in Rekordbox separately. None of the five real tracks met the 10 ms constant-fit guard; their alignment remains unqualified.
+1. Windows 11 / Rekordbox 7.2.19.0342: [five-track import and playback](../docs/virtual-usb-lab.md#windows-collection-playback) passed before the fix. In an isolated test using the installed CLI, decoded XML for 300 s clicks at 140, 127.37 and 123.456 BPM had final errors of −2.0, −2.0 and −11.7 ms against the last generated click. [Corrected synthetic export](../docs/virtual-usb-lab.md#corrected-synthetic-grids-in-rekordbox): Rekordbox played both 140 and 127.37 BPM tracks, retained duplicate order and recalled hot cue A and loop C. Check memory cue and precise marker times separately. None of the five real tracks met the 10 ms constant-fit guard; their alignment remains unqualified.
 2. Verify Windows USB enumeration and Rekordbox XML playback from the synthetic images; this is not native device-database recognition.
 3. Qualify CDJ/XDJ and physical hardware — NOT DEMONSTRATED.
 4. A3: obtain applicable public source URL/revision or native container/format/version metadata with a verified read-only view; independent agreement and lawful extraction/preservation remain required.

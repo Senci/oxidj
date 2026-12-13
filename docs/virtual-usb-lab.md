@@ -217,3 +217,29 @@ seek. Stored waveform repetition also suggested a slightly different tempo
 on some rows. Neither visual sampling nor waveform correlation establishes
 ground truth, and a matching deck BPM alone cannot prove preserved phase.
 Test against known synthetic beat times before changing the estimator.
+
+### Corrected synthetic grids in Rekordbox
+
+2026-12-13, same Windows guest and Rekordbox 7.2.19.0342, **guest Desktop,
+not USB**. The installed CLI at `730693a` exported a prepared synthetic
+catalog with `--computed-grids`. The XML was copied unchanged with three WAVs.
+The XML browser showed the two inner playlists in order (127.37 alone, then
+markers → 140), the empty folder and empty playlist. Importing only `Top`
+into the collection retained all four positions: 140 → markers → markers →
+127.37, including the duplicate. Both marker rows showed five stars and 11B.
+The collection displayed 04:59 and 01:29 rather than the browser's 05:00 and
+01:30; both click tracks reached 05:00.0 on deck 1.
+
+| Click BPM (XML and deck) | Early / late remote RMS (dBFS) | Late position |
+| --- | --- | --- |
+| 140.00 | −28.85 / −28.86 | 04:50.1 |
+| 127.37 | −29.46 / −29.45 | 04:50.5 |
+
+Grid lines visually coincided with click attacks early and after seeking on
+both five-minute waveforms. The XML anchors were 0.298 s for generated 0.300 s
+clicks; the deck view is not a millisecond measurement. On the marker track,
+green hot cue A displayed `Drop & <go>` and started playback (−32.34 dBFS);
+the deck changed from 128.00 to 130.50 BPM. Pink hot loop C showed 01:04,
+highlighted the loop and wrapped from 01:12.1 to 01:05.1 between samples
+(XML 64.000–72.250 s). Exact cue/loop boundaries and the 30.001 s memory cue
+were not measured here. No claim about private music phase or hardware.
