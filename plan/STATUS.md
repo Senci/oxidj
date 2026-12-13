@@ -2,6 +2,25 @@
 
 ## Local release candidate — 2026-12-13
 
+**Installed locally: `63ae19e`** (newer than the archive below). CLI help and
+the export dialog warn that computed XML grids use one constant tempo and
+can drift. Check alignment near both ends. This does not change vendor-grid
+precedence, export eligibility or XML serialization.
+
+Guarded XML timing edits used to panic before writing when stdout was closed;
+other edits could panic after saving. The CLI now completes the edit before
+reporting. A closed pipe exits 0; a full report device exits 1 with a diagnostic
+that the edit succeeded. This is **not** a full XML destination test. The
+installed CLI saved identical synthetic XML under all three output conditions
+for loop start/end, tempo anchor and BPM. Reopening in OxiDJ confirmed the
+changes. A separate debug-build edit/reversal check restored the Windows-tested
+synthetic XML byte for byte; stale retries produced no file. No new vendor run.
+
+Both installed binaries matched the local release build. The installed launcher
+opened a verified OxiDJ window on the Bot Screen with a fresh scratch database;
+the 15-second timeout exited 124 as expected and SQLite `quick_check` returned
+`ok`. Focused CLI tests (100 preview, 2 report) and `cargo xtask ci` passed.
+
 The [current unsigned Linux archive](../docs/release-engineering.md#local-linux-candidate) is `1d761a8` (x86-64, glibc 2.44). The reviewed and installed UI distinguishes stale or unreadable grids from missing analysis, uses valid grids without waveform peaks and no longer implies an analysis job is running. Both installed binaries matched the local release outputs. [Synthetic captures and audio measurements](../docs/milestones/v25-tempo-only-sync/README.md) cover paused SYNC on `835f8df` and running SYNC on `1d761a8`, including XML comparisons. The earlier `835f8df` passed `cargo xtask ci-full` in a clean archive.
 
 The preceding `f63addb` key estimator fix (`t_cebf5c55`) passed `cargo xtask ci-full` in a clean archive. The release CLI identified all 24 synthetic major/minor progressions at each of 8, 44.1, 48 and 96 kHz, up from 24, 18, 15 and 0 respectively. These are synthetic results, not a real-music accuracy estimate.
