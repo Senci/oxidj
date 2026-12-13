@@ -1,8 +1,15 @@
 // --- synthetic DeviceSQL builder (one page per table, up to 16 rows per page) ---
 
 fn encoded_string(value: &str) -> Vec<u8> {
-    assert!(value.is_ascii() && value.len() < 127);
-    let mut encoded = vec![((value.len() + 1) * 2 + 1) as u8];
+    assert!(value.is_ascii() && value.len() <= 32763);
+    let mut encoded = if value.len() <= 126 {
+        vec![((value.len() + 1) * 2 + 1) as u8]
+    } else {
+        let mut header = vec![0x40];
+        header.extend_from_slice(&((value.len() + 4) as u16).to_le_bytes());
+        header.push(0);
+        header
+    };
     encoded.extend_from_slice(value.as_bytes());
     encoded
 }

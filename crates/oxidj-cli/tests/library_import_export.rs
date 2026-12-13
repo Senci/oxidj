@@ -263,9 +263,7 @@ fn scratch() -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    // Keep DeviceSQL's encoded file URL below its 127-byte string limit even
-    // when TMPDIR is unusually long. Use a deterministic short path under the
-    // repository-owned scratch root instead of depending on the process ID.
+    // Allow an isolated caller-selected root; each test gets a unique directory.
     let root = std::env::var_os("OXIDJ_TEST_SCRATCH_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/m6"));
@@ -288,6 +286,53 @@ fn s(value: &str) -> &std::ffi::OsStr {
 }
 
 include!("support/library_pdb_fixture.rs");
+
+#[test]
+fn devicesql_ascii_boundary_and_long_url_import_export() {
+    let short = "x".repeat(126);
+    let long = "x".repeat(127);
+    let short_bytes = encoded_string(&short);
+    assert_eq!(short_bytes[0], 255);
+    assert_eq!(&short_bytes[1..], short.as_bytes());
+    let long_bytes = encoded_string(&long);
+    assert_eq!(&long_bytes[..4], &[0x40, 131, 0, 0]);
+    assert_eq!(&long_bytes[4..], long.as_bytes());
+    assert_eq!(encoded_string(&"x".repeat(32763)).len(), 32767);
+    assert!(std::panic::catch_unwind(|| encoded_string(&"x".repeat(32764))).is_err());
+
+    let dir = scratch();
+    let location = format!("file://localhost/{}/track.wav", "a".repeat(150));
+    let pdb = dir.join("export.pdb");
+    let catalog = dir.join("catalog.sqlite");
+    let xml = dir.join("out.xml");
+    std::fs::write(&pdb, synthetic_pdb_with(None, &location)).unwrap();
+    let imported = cli(&[
+        s("catalog"),
+        s("import-library"),
+        s("--pdb"),
+        pdb.as_os_str(),
+        s("--catalog"),
+        catalog.as_os_str(),
+    ]);
+    assert_eq!(imported.status.code(), Some(0), "{imported:?}");
+    let exported = cli(&[
+        s("catalog"),
+        s("export-library-xml"),
+        s("--catalog"),
+        catalog.as_os_str(),
+        s("--output"),
+        xml.as_os_str(),
+    ]);
+    assert_eq!(exported.status.code(), Some(0), "{exported:?}");
+    let decoded = decode(&std::fs::read(xml).unwrap());
+    let track = decoded
+        .tracks
+        .iter()
+        .find(|t| get(t, "Name") == "Song C")
+        .unwrap();
+    assert_eq!(get(track, "Location"), location);
+    std::fs::remove_dir_all(dir).unwrap();
+}
 
 /// Test-only fixture emitter for the owner-operated virtual USB lab. No private
 /// data, external tools, mounts, or formatting. The caller owns an empty host
