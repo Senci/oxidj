@@ -2110,6 +2110,56 @@ fn grid_fit_is_sub_millisecond_and_detects_variable_grids() {
     );
 }
 
+#[test]
+fn sync_strip_uses_each_fitted_playback_tempo_until_released() {
+    let (root, mut h) = fresh("sync-strip-fit", 30.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.select_and_load("b-124.wav", egui::Key::B);
+    for (d, (fit_bpm, detector)) in [(140.0, 139.94), (127.37, 127.43)].into_iter().enumerate() {
+        let track = h.app.decks.decks[d].track.as_mut().unwrap();
+        let beats = grid(fit_bpm, 30.0, 0.0);
+        let grid = crate::beat_grid::BeatGrid::new(&beats, 30_000.0).unwrap();
+        track.fit = decks::GridFit::of(&grid);
+        track.grid = Some((grid, crate::track_waveform::GridSource::Computed));
+        track.computed_bpm = Some(detector);
+    }
+    for follower in [0, 1] {
+        let master = 1 - follower;
+        h.app.decks.decks[master].tempo_pct = if follower == 0 { 1.0 } else { -1.0 };
+        h.app.decks.decks[follower].tempo_pct = 0.0;
+        let check = |h: &mut Harness, fitted: bool| {
+            let out = h.settle();
+            let painted = texts(&out);
+            for d in 0..2 {
+                let deck = h.deck(d);
+                let track = deck.track.as_ref().unwrap();
+                let bpm = if fitted {
+                    track.constant_fit().unwrap().bpm()
+                } else {
+                    track.computed_bpm.unwrap()
+                };
+                let expected = format!("{:.1}", bpm * deck.speed());
+                let rect = h.layout().bpm[d].unwrap();
+                assert!(
+                    painted
+                        .iter()
+                        .any(|(s, r)| s == &expected && r.intersects(rect)),
+                    "deck {d}, expected {expected}, fitted={fitted}"
+                );
+            }
+        };
+        check(&mut h, false);
+        let button = h.layout().sync[follower].unwrap().center();
+        h.click(button);
+        assert!(h.deck(follower).sync, "{:?}", h.deck(follower).sync_note);
+        check(&mut h, true);
+        h.click(button);
+        assert!(!h.deck(follower).sync);
+        check(&mut h, false);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// KEY and SYNC through the real buttons: key lock reaches the engine,
 /// SYNC matches B's tempo to A's (track BPM × fader) and aligns B to A's
 /// beat phase within 1 ms, the BPM readouts agree, the seam readout shows

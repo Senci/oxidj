@@ -2599,6 +2599,20 @@ impl LibraryApp {
         let mut load = None;
         let mut sync_press = None;
         let mut range_press = false;
+        // Both strips use the grids SYNC actually follows, only while both
+        // constant fits are available. Otherwise retain normal display rules.
+        let sync_fits = self
+            .decks
+            .decks
+            .iter()
+            .any(|deck| deck.sync)
+            .then(|| {
+                self.decks
+                    .decks
+                    .each_ref()
+                    .map(|deck| deck.track.as_ref().and_then(DeckTrack::constant_fit))
+            })
+            .filter(|fits| fits.iter().all(Option::is_some));
         for (d, col) in cols.into_iter().enumerate() {
             let c = colours[d];
             let letter = DECKS[d];
@@ -2892,8 +2906,9 @@ impl LibraryApp {
                 r
             };
             let bpm_text = match &deck.track {
-                Some(t) => t
-                    .bpm_at(deck.position_ms)
+                Some(t) => sync_fits
+                    .and_then(|fits| fits[d].map(|fit| fit.bpm()))
+                    .or_else(|| t.bpm_at(deck.position_ms))
                     .map(|b| format!("{:.1}", b * deck.speed()))
                     .unwrap_or_else(|| "—".into()),
                 None => "—".into(),
