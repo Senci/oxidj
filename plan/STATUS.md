@@ -42,7 +42,7 @@ Revised local M1–M3 acceptance is complete; the named `local-catalog-alpha-v1`
 
 ## Next actions
 
-1. Windows 11 Explorer confirmed the existing D: volume and the local Desktop copy of `oxidj-m7-computed-grid-check.xml` (2026-12-13). Owner: open that local copy in Rekordbox and check playback and beat-marker alignment on the five computed-grid tracks without reanalysing BPM/grid. A BPM value alone does not establish timing. Do not update duplicate collection entries or unlock analysis for this check.
+1. Windows 11 / Rekordbox 7.2.19.0342: [five-track XML browser and path check](../docs/virtual-usb-lab.md#real-library-xml-browser-check) passed. Playback and beat-marker alignment remain unverified. The XML browser drag did not establish a deck load. Before adding missing tracks to the VM collection obtain permission; skip duplicate updates and do not unlock or reanalyse BPM/grid.
 2. Verify Windows USB enumeration and Rekordbox XML playback from the synthetic images; this is not native device-database recognition.
 3. Qualify CDJ/XDJ and physical hardware — NOT DEMONSTRATED.
 4. A3: obtain applicable public source URL/revision or native container/format/version metadata with a verified read-only view; independent agreement and lawful extraction/preservation remain required.

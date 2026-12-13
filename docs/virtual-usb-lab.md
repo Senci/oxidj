@@ -166,3 +166,21 @@ XML. This exercised staging failure, not a full FAT/exFAT copy fallback.
 Windows USB enumeration and Rekordbox import/playback of these images;
 physical USB/CDJ/XDJ. Existing owner-reported Rekordbox results concern earlier
 exports, not this new lab. M7 remains in progress.
+
+## Real-library XML browser check
+
+Separate from the synthetic images: Rekordbox 7.2.19.0342 (Help → About)
+opened a guest-local copy of the real export with one added test playlist.
+Reversing just that insertion and the root count change reproduced the original
+bytes. The XML browser showed all five target rows with the expected displayed
+BPM and durations. For each row, **Show in Explorer** selected a file under
+`D:\Contents`. This includes two rows with identical BPM and duration but
+different file sizes. No collection import or device sync was requested.
+
+Three XML `Size` values differed from the catalog's recorded audio lengths.
+For the third row, Windows Properties confirmed the catalog length, not XML
+`Size`. The exporter carries forward the imported library size rather than
+restatting audio. This is not evidence of failed path resolution or corruption.
+Four displayed BPM values differ from the computed `TEMPO` values; the browser
+shows the track metadata, not proof of grid timing. Deck playback, decoded
+audio and beat alignment for these five rows remain unverified.
