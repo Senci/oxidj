@@ -22,6 +22,9 @@ the 15-second timeout exited 124 as expected and SQLite `quick_check` returned
 `ok`. Focused CLI tests (100 preview, 2 report) and `cargo xtask ci` passed.
 
 Two same-host builds produced identical binaries and unsigned archives (glibc 2.44).
+`cargo xtask ci-full` passed on a clean `63ae19e` archive (ci, test, ui-test, deny).
+The packaged CLI also reproduced the [FAT32 and exFAT lab XML](../docs/virtual-usb-lab.md#recorded-evidence)
+from a fresh synthetic PDB import. Windows USB enumeration remains untested.
 The [installed UI](../docs/milestones/v26-grid-export/README.md) and extracted CLI
 both reproduced the earlier Windows-tested synthetic XML byte for byte.
 The UI distinguishes stale or unreadable grids from missing analysis, uses valid

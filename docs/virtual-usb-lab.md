@@ -149,6 +149,15 @@ with 7z and exFAT extraction using the single contiguous extents reported by
 the lab verifier. Separate D: and E: exports changed only the URI drive prefix;
 neither synthetic image was attached to a guest for that check.
 
+**2026-12-13 — Linux candidate `63ae19e`.** The extracted CLI imported the
+synthetic PDB into a fresh catalog. Its default XML matched the file on both
+retained images byte for byte. Read-only checks of separate copies passed
+both filesystem checkers, the independent playlist and WAV verifier on FAT32,
+and comparison of all four files with the exFAT extents. A separate `E:`
+export differed only in the three URI drive prefixes. After unpacking the
+handoff bundle, the retained catalog reproduced that export exactly. `E:` is
+an example, not an observed Windows assignment. No live VM was modified.
+
 **Windows handoff (2026-12-13):** Windows 11 Explorer showed an existing D:
 volume and the shared folder over RDP. The two real-library exports in the
 share were byte-identical. Their 1,331 track locations used D:, not a drive
