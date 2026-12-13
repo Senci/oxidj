@@ -163,12 +163,59 @@ fn tempo_only_playable_decks_sync_without_waveforms() {
             roots: vec![],
         })
         .unwrap();
+    let mut stale_without_import = b.clone();
+    stale_without_import.track.sha256 = [42; 32];
+    let loaded = crate::track_waveform::Loaded::read(Some(&catalog), &stale_without_import);
+    assert!(loaded.grid.as_ref().unwrap_err().contains("out of date"));
+    let stale_deck = decks::DeckTrack::read(Some(&catalog), &stale_without_import);
+    assert!(
+        stale_deck
+            .grid_error
+            .as_deref()
+            .unwrap()
+            .contains("out of date")
+    );
     let imported = decks::DeckTrack::read(Some(&catalog), &a);
     assert_eq!(
         imported.grid.as_ref().unwrap().1,
         crate::track_waveform::GridSource::Library
     );
     assert!((imported.bpm_at(0.0).unwrap() - 110.0).abs() < 0.1);
+    drop(catalog);
+    let mut h = Harness::new(db.clone());
+    h.select_and_load("a.wav", egui::Key::A);
+    h.select_and_load("b.wav", egui::Key::B);
+    h.app.decks.decks[1].track = Some(stale_deck);
+    let applied = h.app.decks.engine.deck(1).applied;
+    h.click(h.layout().sync[1].unwrap().center());
+    assert!(
+        h.deck(1)
+            .sync_note
+            .as_deref()
+            .unwrap()
+            .contains("out of date")
+    );
+    assert!(!h.deck(1).sync);
+    assert_eq!(h.app.decks.engine.deck(1).applied, applied);
+    let catalog = Catalog::open(&db).unwrap();
+    let mut panel = crate::track_waveform::TrackWaveformPanel::default();
+    let ctx = egui::Context::default();
+    let out = crate::test_frame(&ctx, egui::RawInput::default(), |ui| {
+        panel.show(
+            ui,
+            Some(&catalog),
+            &stale_without_import,
+            ThemeMode::TokyoNight.tokens(),
+        );
+    });
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(s, _)| s.contains("Beat grid unavailable") && s.contains("out of date"))
+    );
+    drop(catalog);
+    drop(h);
+    let mut catalog = Catalog::open(&db).unwrap();
     catalog.remove_computed_beat_grid(b.track.id).unwrap();
     let missing = decks::DeckTrack::read(Some(&catalog), &b);
     assert!(missing.peaks.is_none() && missing.grid.is_none());
@@ -194,7 +241,7 @@ fn tempo_only_playable_decks_sync_without_waveforms() {
         assert!(decks::DeckTrack::read(Some(&catalog), &bad).grid.is_none());
     }
     drop(catalog);
-    let mut h = Harness::new(db);
+    let mut h = Harness::new(db.clone());
     h.select_and_load("a.wav", egui::Key::A);
     h.select_and_load("b.wav", egui::Key::B);
     let applied = h.app.decks.engine.deck(1).applied;
@@ -205,6 +252,46 @@ fn tempo_only_playable_decks_sync_without_waveforms() {
     );
     assert!(!h.deck(1).sync);
     assert_eq!(h.app.decks.engine.deck(1).applied, applied);
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    sql.execute_batch("DROP TABLE library_beats").unwrap();
+    let broken_catalog = Catalog::open(&db).unwrap();
+    let broken = decks::DeckTrack::read(Some(&broken_catalog), &a);
+    assert!(
+        broken
+            .grid_error
+            .as_deref()
+            .unwrap()
+            .contains("library_beats")
+    );
+    h.app.decks.decks[1].track = Some(broken);
+    let applied = h.app.decks.engine.deck(1).applied;
+    h.click(h.layout().sync[1].unwrap().center());
+    assert!(
+        h.deck(1)
+            .sync_note
+            .as_deref()
+            .unwrap()
+            .contains("library_beats")
+    );
+    assert!(!h.deck(1).sync);
+    assert_eq!(h.app.decks.engine.deck(1).applied, applied);
+    let mut panel = crate::track_waveform::TrackWaveformPanel::default();
+    let out = crate::test_frame(&egui::Context::default(), egui::RawInput::default(), |ui| {
+        panel.show(
+            ui,
+            Some(&broken_catalog),
+            &a,
+            ThemeMode::TokyoNight.tokens(),
+        );
+    });
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(s, _)| s.contains("Beat grid unavailable") && s.contains("library_beats"))
+    );
+    drop(broken_catalog);
+    drop(sql);
+    drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
 

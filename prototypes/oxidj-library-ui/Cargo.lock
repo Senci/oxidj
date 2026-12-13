@@ -2962,6 +2962,7 @@ dependencies = [
  "oxidj-library",
  "oxidj-rekordbox",
  "quick-xml 0.42.0",
+ "rusqlite",
  "serde_json",
  "sha2",
  "tempfile",

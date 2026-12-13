@@ -206,17 +206,23 @@ impl Loaded {
         let grid = match (duration_ms, catalog) {
             (Some(ms), Some(db)) => db
                 .beat_grid_for_locations(&[&item.track.path, &uri])
-                .map(|beats| {
+                .map_err(|e| e.to_string())
+                .and_then(|beats| {
                     // The imported grid always wins; the computed one
                     // is only the fallback when no usable import exists.
-                    BeatGrid::new(&beats, ms)
-                        .map(|g| (g, GridSource::Library))
-                        .or_else(|| {
-                            let tempo = tempo.as_ref().ok()?.as_ref()?;
-                            Some((BeatGrid::new(&tempo.beats(), ms)?, GridSource::Computed))
+                    if let Some(grid) = BeatGrid::new(&beats, ms) {
+                        return Ok(Some((grid, GridSource::Library)));
+                    }
+                    tempo
+                        .as_ref()
+                        .map(|value| {
+                            value.as_ref().and_then(|tempo| {
+                                BeatGrid::new(&tempo.beats(), ms)
+                                    .map(|grid| (grid, GridSource::Computed))
+                            })
                         })
-                })
-                .map_err(|e| e.to_string()),
+                        .map_err(Clone::clone)
+                }),
             _ => Ok(None),
         };
         Loaded {
@@ -455,20 +461,6 @@ impl TrackWaveformPanel {
                     _ => {}
                 }
                 caption(ui, GAIN_NOTE, tokens);
-                if let Err(reason) = &loaded.grid {
-                    StatusBadge {
-                        label: &format!("Imported beat grid unreadable: {reason}"),
-                        kind: StatusKind::Error,
-                    }
-                    .show(ui, tokens);
-                }
-                if let (None, Err(reason)) = (source, &loaded.tempo) {
-                    StatusBadge {
-                        label: &format!("Computed beat grid unavailable: {reason}"),
-                        kind: StatusKind::Warning,
-                    }
-                    .show(ui, tokens);
-                }
             }
             Ok(None) => {
                 StatusBadge {
@@ -485,6 +477,13 @@ impl TrackWaveformPanel {
                 }
                 .show(ui, tokens);
             }
+        }
+        if let Err(reason) = &loaded.grid {
+            StatusBadge {
+                label: &format!("Beat grid unavailable: {reason}"),
+                kind: StatusKind::Error,
+            }
+            .show(ui, tokens);
         }
         match &loaded.vendor {
             Ok(vendor) => {

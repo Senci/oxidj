@@ -221,6 +221,7 @@ pub(crate) struct DeckTrack {
     pub(crate) peaks: Option<WaveformPeaks>,
     /// Imported grid wins over a computed one (same rule as the details panel).
     pub(crate) grid: Option<(BeatGrid, GridSource)>,
+    pub(crate) grid_error: Option<String>,
     /// Imported Rekordbox cues and loops, as stored.
     pub(crate) cues: Vec<LibraryCue>,
     /// Loudest band extent over the whole track (auto-gain input).
@@ -238,7 +239,10 @@ impl DeckTrack {
     pub(crate) fn read(catalog: Option<&Catalog>, item: &TrackDetails) -> Self {
         let loaded = Loaded::read(catalog, item);
         let peaks = loaded.computed.ok().flatten();
-        let grid = loaded.grid.ok().flatten();
+        let (grid, grid_error) = match loaded.grid {
+            Ok(grid) => (grid, None),
+            Err(error) => (None, Some(error)),
+        };
         let (confidence, computed_bpm) = match (&grid, &loaded.tempo) {
             (Some((_, GridSource::Computed)), Ok(Some(tempo))) => {
                 (Some(tempo.confidence), Some(tempo.bpm))
@@ -265,6 +269,7 @@ impl DeckTrack {
             duration_ms,
             peaks,
             grid,
+            grid_error,
             cues,
             loudest,
             fit,
@@ -429,6 +434,11 @@ pub(crate) fn sync_plan(decks: &[Deck; 2], d: usize, range_pct: f32) -> Result<S
             return Err(format!("SYNC: deck {letter} is not playable yet"));
         }
         if track.beat_grid().is_none() {
+            if let Some(reason) = &track.grid_error {
+                return Err(format!(
+                    "SYNC: deck {letter} beat grid unavailable: {reason}"
+                ));
+            }
             return Err(format!("SYNC: deck {letter} has no beat grid"));
         }
         if let Some(c) = track
