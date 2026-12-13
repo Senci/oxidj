@@ -8,6 +8,27 @@ Installed Linux build `f8083ce`, Bot Screen, 2026-12-13. A disposable copy of th
 
 This is silent UI playback, not evidence of physical audio latency or beat alignment on music.
 
+## Installed candidate: crossfading and replay after EOF
+
+On `f63addb`, the installed CLI imported and analyzed two synthetic 48 kHz
+mono WAVs (120 and 124 BPM) in a fresh catalog. The installed UI played both
+through a dedicated PipeWire null sink. B followed A at 120.0 BPM. Both
+stopped at the end; PLAY there left the output silent, as specified in
+`seek_clamps_and_end_of_track_stops_exactly`. Seeking back on each overview
+allowed playback and SYNC to resume.
+
+![Both decks stopped at the end with the crossfader toward A](03-ended.png)
+
+![After seeking back, both decks playing at 120.0 BPM with the crossfader toward B](04-resumed.png)
+
+Ad hoc audio measurement: each track contained a short offbeat tone, 7 kHz
+on A and 9.5 kHz on B (about 9.19 kHz after varispeed). In two-second
+left-channel monitor captures, the Hann-windowed FFT peak near A's tone
+exceeded B's by 14.0 dB with the fader toward A. After replay with the fader
+toward B, B exceeded A by 11.8 dB. This checks the change in the actual mix,
+not complete isolation at either endpoint. A separate centered capture
+reached full scale; this is not a clipping-free or hardware qualification.
+
 ## Rendered audio check
 
 Separate ad hoc probe, not part of CI. The extracted `ed56633` CLI imported and analyzed stereo copies of the v22 clicks: A (140 BPM) only on the left, B (127.37 BPM) only on the right. In an isolated source archive of the same revision, the UI test harness loaded both decks, sought to 12.000 and 12.450 seconds, started both and clicked the follower’s SYNC button at ±16% range. The manual sink rendered 22,500 blocks of 512 stereo frames at 48 kHz per direction, without further UI frames.
