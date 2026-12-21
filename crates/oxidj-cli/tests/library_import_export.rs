@@ -1181,6 +1181,7 @@ fn pdb_library_imports_into_new_catalog_and_exports_verified_xml_without_touchin
         "Playlists: 4",
         "Memberships: 6",
         "PreviewVerified: true",
+        "TotalTime 0: 1 (Rekordbox will replace their grids)",
     ] {
         assert!(
             report.lines().any(|l| l == line),
@@ -1216,6 +1217,14 @@ fn pdb_library_imports_into_new_catalog_and_exports_verified_xml_without_touchin
     }
     let bytes = std::fs::read(&xml).unwrap();
     assert_eq!(decode(&bytes), expected());
+    let computed_xml = dir.join("unresolved-computed.xml");
+    let computed_report = stdout(&export_with(&catalog, &computed_xml, &["--computed-grids"]));
+    assert!(
+        computed_report
+            .lines()
+            .any(|line| line == "TotalTime 0: 1 (Rekordbox will replace their grids)")
+    );
+    assert_eq!(std::fs::read(&computed_xml).unwrap(), bytes);
 
     // The existing read-only XML preview agrees on aggregates.
     let preview = oxidj_application::preview_rekordbox_xml(&xml).unwrap();
@@ -3291,8 +3300,19 @@ fn computed_grids_option_writes_one_tempo_for_the_grid_less_track_only() {
         .find(|(k, _)| k == "Location")
         .unwrap()
         .1 = "file://localhost/Contents/Lab%20A.wav".into();
+    oracle.tracks[2]
+        .iter_mut()
+        .find(|(k, _)| k == "TotalTime")
+        .unwrap()
+        .1 = "30".into();
     let plain = dir.join("plain.xml");
     let plain_report = stdout(&export_with(&catalog, &plain, &[]));
+    assert!(
+        plain_report
+            .lines()
+            .any(|l| l == "TotalTime 0: 0 (Rekordbox will replace their grids)"),
+        "{plain_report}"
+    );
     assert!(!plain_report.contains("ComputedGrid"), "{plain_report}");
     let plain_bytes = std::fs::read(&plain).unwrap();
     assert_eq!(decode(&plain_bytes), oracle, "no flag: unchanged export");
@@ -3381,6 +3401,7 @@ fn computed_grids_option_writes_one_tempo_for_the_grid_less_track_only() {
         "SkippedNoMatch: 1",
         "SkippedAmbiguous: 0",
         "PreviewVerified: true",
+        "TotalTime 0: 0 (Rekordbox will replace their grids)",
     ] {
         assert!(report.lines().any(|l| l == line), "{line}: {report}");
     }
