@@ -53,8 +53,8 @@ fn catalog_export_computed_grid_opt_in_is_reset_and_preserves_vendor_data() {
     let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
     let painted = texts(&out);
     for label in [
-        "One constant tempo anchored at the first detected beat.",
-        "Alignment can drift; check near the start and end.",
+        "Re-anchors bound BPM rounding drift; computed phase can still be inaccurate.",
+        "Real-track phase and Rekordbox playback of re-anchored grids are unverified.",
         "Only eligible tracks missing vendor beat grids are filled; vendor grids are preserved.",
     ] {
         assert!(painted.iter().any(|(text, _)| text == label), "{label}");

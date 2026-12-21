@@ -2443,7 +2443,7 @@ fn print_usage(to_stdout: bool) {
   catalog remove-library-playlist-member --catalog <db> --playlist-name <name> --expected-track-ids <3,1,3> --index <0> --expected-track-id <3>   Remove one guarded occurrence (zero-based index)
   catalog rename-library-playlist --catalog <db> --playlist-name <old> --new-name <new>   Rename an exact unique imported root playlist
   catalog reorder-library-playlist-members --catalog <db> --playlist-name <name> --track-ids <3,1,3>   Reorder all members of an exact root playlist
-  catalog export-library-xml --catalog <db> --output <new> [--drive <X>] [--computed-grids]   Export the imported library as new Rekordbox XML (no edits); --drive prefixes device-relative locations with X: for Windows Rekordbox; --computed-grids adds one TEMPO from OxiDJ's computed grid (confidence >= 0.5) to tracks without a Rekordbox grid; one constant tempo anchored at the first detected beat; alignment can drift; check near the start and end",
+  catalog export-library-xml --catalog <db> --output <new> [--drive <X>] [--computed-grids]   Export the imported library as new Rekordbox XML (no edits); --drive prefixes device-relative locations with X: for Windows Rekordbox; --computed-grids adds OxiDJ's computed grid (confidence >= 0.5) to tracks without a Rekordbox grid; re-anchors bound BPM rounding drift; real-track phase and Rekordbox playback of re-anchored grids are unverified",
     );
     let _ = writeln!(
         output,

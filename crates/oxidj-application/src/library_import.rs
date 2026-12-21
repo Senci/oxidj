@@ -197,7 +197,7 @@ pub const COMPUTED_GRID_MIN_CONFIDENCE: f32 = 0.5;
 pub enum ComputedGridDecision {
     /// The track has a vendor (Rekordbox) grid; it is exported unchanged.
     VendorKept,
-    /// One constant `TEMPO` from the computed grid was written.
+    /// A constant-tempo computed grid, potentially with re-anchors, was written.
     Written,
     /// The computed grid's confidence is below [`COMPUTED_GRID_MIN_CONFIDENCE`].
     LowConfidence,
@@ -261,8 +261,8 @@ fn export_computed_bpm(grid: &oxidj_core::tempo::TempoGrid) -> f64 {
 }
 
 /// Fill the empty beat grids of `snapshot` from computed grids (M7 slice 5):
-/// one constant beat at the first computed beat, `beat_in_bar` 1, and the
-/// computed BPM as the average BPM when the track has none. Vendor grids are
+/// a constant tempo starting at the first beat, with re-anchors to limit
+/// BPM serialization drift. Fill a missing average BPM; vendor grids are
 /// never replaced or merged.
 fn add_computed_grids(
     catalog: &Catalog,
@@ -289,7 +289,8 @@ fn add_computed_grids(
                     ComputedGridDecision::LowConfidence
                 }
                 Lookup::Found(stored) => {
-                    let bpm = (export_computed_bpm(&stored.grid) * 100.0).round();
+                    let true_bpm = export_computed_bpm(&stored.grid);
+                    let bpm = (true_bpm * 100.0).round();
                     let first = stored.grid.beats_ms().first().copied();
                     let (Some(time_ms), true) = (first, (1.0..=f64::from(u32::MAX)).contains(&bpm))
                     else {
@@ -301,6 +302,19 @@ fn add_computed_grids(
                         tempo_hundredths_bpm,
                         beat_in_bar: 1,
                     }];
+                    let period_error = 6_000_000.0 / bpm - 60_000.0 / true_bpm;
+                    let mut anchor_index = 0;
+                    for (i, &time_ms) in stored.grid.beats_ms().iter().enumerate().skip(1) {
+                        // Leave half a millisecond of room for each rounded stored beat.
+                        if (period_error * (i - anchor_index) as f64).abs() > 0.5 {
+                            track.beat_grid.push(LibraryBeat {
+                                time_ms,
+                                tempo_hundredths_bpm,
+                                beat_in_bar: (i % 4 + 1) as u8,
+                            });
+                            anchor_index = i;
+                        }
+                    }
                     if track.tempo_hundredths_bpm == 0 {
                         track.tempo_hundredths_bpm = tempo_hundredths_bpm;
                     }
@@ -1648,6 +1662,118 @@ mod tests {
         std::fs::write(dir.join("bad.pdb"), b"not a pdb").unwrap();
         assert!(import_library_with(&dir.join("bad.pdb"), &catalog, |_| Ok(None)).is_err());
         assert!(!catalog.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn computed_export_reanchors_serialized_quantization_drift() {
+        use oxidj_core::tempo::TempoGrid;
+        use oxidj_library::TempoBasis;
+        let dir = std::env::temp_dir().join(format!(
+            "oxidj-anchor-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("catalog.sqlite");
+        let mut catalog = Catalog::open(&path).unwrap();
+        let bpm = 123.456;
+        let beats: Vec<u32> = (0..)
+            .map(|i| (300.0 + i as f64 * 60_000.0 / bpm).round() as u32)
+            .take_while(|t| *t < 300_000)
+            .collect();
+        let id = catalog
+            .insert_track("synthetic", "/m/Contents/anchor.wav", [1; 32], 1)
+            .unwrap()
+            .id;
+        let grid = TempoGrid::new(bpm, beats.clone(), 0.9, "synthetic").unwrap();
+        catalog
+            .store_computed_beat_grid(
+                id,
+                [1; 32],
+                TempoBasis {
+                    sample_rate: 44_100,
+                    duration_ms: 300_000,
+                    range_min_bpm: 70,
+                    range_max_bpm: 180,
+                },
+                &grid,
+            )
+            .unwrap();
+        let exact_id = catalog
+            .insert_track("exact", "/m/Contents/exact.wav", [2; 32], 1)
+            .unwrap()
+            .id;
+        let exact_beats = (0..)
+            .map(|i| (300.0 + i as f64 * 60_000.0 / 140.0).round() as u32)
+            .take_while(|t| *t < 300_000)
+            .collect();
+        let exact = TempoGrid::new(140.0, exact_beats, 0.9, "synthetic").unwrap();
+        catalog
+            .store_computed_beat_grid(
+                exact_id,
+                [2; 32],
+                TempoBasis {
+                    sample_rate: 44_100,
+                    duration_ms: 300_000,
+                    range_min_bpm: 70,
+                    range_max_bpm: 180,
+                },
+                &exact,
+            )
+            .unwrap();
+        catalog
+            .import_library(&LibrarySnapshot {
+                tracks: vec![
+                    LibraryTrack {
+                        title: "Synthetic".into(),
+                        duration_seconds: 300,
+                        location: "file://localhost/Contents/anchor.wav".into(),
+                        ..LibraryTrack::default()
+                    },
+                    LibraryTrack {
+                        title: "Exact".into(),
+                        duration_seconds: 300,
+                        location: "file://localhost/Contents/exact.wav".into(),
+                        ..LibraryTrack::default()
+                    },
+                ],
+                roots: vec![],
+            })
+            .unwrap();
+        drop(catalog);
+        let output = dir.join("computed.xml");
+        let report = export_library_xml(&path, &output, None, true).unwrap();
+        assert!(report.preview_verified);
+        let bytes = std::fs::read(&output).unwrap();
+        let preview = oxidj_rekordbox::parse(&bytes).unwrap();
+        assert_eq!(preview.tracks[1].tempos.len(), 1);
+        let xml = std::str::from_utf8(&bytes).unwrap();
+        assert!(xml.contains("<TRACK TrackID=\"2\" Name=\"Exact\" TotalTime=\"300\" AverageBpm=\"140.00\" Location=\"file://localhost/Contents/exact.wav\">\n      <TEMPO Inizio=\"0.300\" Bpm=\"140.00\" Metro=\"4/4\" Battito=\"1\"/>\n    </TRACK>"), "{xml}");
+        let tempos = &preview.tracks[0].tempos;
+        assert!(tempos.len() > 1, "quantization drift needs re-anchors");
+        let mut anchor = 0;
+        for (i, &beat) in beats.iter().enumerate() {
+            while anchor + 1 < tempos.len()
+                && (tempos[anchor + 1].start_seconds.parse::<f64>().unwrap() * 1000.0).round()
+                    <= f64::from(beat)
+            {
+                anchor += 1;
+                assert_eq!(tempos[anchor].beat.parse::<usize>().unwrap(), i % 4 + 1);
+            }
+            let start = (tempos[anchor].start_seconds.parse::<f64>().unwrap() * 1000.0).round();
+            let anchor_index = beats.iter().position(|&b| f64::from(b) == start).unwrap();
+            let serialized_bpm = tempos[anchor].bpm.parse::<f64>().unwrap();
+            assert_eq!(tempos[anchor].bpm, "123.46");
+            let projected = start + (i - anchor_index) as f64 * 60_000.0 / serialized_bpm;
+            assert!(
+                (projected - f64::from(beat)).abs() <= 1.5,
+                "beat {i}: projected {projected}, stored {beat}"
+            );
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
