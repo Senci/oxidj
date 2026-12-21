@@ -209,12 +209,37 @@ the three `D:\Contents\Lab *.wav` files gave the same four SHA-256 values on
 both images, equal to the files extracted from the FAT32 image on the host.
 A superfloppy image on an emulated USB bus is not a partitioned physical stick.
 
-**NOT RUN:** Rekordbox import/playback from these images, and Rekordbox
-playback of a multi-anchor computed grid. Both targets are staged in the guest
-only: a `--drive D` export of the lab catalog, and a 300 s 123.456 BPM click
-track at `C:\Contents` with its 20-anchor XML from the `55efe2e` CLI (guest
-copies hash-identical to the host files). Also NOT RUN: physical USB/CDJ/XDJ.
-Earlier owner-reported Rekordbox results concern earlier exports, not this lab.
+**Rekordbox from the exFAT image (2026-12-21), Rekordbox 7.2.19:** with the
+image attached read-only as `D:`, a `--drive D` export of the lab catalog was
+selected as the imported rekordbox xml from the guest Desktop. The XML tree
+listed Lab A, B and C; `Top` showed B, A, A. Lab A loaded from `D:` to deck 2
+(00:01.0) and the deck entered the playing state. Not checked: Lab B and C on a
+deck, the nested folder, audible output, the FAT32 image in Rekordbox.
+
+**Multi-anchor computed grid in Rekordbox: playback PASS, grid retention FAIL
+in this setup.** A 300 s 123.456 BPM synthetic click track with its 20-anchor
+XML from the `55efe2e` CLI (guest copies hash-identical to the host files) was
+listed in the XML tree at 123.46 BPM, loaded to deck 1 and played. Grid marks
+sat on the click attacks at 00:09 and at 04:54 in the deck view; that view is
+not a millisecond measurement. Three collection re-exports (`Export BeatGrid
+information: BPM change points`) then showed that the grid in the collection
+was not the imported one:
+
+| Imported as | How it entered the collection | Re-exported TEMPO entries |
+| --- | --- | --- |
+| 20 anchors, first 0.298 s | deck load from the XML tree | 3: 0.299, 28.488, 198.589 s |
+| same grid, second copy of the WAV | `Import To Collection`, no deck load | the same 3 |
+| same grid shifted +100 ms, third copy | `Import To Collection`, no deck load | the same 3 |
+
+The +100 ms control is decisive: Rekordbox's grid starts 1 ms before the first
+generated click, not 99 ms after it, so it came from Rekordbox's own analysis.
+That grid has the same 617 beats and bar phase as the unshifted export, lies
+within 4.4 ms of it and within 5.7 ms of the generated clicks. Not separated:
+whether an analysis setting, or reuse of analysis for byte-identical audio at a
+new path, causes this; the 2026-12-13 re-export above reported computed grids
+preserved for other tracks, which this result does not explain. Also NOT RUN:
+physical USB/CDJ/XDJ. Detaching the image without ejecting it made Rekordbox
+warn that the device was removed; the image was read-only.
 M7 remains in progress.
 
 ## Real-library XML browser check
@@ -339,7 +364,8 @@ generated clicks; final error is signed exported time minus generated time.
 Each analysis reported one analyzed track and each export reported one computed
 grid written. Two other synthetic PDB references had no local audio. This
 measures serialized grid projection, not real-track phase or Rekordbox playback
-of multiple anchors; both remain NOT RUN.
+of multiple anchors. Real-track phase remains NOT RUN; for Rekordbox see the
+2026-12-21 result under Recorded evidence.
 
 ### Rekordbox collection re-export
 
