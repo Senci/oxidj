@@ -209,12 +209,25 @@ the three `D:\Contents\Lab *.wav` files gave the same four SHA-256 values on
 both images, equal to the files extracted from the FAT32 image on the host.
 A superfloppy image on an emulated USB bus is not a partitioned physical stick.
 
-**NOT RUN:** Rekordbox import/playback from these images, and Rekordbox
-playback of a multi-anchor computed grid. Both targets are staged in the guest
-only: a `--drive D` export of the lab catalog, and a 300 s 123.456 BPM click
-track at `C:\Contents` with its 20-anchor XML from the `55efe2e` CLI (guest
-copies hash-identical to the host files). Also NOT RUN: physical USB/CDJ/XDJ.
-Earlier owner-reported Rekordbox results concern earlier exports, not this lab.
+**Rekordbox from the exFAT image (2026-12-21), Rekordbox 7.2.19:** with the
+image attached read-only as `D:`, a `--drive D` export of the lab catalog was
+selected as the imported rekordbox xml from the guest Desktop. The XML tree
+listed Lab A, B and C; `Top` showed B, A, A. Lab A loaded from `D:` to deck 2
+(00:01.0) and the deck entered the playing state. Not checked: Lab B and C on a
+deck, the nested folder, audible output, the FAT32 image in Rekordbox.
+
+**Multi-anchor computed grid in Rekordbox: playback PASS, anchor retention NOT
+DEMONSTRATED.** A 300 s 123.456 BPM synthetic click track with its 20-anchor XML
+from the `55efe2e` CLI (guest copies hash-identical to the host files) was
+listed in the XML tree at 123.46 BPM, loaded to deck 1 and played. Grid marks
+sat on the click attacks at 00:09 and at 04:54 in the deck view; that view is
+not a millisecond measurement. Loading from the XML tree added the track to the
+collection, and a collection re-export then held **3** TEMPO entries for it
+(0.299, 28.488 and 198.589 s, all 123.46), not the 20 exported ones (first at
+0.298 s), also after answering Yes to reloading the library tag information.
+So the grid seen on the deck may be Rekordbox's own analysis. Whether Rekordbox
+keeps a multi-anchor grid on a clean `Import To Collection` before any deck
+load is NOT RUN. Also NOT RUN: physical USB/CDJ/XDJ.
 M7 remains in progress.
 
 ## Real-library XML browser check
@@ -339,7 +352,8 @@ generated clicks; final error is signed exported time minus generated time.
 Each analysis reported one analyzed track and each export reported one computed
 grid written. Two other synthetic PDB references had no local audio. This
 measures serialized grid projection, not real-track phase or Rekordbox playback
-of multiple anchors; both remain NOT RUN.
+of multiple anchors. Real-track phase remains NOT RUN; for Rekordbox see the
+2026-12-21 result under Recorded evidence.
 
 ### Rekordbox collection re-export
 
