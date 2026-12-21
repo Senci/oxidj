@@ -304,6 +304,28 @@ reproduced the original export. A stale expected rating produced no file;
 replacing a duplicate with a different member was refused and a fresh export
 still matched. This was not a second Windows import or a USB test.
 
+### Computed-grid re-measurement after re-anchors
+
+On 2026-12-21, a CLI built from `826655b` re-ran the earlier
+`long_computed_grid_export_tracks_known_clicks` synthetic procedure in an
+isolated source archive. It generated 300 s mono 44.1 kHz PCM16 kick/click
+tracks, with clicks at `0.300 + n × 60 / BPM` before 300 s, imported the
+synthetic PDB and WAV, analyzed tempo, and exported `--computed-grids`.
+For each click, project from the latest serialized TEMPO anchor, aligning each
+anchor to its nearest generated beat index. Maximum is absolute error over all
+generated clicks; final error is signed exported time minus generated time.
+
+| Generated BPM | TEMPO entries | Final error | Maximum absolute error | Earlier final error |
+| ---: | ---: | ---: | ---: | ---: |
+| 140 | 1 | −2.000 ms | 2.000 ms | −2.0 ms |
+| 127.37 | 1 | −2.000 ms | 2.000 ms | −2.0 ms |
+| 123.456 | 20 | −2.257 ms | 2.858 ms | −11.7 ms |
+
+Each analysis reported one analyzed track and each export reported one computed
+grid written. Two other synthetic PDB references had no local audio. This
+measures serialized grid projection, not real-track phase or Rekordbox playback
+of multiple anchors; both remain NOT RUN.
+
 ### Rekordbox collection re-export
 
 On the same guest, **File → Export Collection in xml format** produced a
