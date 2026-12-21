@@ -234,12 +234,39 @@ was not the imported one:
 The +100 ms control is decisive: Rekordbox's grid starts 1 ms before the first
 generated click, not 99 ms after it, so it came from Rekordbox's own analysis.
 That grid has the same 617 beats and bar phase as the unshifted export, lies
-within 4.4 ms of it and within 5.7 ms of the generated clicks. Not separated:
-whether an analysis setting, or reuse of analysis for byte-identical audio at a
-new path, causes this; the 2026-12-13 re-export above reported computed grids
-preserved for other tracks, which this result does not explain. Also NOT RUN:
-physical USB/CDJ/XDJ. Detaching the image without ejecting it made Rekordbox
-warn that the device was removed; the image was read-only.
+within 4.4 ms of it and within 5.7 ms of the generated clicks. The 2026-12-13
+re-export reported computed grids preserved for other tracks. Physical
+USB/CDJ/XDJ checks remain NOT RUN. Detaching the image without ejecting it made
+Rekordbox warn that the device was removed; the image was read-only.
+
+**2026-12-21 — distinct-audio import experiment, Rekordbox 7.2.19.** Three
+new 120-second synthetic click tracks each had nine XML TEMPO anchors, first
+at 0.400 s (100 ms after the first click). No track was loaded to a deck.
+Auto Analysis was enabled, high-precision analysis disabled, mode Normal,
+range 70–180; the BPM/Grid, Key, Phrase and Vocal analysis boxes appeared
+unchecked. Export BeatGrid information was set to BPM change points.
+
+| Track | Import | XML file metadata | Auto Analysis | Exported TEMPO count / first Inizio | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| G1 | Import To Collection | TotalTime 0; size, bitrate and sample rate omitted | enabled | 5 / 0.299 s | replaced: first anchor follows the click, not the shifted input |
+| G2 | Import To Collection | TotalTime 120; size, bitrate and sample rate present | enabled | 1 / 0.400 s | shifted start kept; other anchors omitted |
+| G3 | Import Playlist | TotalTime 120; size, bitrate and sample rate present | enabled | 6 / 0.400 s | shifted start and five later input anchors kept; other anchors omitted |
+
+G2 and G3 retain the shifted start, not all nine serialized entries. This is
+not proof that the full timing grid is equivalent: re-export may normalize
+anchors, and no beat-by-beat equivalence or deck playback was checked. The
+replacement cause is **not isolated**: G1 and G2 differ in the metadata bundle
+and in audio/BPM, while G2 and G3 differ in route and audio/BPM. Thus neither
+pair varies only one condition. The result does not support a claim that
+Import Playlist is necessary to retain a shifted starting anchor, and identical
+audio reuse is not necessary for replacement in G1. Auto-analysis-off repeat
+was not triggered because not all three lost the shifted start. A controlled
+follow-up should hold audio and route fixed while varying only the metadata
+bundle, then isolate TotalTime from the remaining fields; use fresh identities
+and test auto-analysis separately. No exporter defect is established here.
+The synthetic re-export track blocks and settings screenshot are retained in
+the private Windows lab backup, not the repository.
+
 M7 remains in progress.
 
 ## Real-library XML browser check
