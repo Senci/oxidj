@@ -394,6 +394,36 @@ measures serialized grid projection, not real-track phase or Rekordbox playback
 of multiple anchors. Real-track phase remains NOT RUN; for Rekordbox see the
 2026-12-21 result under Recorded evidence.
 
+### Same-audio metadata isolation
+
+On 2026-12-21, Rekordbox 7.2.19 imported five copies of one new 120 s
+synthetic 129.876 BPM click WAV (first click 0.300 s) by right-click → Import
+To Collection, without loading a deck; auto-analysis was left as found. Each
+XML track had the same nine TEMPO anchors, starting 0.400 s at 129.88 BPM.
+H1 was imported and the collection re-exported before H2–H5 were imported;
+the other four were then imported and the collection re-exported again. The
+copies have identical audio, so analysis reuse between H1 and later tracks
+cannot be excluded; H1's first re-export predates the other imports.
+
+| Track | XML metadata variant | Returned TEMPO count | First Inizio (s) | Maximum beat difference | Verdict |
+| --- | --- | ---: | ---: | ---: | --- |
+| H1 | Full metadata, duration 120 | 4 | 0.400 | 0.177 ms | Kept |
+| H2 | Full metadata except duration 0 | 1 | 0.299 | — | Replaced |
+| H3 | Duration 120; Kind, Size, BitRate and SampleRate omitted | 4 | 0.400 | 0.177 ms | Kept |
+| H4 | Full metadata except duration omitted | 1 | 0.299 | — | Replaced |
+| H5 | Duration 120, Size, BitRate, SampleRate; Kind omitted (healthy exporter shape) | 4 | 0.400 | 0.177 ms | Kept |
+
+In this setup a positive `TotalTime` is the deciding tested attribute: zero
+or omitted was replaced, while omission of the other listed attributes was
+not. For kept rows, the maximum compares all 259 projected beats before 120 s,
+using the latest anchor aligned to its nearest input beat index and each anchor's
+serialized BPM; this is projection equivalence within 0.177 ms, not identical
+anchor lists or a real-audio playback measurement. The replacement finding is
+limited to this analysis configuration, track and import route. Auto-analysis
+off, different audio and real-track qualification remain NOT RUN. Synthetic
+input, extracted re-export track blocks and screenshots are retained privately
+in the `windows-usb-20261221` backup; no private collection XML is committed.
+
 ### Rekordbox collection re-export
 
 On the same guest, **File → Export Collection in xml format** produced a
