@@ -91,7 +91,7 @@ missing/wrong-backing refusal, injected export failure, failed unmount, exclusiv
 creation and cleanup tests. They **do not** format or mount anything. Their
 passing results are not mounted-filesystem evidence.
 
-## Optional Windows/QEMU handoff (NOT RUN; do not alter a live VM)
+## Optional Windows/QEMU handoff (cold attach NOT RUN; see the 2026-12-21 hot-plug result below)
 
 With the VM stopped, after the helper reports both images unmounted and loop
 associations empty, an owner may attach **one** regular raw image to a QEMU
@@ -198,9 +198,24 @@ An incorrect expected checksum for Lab A failed on both filesystems while
 Lab B and Lab C still matched. Each negative check exited 1 without a pass
 marker. These checks exercise Linux USB storage, not Windows or Pioneer gear.
 
-**NOT RUN:** Windows USB enumeration and Rekordbox import/playback of these images;
-physical USB/CDJ/XDJ. Existing owner-reported Rekordbox results concern earlier
-exports, not this new lab. M7 remains in progress.
+**Windows USB enumeration (2026-12-21): PASS for both images.** The owner
+started the Windows 11 guest normally. Each retained `63ae19e` lab image was
+attached alone and read-only through the running QEMU monitor (`drive_add ...
+readonly=on`, then `device_add usb-storage` on the existing xHCI bus); the VM
+configuration was not changed. For each image PowerShell `Get-Volume` listed a
+removable `D:` volume (FAT32, then exFAT) and `Get-Disk` listed a 100,663,296
+byte USB disk with `IsReadOnly True`. `Get-FileHash` of `D:\library.xml` and
+the three `D:\Contents\Lab *.wav` files gave the same four SHA-256 values on
+both images, equal to the files extracted from the FAT32 image on the host.
+A superfloppy image on an emulated USB bus is not a partitioned physical stick.
+
+**NOT RUN:** Rekordbox import/playback from these images, and Rekordbox
+playback of a multi-anchor computed grid. Both targets are staged in the guest
+only: a `--drive D` export of the lab catalog, and a 300 s 123.456 BPM click
+track at `C:\Contents` with its 20-anchor XML from the `55efe2e` CLI (guest
+copies hash-identical to the host files). Also NOT RUN: physical USB/CDJ/XDJ.
+Earlier owner-reported Rekordbox results concern earlier exports, not this lab.
+M7 remains in progress.
 
 ## Real-library XML browser check
 
