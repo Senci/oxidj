@@ -19,6 +19,10 @@ fn help_options_print_usage_to_stdout() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(stdout.contains("usage: oxidj-cli <command>"));
         assert!(stdout.contains("track-id"));
+        assert!(stdout.contains("re-anchors bound BPM rounding drift"));
+        assert!(stdout.contains(
+            "real-track phase and Rekordbox playback of re-anchored grids are unverified"
+        ));
         assert!(output.stderr.is_empty());
     }
 }

@@ -55,6 +55,7 @@ pub(crate) struct LibraryApp {
     pub(crate) catalog_export_open: bool,
     pub(crate) catalog_export_path: String,
     pub(crate) catalog_export_drive: String,
+    pub(crate) catalog_export_computed_grids: bool,
     pub(crate) xml_document_source: Option<PathBuf>,
     pub(crate) xml_preview: Option<Result<oxidj_application::Preview, String>>,
     pub(crate) show_xml_preview: bool,
@@ -149,6 +150,12 @@ pub(crate) struct LibraryApp {
     pub(crate) waveform_demo: Option<waveform_view::DemoState>,
     pub(crate) track_waveform: track_waveform::TrackWaveformPanel,
     pub(crate) waveform_job: Option<waveform_analysis::Job>,
+    pub(crate) tempo_job: Option<(
+        PathBuf,
+        std::sync::mpsc::Receiver<Result<oxidj_application::TempoReport, String>>,
+    )>,
+    #[cfg(test)]
+    pub(crate) tempo_gate: Option<std::sync::Arc<std::sync::Barrier>>,
     #[cfg(test)]
     pub(crate) waveform_gate: Option<std::sync::Arc<std::sync::Barrier>>,
     #[cfg(test)]
@@ -310,6 +317,7 @@ impl LibraryApp {
             catalog_export_open: false,
             catalog_export_path: String::new(),
             catalog_export_drive: String::new(),
+            catalog_export_computed_grids: false,
             xml_document_source: None,
             xml_preview: None,
             show_xml_preview: false,
@@ -404,6 +412,9 @@ impl LibraryApp {
             waveform_demo: None,
             track_waveform: Default::default(),
             waveform_job: None,
+            tempo_job: None,
+            #[cfg(test)]
+            tempo_gate: None,
             #[cfg(test)]
             waveform_gate: None,
             #[cfg(test)]
@@ -697,7 +708,7 @@ impl LibraryApp {
 
     pub(crate) fn import(&mut self) {
         // Keep the active job's completion receiver and avoid overlapping writers.
-        if self.waveform_job.is_some() {
+        if self.waveform_job.is_some() || self.tempo_job.is_some() || self.pdb_job.is_some() {
             return;
         }
         match &mut self.catalog {
@@ -790,6 +801,98 @@ impl LibraryApp {
             self.notice = format!("Waveform analysis: {done}/{total} tracks");
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+    }
+
+    pub(crate) fn start_selected_tempo(&mut self) {
+        if self.tempo_job.is_some() || self.waveform_job.is_some() || self.pdb_job.is_some() {
+            return;
+        }
+        let Some(id) = self.selected.and_then(|id| {
+            self.tracks
+                .iter()
+                .find(|t| t.track.id.as_u64() == id)
+                .map(|t| t.track.id)
+        }) else {
+            self.notice = "Select a local audio reference to analyze".into();
+            return;
+        };
+        let path = self.db_path.clone();
+        let worker_path = path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        #[cfg(test)]
+        let gate = self.tempo_gate.take();
+        match std::thread::Builder::new()
+            .name("oxidj-tempo-analysis".into())
+            .spawn(move || {
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    gate.wait();
+                }
+                let result = oxidj_application::analyze_catalog_tempo(
+                    worker_path,
+                    Some(id),
+                    oxidj_application::DEFAULT_TEMPO_RANGE,
+                )
+                .map_err(|e| e.to_string());
+                let _ = tx.send(result);
+            }) {
+            Ok(_) => {
+                self.tempo_job = Some((path, rx));
+                self.notice = "Analyzing selected track BPM, grid and key…".into();
+            }
+            Err(error) => self.notice = format!("Analysis could not start: {error}"),
+        }
+    }
+
+    pub(crate) fn pump_tempo_job(&mut self, ctx: &egui::Context) {
+        let Some((path, rx)) = &self.tempo_job else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("analysis worker stopped".into())
+            }
+        };
+        let same_catalog = *path == self.db_path;
+        self.tempo_job = None;
+        if !same_catalog {
+            return;
+        }
+        self.notice = match result {
+            Err(error) => format!("Analysis failed: {error}"),
+            Ok(report) => {
+                let grid = match report.outcomes.first().map(|(_, r)| r) {
+                    Some(Ok(oxidj_application::TempoOutcome::Analyzed)) => {
+                        "Beat grid analyzed".to_owned()
+                    }
+                    Some(Ok(oxidj_application::TempoOutcome::Unchanged)) => {
+                        "Beat grid unchanged".to_owned()
+                    }
+                    Some(Ok(oxidj_application::TempoOutcome::NoGrid)) => {
+                        "No reliable beat grid".to_owned()
+                    }
+                    Some(Err(error)) => format!("Beat grid failed: {error}"),
+                    None => "Beat grid outcome unavailable".to_owned(),
+                };
+                let key = match report.keys.first().map(|(_, r)| r) {
+                    Some(Ok(Some(key))) => format!("Key suggestion: {key}"),
+                    Some(Ok(None)) => "No confident key suggestion".to_owned(),
+                    Some(Err(error)) => format!("Key analysis failed: {error}"),
+                    None => "Key outcome unavailable".to_owned(),
+                };
+                let id = report.outcomes.first().map(|(id, _)| id.as_u64());
+                format!(
+                    "Track {}: {grid}; {key}",
+                    id.map_or_else(|| "?".into(), |id| id.to_string())
+                )
+            }
+        };
+        self.reload();
     }
 
     pub(crate) fn select_xml_track(&mut self, track_id: &str, name: &str) {

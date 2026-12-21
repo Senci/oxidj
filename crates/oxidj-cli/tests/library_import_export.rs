@@ -263,9 +263,7 @@ fn scratch() -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    // Keep DeviceSQL's encoded file URL below its 127-byte string limit even
-    // when TMPDIR is unusually long. Use a deterministic short path under the
-    // repository-owned scratch root instead of depending on the process ID.
+    // Allow an isolated caller-selected root; each test gets a unique directory.
     let root = std::env::var_os("OXIDJ_TEST_SCRATCH_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/m6"));
@@ -288,6 +286,322 @@ fn s(value: &str) -> &std::ffi::OsStr {
 }
 
 include!("support/library_pdb_fixture.rs");
+
+#[test]
+fn closed_report_pipe_preserves_successful_import_and_export() {
+    let dir = scratch();
+    let pdb = dir.join("source.pdb");
+    std::fs::write(
+        &pdb,
+        synthetic_pdb_with(None, "file://localhost/synthetic.wav"),
+    )
+    .unwrap();
+    let catalog = dir.join("catalog.sqlite");
+    let output = dir.join("output.xml");
+    let run = |args: &[&std::ffi::OsStr]| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        Command::new(env!("CARGO_BIN_EXE_oxidj-cli"))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(writer))
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap()
+    };
+    let imported = run(&[
+        s("catalog"),
+        s("import-library"),
+        s("--pdb"),
+        pdb.as_os_str(),
+        s("--catalog"),
+        catalog.as_os_str(),
+    ]);
+    assert_eq!(imported.status.code(), Some(0), "{imported:?}");
+    assert!(imported.stderr.is_empty(), "{imported:?}");
+    let db = oxidj_library::Catalog::open(&catalog).unwrap();
+    assert!(!db.library_snapshot().unwrap().tracks.is_empty());
+    drop(db);
+    let exported = run(&[
+        s("catalog"),
+        s("export-library-xml"),
+        s("--catalog"),
+        catalog.as_os_str(),
+        s("--output"),
+        output.as_os_str(),
+    ]);
+    assert_eq!(exported.status.code(), Some(0), "{exported:?}");
+    assert!(exported.stderr.is_empty(), "{exported:?}");
+    assert!(
+        std::fs::read_to_string(&output)
+            .unwrap()
+            .contains("<DJ_PLAYLISTS")
+    );
+    let mut reader = Reader::from_file(&output).unwrap();
+    while !matches!(reader.read_event_into(&mut Vec::new()).unwrap(), Event::Eof) {}
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn closed_pipe_list_and_reorder_preserve_success_and_order() {
+    let dir = scratch();
+    let pdb = dir.join("source.pdb");
+    let catalog = dir.join("catalog.sqlite");
+    std::fs::write(&pdb, synthetic_pdb(None)).unwrap();
+    assert!(
+        cli(&[
+            s("catalog"),
+            s("import-library"),
+            s("--pdb"),
+            pdb.as_os_str(),
+            s("--catalog"),
+            catalog.as_os_str()
+        ])
+        .status
+        .success()
+    );
+    assert!(
+        cli(&[
+            s("catalog"),
+            s("create-library-playlist"),
+            s("--catalog"),
+            catalog.as_os_str(),
+            s("--name"),
+            s("Reorder"),
+            s("--track-ids"),
+            s("3,1,3")
+        ])
+        .status
+        .success()
+    );
+    let run = |args: &[&std::ffi::OsStr]| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        Command::new(env!("CARGO_BIN_EXE_oxidj-cli"))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(writer))
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap()
+    };
+    let list_args = [
+        s("catalog"),
+        s("list-library-tracks"),
+        s("--catalog"),
+        catalog.as_os_str(),
+    ];
+    let listed = run(&list_args);
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    assert!(listed.stderr.is_empty(), "{listed:?}");
+    #[cfg(target_os = "linux")]
+    {
+        let failed = Command::new(env!("CARGO_BIN_EXE_oxidj-cli"))
+            .args(list_args)
+            .stdout(Stdio::from(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            ))
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        assert!(
+            String::from_utf8_lossy(&failed.stderr)
+                .contains("list-library-tracks succeeded but report failed")
+        );
+    }
+    let reordered = run(&[
+        s("catalog"),
+        s("reorder-library-playlist-members"),
+        s("--catalog"),
+        catalog.as_os_str(),
+        s("--playlist-name"),
+        s("Reorder"),
+        s("--track-ids"),
+        s("3,3,1"),
+    ]);
+    assert_eq!(reordered.status.code(), Some(0), "{reordered:?}");
+    assert!(reordered.stderr.is_empty(), "{reordered:?}");
+    let xml = dir.join("after.xml");
+    assert!(
+        cli(&[
+            s("catalog"),
+            s("export-library-xml"),
+            s("--catalog"),
+            catalog.as_os_str(),
+            s("--output"),
+            xml.as_os_str()
+        ])
+        .status
+        .success()
+    );
+    let mut expected = expected();
+    expected.children = vec![vec![], vec![], vec![]];
+    let Node::Folder(_, roots) = &mut expected.root else {
+        panic!("fixture root")
+    };
+    roots.push(Node::Playlist(
+        "Reorder".into(),
+        vec!["3".into(), "3".into(), "1".into()],
+    ));
+    assert_eq!(decode(&std::fs::read(xml).unwrap()), expected);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn report_write_failure_reports_completed_operations() {
+    let dir = scratch();
+    let pdb = dir.join("source.pdb");
+    std::fs::write(
+        &pdb,
+        synthetic_pdb_with(None, "file://localhost/synthetic.wav"),
+    )
+    .unwrap();
+    let catalog = dir.join("catalog.sqlite");
+    let xml = dir.join("output.xml");
+    let run = |args: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_oxidj-cli"))
+            .args(args)
+            .stdout(Stdio::from(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            ))
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap()
+    };
+    let import = run(&[
+        s("catalog"),
+        s("import-library"),
+        s("--pdb"),
+        pdb.as_os_str(),
+        s("--catalog"),
+        catalog.as_os_str(),
+    ]);
+    assert_eq!(import.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&import.stderr)
+            .contains("import-library succeeded but report failed")
+    );
+    assert!(
+        !oxidj_library::Catalog::open(&catalog)
+            .unwrap()
+            .library_snapshot()
+            .unwrap()
+            .tracks
+            .is_empty()
+    );
+    let export = run(&[
+        s("catalog"),
+        s("export-library-xml"),
+        s("--catalog"),
+        catalog.as_os_str(),
+        s("--output"),
+        xml.as_os_str(),
+    ]);
+    assert_eq!(export.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&export.stderr)
+            .contains("export-library-xml succeeded but report failed")
+    );
+    let mut reader = Reader::from_file(&xml).unwrap();
+    while !matches!(reader.read_event_into(&mut Vec::new()).unwrap(), Event::Eof) {}
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn devicesql_ascii_boundary_and_long_url_import_export() {
+    let short = "x".repeat(126);
+    let long = "x".repeat(127);
+    let short_bytes = encoded_string(&short);
+    assert_eq!(short_bytes[0], 255);
+    assert_eq!(&short_bytes[1..], short.as_bytes());
+    let long_bytes = encoded_string(&long);
+    assert_eq!(&long_bytes[..4], &[0x40, 131, 0, 0]);
+    assert_eq!(&long_bytes[4..], long.as_bytes());
+    assert_eq!(encoded_string(&"x".repeat(32763)).len(), 32767);
+    assert!(std::panic::catch_unwind(|| encoded_string(&"x".repeat(32764))).is_err());
+
+    let dir = scratch();
+    let location = format!("file://localhost/{}/track.wav", "a".repeat(150));
+    let pdb = dir.join("export.pdb");
+    let catalog = dir.join("catalog.sqlite");
+    let xml = dir.join("out.xml");
+    std::fs::write(&pdb, synthetic_pdb_with(None, &location)).unwrap();
+    let imported = cli(&[
+        s("catalog"),
+        s("import-library"),
+        s("--pdb"),
+        pdb.as_os_str(),
+        s("--catalog"),
+        catalog.as_os_str(),
+    ]);
+    assert_eq!(imported.status.code(), Some(0), "{imported:?}");
+    let exported = cli(&[
+        s("catalog"),
+        s("export-library-xml"),
+        s("--catalog"),
+        catalog.as_os_str(),
+        s("--output"),
+        xml.as_os_str(),
+    ]);
+    assert_eq!(exported.status.code(), Some(0), "{exported:?}");
+    let decoded = decode(&std::fs::read(xml).unwrap());
+    let track = decoded
+        .tracks
+        .iter()
+        .find(|t| get(t, "Name") == "Song C")
+        .unwrap();
+    assert_eq!(get(track, "Location"), location);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Test-only fixture emitter for the owner-operated virtual USB lab. No private
+/// data, external tools, mounts, or formatting. The caller owns an empty host
+/// scratch directory; exclusive publication refuses an existing fixture.
+#[test]
+#[ignore = "invoked explicitly by scripts/virtual-usb-lab.sh"]
+fn emit_virtual_usb_lab_fixture() {
+    use std::io::Write as _;
+    let destination = std::env::var_os("OXIDJ_USB_LAB_FIXTURE").expect("fixture destination");
+    let mut bytes = synthetic_pdb(None);
+    let rows: Vec<_> = [(42, "A", 12800), (7, "B", 9050), (9, "C", 10000)]
+        .into_iter()
+        .map(|(id, letter, bpm)| {
+            track_row_with(
+                id,
+                1,
+                bpm,
+                1,
+                &format!("Lab {letter}"),
+                &format!("/Contents/Lab {letter}.wav"),
+                &Meta {
+                    sample_rate: 8000,
+                    file_size: 16044,
+                    comment: "Synthetic & disposable",
+                    ..Meta::default()
+                },
+            )
+        })
+        .collect();
+    // Replace the track table only; retain shuffled sibling/member rows,
+    // duplicate members and empty nodes from the independently checked fixture.
+    bytes[4096..8192].fill(0);
+    add_table(&mut bytes, 0, 0, &rows);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .unwrap();
+    file.write_all(&bytes).unwrap();
+    file.sync_all().unwrap();
+}
 
 // --- synthetic ANLZ builder (big-endian tagged sections per the public format
 // reference; independent of the production decoder) ---
@@ -2710,6 +3024,192 @@ fn click_wav(bpm: f64) -> Vec<u8> {
     wav
 }
 
+#[test]
+fn device_relative_pdb_audio_is_analyzed_once_from_local_import() {
+    let dir = scratch();
+    let device = dir.join("device");
+    std::fs::create_dir_all(device.join("PIONEER/rekordbox")).unwrap();
+    let pdb = device.join("PIONEER/rekordbox/export.pdb");
+    let mut bytes = synthetic_pdb(None);
+    let rows: Vec<_> = [(42, "A", 12800), (7, "B", 9050), (9, "C", 10000)]
+        .into_iter()
+        .map(|(id, letter, bpm)| {
+            track_row_with(
+                id,
+                1,
+                bpm,
+                1,
+                &format!("Lab {letter}"),
+                &format!("/Contents/Lab {letter}.wav"),
+                &Meta::default(),
+            )
+        })
+        .collect();
+    bytes[4096..8192].fill(0);
+    add_table(&mut bytes, 0, 0, &rows);
+    std::fs::write(&pdb, &bytes).unwrap();
+    let contents = dir.join("local/Contents");
+    std::fs::create_dir_all(&contents).unwrap();
+    let wav = click_wav(128.0);
+    for letter in ["A", "B", "C"] {
+        std::fs::write(contents.join(format!("Lab {letter}.wav")), &wav).unwrap();
+    }
+    let catalog = dir.join("catalog.sqlite");
+    stdout(&cli(&[
+        s("catalog"),
+        s("import-library"),
+        s("--pdb"),
+        pdb.as_os_str(),
+        s("--catalog"),
+        catalog.as_os_str(),
+    ]));
+    stdout(&cli(&[
+        s("catalog"),
+        s("import"),
+        s("--dir"),
+        contents.as_os_str(),
+        s("--db"),
+        catalog.as_os_str(),
+    ]));
+    let before = oxidj_library::Catalog::open(&catalog)
+        .unwrap()
+        .library_snapshot()
+        .unwrap();
+    assert!(
+        before
+            .tracks
+            .iter()
+            .any(|t| t.location.contains("Lab%20A.wav"))
+    );
+    let report = stdout(&cli(&[
+        s("catalog"),
+        s("analyze-tempo"),
+        s("--db"),
+        catalog.as_os_str(),
+    ]));
+    assert!(report.contains("Analyzed: 3"), "{report}");
+    assert!(!report.contains("UnavailableLibraryAudio:"), "{report}");
+    let db = oxidj_library::Catalog::open(&catalog).unwrap();
+    assert_eq!(db.list_tracks().unwrap().len(), 3);
+    assert_eq!(db.library_snapshot().unwrap(), before);
+    assert_eq!(std::fs::read(&pdb).unwrap(), bytes);
+    for letter in ["A", "B", "C"] {
+        assert_eq!(
+            std::fs::read(contents.join(format!("Lab {letter}.wav"))).unwrap(),
+            wav
+        );
+    }
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn long_computed_grid_export_tracks_known_clicks() {
+    let mut failures = Vec::new();
+    for bpm in [140.0_f64, 127.37] {
+        let dir = scratch();
+        let device = dir.join("device");
+        std::fs::create_dir_all(device.join("PIONEER/rekordbox")).unwrap();
+        let pdb = device.join("PIONEER/rekordbox/export.pdb");
+        std::fs::write(&pdb, synthetic_pdb_with(None, "/Contents/Lab A.wav")).unwrap();
+        write_analysis(&device);
+        let local = dir.join("local/Contents");
+        std::fs::create_dir_all(&local).unwrap();
+        let rate = 44_100u32;
+        let count = 300 * rate as usize;
+        let mut samples = vec![0.0_f32; count];
+        let period = 60.0 / bpm;
+        for n in 0.. {
+            let hit = 0.3 + n as f64 * period;
+            if hit >= 300.0 {
+                break;
+            }
+            let start = (hit * f64::from(rate)).round() as usize;
+            for i in 0..(rate / 4) as usize {
+                let Some(slot) = samples.get_mut(start + i) else {
+                    break;
+                };
+                let t = i as f64 / f64::from(rate);
+                *slot += (0.6 * (std::f64::consts::TAU * 55.0 * t).sin() * (-t / 0.06).exp()
+                    + 0.3 * (std::f64::consts::TAU * 1800.0 * t).sin() * (-t / 0.004).exp())
+                    as f32;
+            }
+        }
+        let pcm: Vec<u8> = samples
+            .iter()
+            .flat_map(|x| ((*x * 30000.0) as i16).to_le_bytes())
+            .collect();
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + pcm.len() as u32).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(rate.to_le_bytes());
+        wav.extend((rate * 2).to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend((pcm.len() as u32).to_le_bytes());
+        wav.extend(pcm);
+        std::fs::write(local.join("Lab A.wav"), wav).unwrap();
+        let catalog = dir.join("catalog.sqlite");
+        stdout(&cli(&[
+            s("catalog"),
+            s("import-library"),
+            s("--pdb"),
+            pdb.as_os_str(),
+            s("--catalog"),
+            catalog.as_os_str(),
+        ]));
+        stdout(&cli(&[
+            s("catalog"),
+            s("import"),
+            s("--dir"),
+            local.parent().unwrap().as_os_str(),
+            s("--db"),
+            catalog.as_os_str(),
+        ]));
+        let report = stdout(&cli(&[
+            s("catalog"),
+            s("analyze-tempo"),
+            s("--db"),
+            catalog.as_os_str(),
+        ]));
+        assert!(report.contains("Analyzed: 1"), "{report}");
+        let db = oxidj_library::Catalog::open(&catalog).unwrap();
+        let stored = db
+            .computed_beat_grid(oxidj_core::TrackId::new(1).unwrap())
+            .unwrap()
+            .unwrap();
+        let first = stored.grid.beats_ms()[0];
+        let last = *stored.grid.beats_ms().last().unwrap();
+        drop(db);
+        let output = dir.join("output.xml");
+        stdout(&export_with(&catalog, &output, &["--computed-grids"]));
+        let decoded = decode(&std::fs::read(output).unwrap());
+        let tempos: Vec<_> = decoded.children[2]
+            .iter()
+            .filter(|(name, _)| name == "TEMPO")
+            .collect();
+        assert_eq!(tempos.len(), 1);
+        let start: f64 = get(&tempos[0].1, "Inizio").parse().unwrap();
+        let exported_bpm: f64 = get(&tempos[0].1, "Bpm").parse().unwrap();
+        assert_eq!((start * 1000.0).round() as u32, first);
+        let i0 = ((start - 0.3) / period).round();
+        let il = ((f64::from(last) / 1000.0 - 0.3) / period).round();
+        let start_error = 1000.0 * (start - (0.3 + i0 * period));
+        let end_error = 1000.0 * (start + (il - i0) * 60.0 / exported_bpm - (0.3 + il * period));
+        if start_error.abs() > 20.0 || end_error.abs() > 20.0 {
+            failures.push(format!(
+                "{bpm} exported={exported_bpm} start={start_error:.2}ms end={end_error:.2}ms"
+            ));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("; "));
+}
+
 /// M7 slice 5 end to end: a click-track WAV under a local `Contents/` tree is
 /// imported and analysed; `--computed-grids` writes exactly one constant TEMPO
 /// (first computed beat, computed BPM, 4/4, beat 1) for the library track that
@@ -2720,12 +3220,12 @@ fn computed_grids_option_writes_one_tempo_for_the_grid_less_track_only() {
     let device = dir.join("device");
     std::fs::create_dir_all(device.join("PIONEER/rekordbox")).unwrap();
     let pdb = device.join("PIONEER/rekordbox/export.pdb");
-    std::fs::write(&pdb, synthetic_pdb_with(None, "/Contents/C.wav")).unwrap();
+    std::fs::write(&pdb, synthetic_pdb_with(None, "/Contents/Lab A.wav")).unwrap();
     write_analysis(&device);
     let local = dir.join("local");
     std::fs::create_dir_all(local.join("Contents")).unwrap();
     let wav = click_wav(128.0);
-    std::fs::write(local.join("Contents/C.wav"), &wav).unwrap();
+    std::fs::write(local.join("Contents/Lab A.wav"), &wav).unwrap();
     let catalog = dir.join("catalog.sqlite");
     stdout(&cli(&[
         s("catalog"),
@@ -2750,6 +3250,20 @@ fn computed_grids_option_writes_one_tempo_for_the_grid_less_track_only() {
         catalog.as_os_str(),
     ]));
     assert!(analysed.contains("Analyzed: 1"), "{analysed}");
+
+    // An exact device-relative record shadows the analyzed suffix, but records the same bytes.
+    let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+    let source = db.list_tracks().unwrap().remove(0);
+    db.insert_track(
+        "exact-shadow",
+        "/Contents/Lab A.wav",
+        source.sha256,
+        source.byte_length,
+    )
+    .unwrap();
+    let before_tracks = db.list_tracks().unwrap();
+    let before_library = db.library_snapshot().unwrap();
+    drop(db);
 
     // Oracle values straight from the stored computed grid.
     let stored = oxidj_library::Catalog::open(&catalog)
@@ -2776,12 +3290,83 @@ fn computed_grids_option_writes_one_tempo_for_the_grid_less_track_only() {
         .iter_mut()
         .find(|(k, _)| k == "Location")
         .unwrap()
-        .1 = "file://localhost/Contents/C.wav".into();
+        .1 = "file://localhost/Contents/Lab%20A.wav".into();
     let plain = dir.join("plain.xml");
     let plain_report = stdout(&export_with(&catalog, &plain, &[]));
     assert!(!plain_report.contains("ComputedGrid"), "{plain_report}");
     let plain_bytes = std::fs::read(&plain).unwrap();
     assert_eq!(decode(&plain_bytes), oracle, "no flag: unchanged export");
+
+    // Short and irregular tracked grids retain the detector BPM through the CLI.
+    for (name, beats) in [
+        ("short", vec![300, 800, 1300]),
+        (
+            "irregular",
+            (0..160)
+                .map(|i| 300 + i * 500 + if i >= 80 { 100 } else { 0 })
+                .collect(),
+        ),
+    ] {
+        let fallback =
+            oxidj_core::tempo::TempoGrid::new(119.91, beats, 0.9, stored.grid.algorithm()).unwrap();
+        let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+        db.store_computed_beat_grid(source.id, stored.source_sha256, stored.basis, &fallback)
+            .unwrap();
+        drop(db);
+        let path = dir.join(format!("fallback-{name}.xml"));
+        stdout(&export_with(&catalog, &path, &["--computed-grids"]));
+        let actual = decode(&std::fs::read(path).unwrap());
+        let tempos: Vec<_> = actual.children[2]
+            .iter()
+            .filter(|(name, _)| name == "TEMPO")
+            .collect();
+        assert_eq!(tempos.len(), 1);
+        assert_eq!(get(&tempos[0].1, "Bpm"), "119.91", "{name}");
+        assert_eq!(get(&tempos[0].1, "Inizio"), "0.300", "{name}");
+    }
+
+    // Both negative controls travel through the real CLI export and XML oracle.
+    let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+    db.store_computed_beat_grid(source.id, [0; 32], stored.basis, &stored.grid)
+        .unwrap();
+    drop(db);
+    let mismatch_xml = dir.join("mismatch.xml");
+    let mismatch = stdout(&export_with(&catalog, &mismatch_xml, &["--computed-grids"]));
+    assert!(
+        mismatch.lines().any(|l| l == "ComputedGridWritten: 0"),
+        "{mismatch}"
+    );
+    assert!(
+        mismatch.lines().any(|l| l == "SkippedNotAnalyzed: 1"),
+        "{mismatch}"
+    );
+    assert_eq!(decode(&std::fs::read(&mismatch_xml).unwrap()), oracle);
+    let low = oxidj_core::tempo::TempoGrid::new(
+        stored.grid.bpm(),
+        stored.grid.beats_ms().to_vec(),
+        0.1,
+        stored.grid.algorithm(),
+    )
+    .unwrap();
+    let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+    db.store_computed_beat_grid(source.id, source.sha256, stored.basis, &low)
+        .unwrap();
+    drop(db);
+    let low_xml = dir.join("low.xml");
+    let low_report = stdout(&export_with(&catalog, &low_xml, &["--computed-grids"]));
+    assert!(
+        low_report.lines().any(|l| l == "ComputedGridWritten: 0"),
+        "{low_report}"
+    );
+    assert!(
+        low_report.lines().any(|l| l == "SkippedLowConfidence: 1"),
+        "{low_report}"
+    );
+    assert_eq!(decode(&std::fs::read(&low_xml).unwrap()), oracle);
+    let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+    db.store_computed_beat_grid(source.id, stored.source_sha256, stored.basis, &stored.grid)
+        .unwrap();
+    drop(db);
 
     let xml = dir.join("computed.xml");
     let report = stdout(&export_with(&catalog, &xml, &["--computed-grids"]));
@@ -2830,6 +3415,13 @@ fn computed_grids_option_writes_one_tempo_for_the_grid_less_track_only() {
     assert_eq!(out.status.code(), Some(2));
     assert!(!twice.exists());
     // Sources are only read.
-    assert_eq!(std::fs::read(local.join("Contents/C.wav")).unwrap(), wav);
+    let db = oxidj_library::Catalog::open(&catalog).unwrap();
+    assert_eq!(db.list_tracks().unwrap(), before_tracks);
+    assert_eq!(db.library_snapshot().unwrap(), before_library);
+    drop(db);
+    assert_eq!(
+        std::fs::read(local.join("Contents/Lab A.wav")).unwrap(),
+        wav
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -98,6 +98,7 @@ impl LibraryApp {
         self.sync_artwork_settings();
         self.decks.pump_artwork(ctx);
         self.pump_waveform_job(ctx);
+        self.pump_tempo_job(ctx);
         self.pump_pdb_import(ctx);
         self.theme.apply(self.custom_tokens, ctx);
         let tokens = self.active_tokens();
@@ -477,12 +478,17 @@ impl LibraryApp {
                         .align(egui::Align2::LEFT_CENTER),
                 );
                 let import = ui
-                    .add_enabled_ui(self.waveform_job.is_none(), |ui| {
-                        (PrimaryActionButton {
-                            label: "Import references",
-                        })
-                        .show(ui, tokens)
-                    })
+                    .add_enabled_ui(
+                        self.waveform_job.is_none()
+                            && self.tempo_job.is_none()
+                            && self.pdb_job.is_none(),
+                        |ui| {
+                            (PrimaryActionButton {
+                                label: "Import references",
+                            })
+                            .show(ui, tokens)
+                        },
+                    )
                     .inner;
                 if import.clicked() {
                     self.import();
@@ -514,12 +520,29 @@ impl LibraryApp {
                 ui.end_row();
             });
         ui.separator();
+        let can_analyze = self
+            .selected
+            .is_some_and(|id| self.tracks.iter().any(|t| t.track.id.as_u64() == id))
+            && self.waveform_job.is_none()
+            && self.tempo_job.is_none()
+            && self.pdb_job.is_none();
+        if ui
+            .add_enabled(
+                can_analyze,
+                egui::Button::new("Analyze selected track BPM, grid and key"),
+            )
+            .clicked()
+        {
+            self.start_selected_tempo();
+            close = true;
+        }
         if ui.button("Import Rekordbox PDB…").clicked() {
             self.pdb_import_open = true;
             close = true;
         }
         if ui.button("Export catalog XML…").clicked() {
             self.catalog_export_open = true;
+            self.catalog_export_computed_grids = false;
             close = true;
         }
         ui.horizontal(|ui| {
@@ -551,9 +574,9 @@ impl LibraryApp {
                 ui.label(format!("Read PDB: {}", source.display()));
                 ui.label(format!("Create NEW catalog: {}", destination.display()));
                 ui.label("Confirm creation? Existing files and the active catalog will not be reused or merged.");
-                if ui.button("Confirm import").clicked() {
+                if ui.add_enabled(self.tempo_job.is_none() && self.waveform_job.is_none(), egui::Button::new("Confirm import")).clicked() {
                     self.start_pdb_import(ctx, source, destination);
-                    self.pdb_pending = None;
+                    if self.pdb_job.is_some() { self.pdb_pending = None; }
                 }
             } else {
                 ui.horizontal(|ui| { ui.label("PDB source"); ui.text_edit_singleline(&mut self.pdb_source_path); });
@@ -576,7 +599,7 @@ impl LibraryApp {
     }
 
     fn start_pdb_import(&mut self, ctx: &egui::Context, source: PathBuf, destination: PathBuf) {
-        if self.pdb_job.is_some() {
+        if self.pdb_job.is_some() || self.tempo_job.is_some() || self.waveform_job.is_some() {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -645,7 +668,10 @@ impl LibraryApp {
             ui.label("Export to a new Rekordbox XML file; existing files are never overwritten.");
             ui.horizontal(|ui| { ui.label("New XML destination"); ui.text_edit_singleline(&mut self.catalog_export_path); });
             ui.horizontal(|ui| { ui.label("Windows drive letter (optional)"); ui.text_edit_singleline(&mut self.catalog_export_drive); });
-            ui.label("Computed grids are not included.");
+            ui.checkbox(&mut self.catalog_export_computed_grids, "Include OxiDJ computed beat grids");
+            ui.label("Only eligible tracks missing vendor beat grids are filled; vendor grids are preserved.");
+            ui.label("Re-anchors bound BPM rounding drift; computed phase can still be inaccurate.");
+            ui.label("Real-track phase and Rekordbox playback of re-anchored grids are unverified.");
             ui.horizontal(|ui| {
                 if ui.button("Export catalog XML").clicked() {
                     let drive = self.catalog_export_drive.trim();
@@ -653,8 +679,14 @@ impl LibraryApp {
                     if self.catalog_export_path.trim().is_empty() {
                         self.notice = "Catalog export refused: choose a new XML destination".into();
                     } else if let Some(drive) = drive {
-                        match oxidj_application::export_library_xml(&self.db_path, &self.catalog_export_path, drive, false) {
-                            Ok(report) => self.notice = format!("Catalog exported to {}: {} tracks, {} folders, {} playlists, {} entries. Some metadata cannot be carried in XML.", self.catalog_export_path, report.counts.tracks, report.counts.folders, report.counts.playlists, report.counts.memberships),
+                        match oxidj_application::export_library_xml(&self.db_path, &self.catalog_export_path, drive, self.catalog_export_computed_grids) {
+                            Ok(report) => {
+                                let grids = if self.catalog_export_computed_grids {
+                                    let count = report.computed_grids.iter().filter(|decision| **decision == oxidj_application::ComputedGridDecision::Written).count();
+                                    format!(" {count} computed beat grids added.")
+                                } else { String::new() };
+                                self.notice = format!("Catalog exported to {}: {} tracks, {} folders, {} playlists, {} entries.{} Some metadata cannot be carried in XML.", self.catalog_export_path, report.counts.tracks, report.counts.folders, report.counts.playlists, report.counts.memberships, grids);
+                            }
                             Err(error) => self.notice = format!("Catalog export failed: {error}"),
                         }
                     } else {
@@ -1155,7 +1187,31 @@ impl LibraryApp {
     /// left; track count and shortcut legend as small muted hints (W11).
     fn status_bar(&mut self, ui: &mut egui::Ui, tokens: theme::ColorTokens) {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-        let row = egui::vec2(ui.available_width(), theme::CONTROL_HEIGHT);
+        let notice_width =
+            egui::WidgetText::from(egui::RichText::new(&self.notice).small().color(tokens.text))
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Small,
+                )
+                .size()
+                .x
+                + 12.0;
+        let full_width = ui.available_width();
+        let mut defer_notice = false;
+        let kind = if self.notice.starts_with("Import failed:")
+            || self.notice.starts_with("Track Name export failed:")
+            || self.notice.starts_with("Track Artist export failed:")
+            || self.notice.starts_with("Catalog unavailable:")
+        {
+            StatusKind::Error
+        } else if self.notice.contains("incomplete") {
+            StatusKind::Warning
+        } else {
+            StatusKind::Success
+        };
+        let row = egui::vec2(full_width, theme::CONTROL_HEIGHT);
         ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let muted = |text: String| egui::RichText::new(text).small().color(tokens.muted_text);
             ui.label(muted(PANEL_SHORTCUTS.into()));
@@ -1164,8 +1220,12 @@ impl LibraryApp {
             ui.separator();
             if self.show_decks {
                 let (status, ok) = self.decks.status();
+                let metrics = crate::decks::audio_metrics(&self.decks.engine.output(), self.decks.engine.stats());
+                #[cfg(test)]
+                let (status, metrics) = ui.ctx().data(|data| data.get_temp::<(String, String)>(egui::Id::unique("test-audio-status")))
+                    .map_or((status.clone(), metrics.clone()), |(status, metrics)| (status, Some(metrics)));
                 let colour = if ok { tokens.muted_text } else { tokens.warning };
-                if let Some(metrics) = crate::decks::audio_metrics(&self.decks.engine.output(), self.decks.engine.stats()) {
+                if let Some(metrics) = metrics {
                     ui.label(muted(metrics)).on_hover_text("Latency reported by the output host; peak DSP is the worst callback load since the stream opened.");
                     ui.separator();
                 }
@@ -1174,6 +1234,10 @@ impl LibraryApp {
                 ui.separator();
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if !self.notice.is_empty() && notice_width > ui.available_width() && notice_width <= full_width {
+                    defer_notice = true;
+                    return;
+                }
                 // The inline badge deliberately lays out unwrapped text. Restrict its
                 // paint to the remaining cell so it cannot cover audio status.
                 ui.set_clip_rect(ui.clip_rect().intersect(ui.available_rect_before_wrap()));
@@ -1181,17 +1245,6 @@ impl LibraryApp {
                     ui.label(egui::RichText::new("Ready").color(tokens.text));
                     return;
                 }
-                let kind = if self.notice.starts_with("Import failed:")
-                    || self.notice.starts_with("Track Name export failed:")
-                    || self.notice.starts_with("Track Artist export failed:")
-                    || self.notice.starts_with("Catalog unavailable:")
-                {
-                    StatusKind::Error
-                } else if self.notice.contains("incomplete") {
-                    StatusKind::Warning
-                } else {
-                    StatusKind::Success
-                };
                 StatusBadge {
                     label: &self.notice,
                     kind,
@@ -1199,6 +1252,13 @@ impl LibraryApp {
                 .show_inline(ui, tokens);
             });
         });
+        if defer_notice {
+            StatusBadge {
+                label: &self.notice,
+                kind,
+            }
+            .show_inline(ui, tokens);
+        }
     }
 
     /// The guarded Rekordbox XML preview/edit window (one panel per workflow).
@@ -2126,7 +2186,8 @@ impl LibraryApp {
                     ui.label(egui::RichText::new(key).color(tokens.muted_text));
                     // Truncated, not wrapped: row heights must not depend
                     // on the (resizable) panel width or rows overlap.
-                    ui.add(egui::Label::new(&value).truncate()).on_hover_text(&value);
+                    ui.add(egui::Label::new(&value).truncate())
+                        .on_hover_text(&value);
                     ui.end_row();
                 }
                 ui.label(egui::RichText::new("Imported key").color(tokens.muted_text));
@@ -2140,19 +2201,24 @@ impl LibraryApp {
                     // Zero desired width: the row takes only its content's
                     // width, so it never widens the panel past its minimum.
                     let size = egui::vec2(0.0, ui.text_style_height(&egui::TextStyle::Body));
-                    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.label(format!("{bpm:.2}"));
-                        if confidence < crate::track_waveform::LOW_CONFIDENCE {
-                            StatusBadge {
-                                label: "low",
-                                kind: StatusKind::Muted,
+                    ui.allocate_ui_with_layout(
+                        size,
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.label(format!("{bpm:.2}"));
+                            if confidence < crate::track_waveform::LOW_CONFIDENCE {
+                                StatusBadge {
+                                    label: "low",
+                                    kind: StatusKind::Muted,
+                                }
+                                .show_inline(ui, tokens)
+                                .on_hover_text(format!(
+                                    "Analyser confidence {}: treat this BPM as a rough suggestion",
+                                    crate::track_waveform::format_confidence(confidence)
+                                ));
                             }
-                            .show_inline(ui, tokens)
-                            .on_hover_text(format!(
-                                "Analyser confidence {confidence:.2}: treat this BPM as a rough suggestion"
-                            ));
-                        }
-                    });
+                        },
+                    );
                     ui.end_row();
                 }
                 ui.label(egui::RichText::new("Availability").color(tokens.muted_text));
@@ -2168,8 +2234,10 @@ impl LibraryApp {
                 // click copies it.
                 let response = ui
                     .add(
-                        egui::Label::new(egui::RichText::new(truncate_middle(&hash, SHA_EDGE)).monospace())
-                            .sense(egui::Sense::click()),
+                        egui::Label::new(
+                            egui::RichText::new(truncate_middle(&hash, SHA_EDGE)).monospace(),
+                        )
+                        .sense(egui::Sense::click()),
                     )
                     .on_hover_text(format!("{hash}\nClick to copy"));
                 if response.clicked() {

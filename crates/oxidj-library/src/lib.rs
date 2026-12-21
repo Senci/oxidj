@@ -890,9 +890,21 @@ impl Catalog {
         let decoded =
             waveform_store::decoded_path(location).ok_or(CatalogError::UnavailableLibraryAudio)?;
 
-        let path =
+        let decoded_path =
             std::str::from_utf8(&decoded).map_err(|_| CatalogError::UnavailableLibraryAudio)?;
-        let path_obj = Path::new(path);
+        let (path, existing) = match self.local_track_for_library_location(location)? {
+            tempo_store::LocalMatch::Found(id) => {
+                let track = self
+                    .read_track(id)?
+                    .ok_or(CatalogError::UnavailableLibraryAudio)?;
+                (track.path, Some(id))
+            }
+            tempo_store::LocalMatch::Ambiguous => {
+                return Err(CatalogError::UnavailableLibraryAudio);
+            }
+            tempo_store::LocalMatch::NoMatch => (decoded_path.to_owned(), None),
+        };
+        let path_obj = Path::new(&path);
 
         // Probe the file is readable before promising a reference.
         let mut probe = [0u8; 4096];
@@ -903,29 +915,14 @@ impl Catalog {
             .map_err(|_| CatalogError::UnavailableLibraryAudio)?;
 
         // Reuse an existing reference for this path, otherwise create a new one.
-        let existing = self
-            .connection
-            .query_row(
-                "SELECT id FROM tracks WHERE path = ?1 ORDER BY id LIMIT 1",
-                [path],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()?;
         if let Some(id) = existing {
-            return Ok(Some(
-                oxidj_core::TrackId::new(u64::try_from(id).map_err(|_| {
-                    CatalogError::InvalidRecord("library track id is out of range")
-                })?)
-                .map_err(|_| {
-                    CatalogError::InvalidRecord("library track id does not identify a track")
-                })?,
-            ));
+            return Ok(Some(id));
         }
 
         // Create a fresh audio-reference record for the readable imported file.
         let (digest, byte_length) = crate::file_sha256(path_obj)?;
         let operation_id = crate::next_reference_operation_id();
-        let record = self.insert_track(&operation_id, path, digest, byte_length)?;
+        let record = self.insert_track(&operation_id, &path, digest, byte_length)?;
         Ok(Some(record.id))
     }
     /// Results are ordered by stable local ID; presentation sorting belongs to callers.
@@ -1885,6 +1882,65 @@ mod tests {
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
         let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
+    }
+
+    #[test]
+    fn imported_device_audio_reuses_readable_local_reference_without_grid() {
+        let root = database_path().with_extension("files");
+        let contents = root.join("Contents");
+        std::fs::create_dir_all(&contents).unwrap();
+        let audio = contents.join("Lab A.wav");
+        std::fs::write(&audio, b"synthetic audio").unwrap();
+        let mut catalog = Catalog::open(root.join("catalog.sqlite")).unwrap();
+        let original = catalog
+            .insert_track("fixture", audio.to_str().unwrap(), [1; 32], 15)
+            .unwrap();
+        let resolved = catalog
+            .reference_id_for_library_location("file://localhost/Contents/Lab%20A.wav")
+            .unwrap();
+        assert_eq!(resolved, Some(original.id));
+        assert_eq!(catalog.list_tracks().unwrap().len(), 1);
+        drop(catalog);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn imported_device_audio_refuses_competing_nested_locations() {
+        let root = database_path().with_extension("nested");
+        let contents = root.join("Contents/Z/Contents/Dup");
+        std::fs::create_dir_all(&contents).unwrap();
+        let audio = contents.join("x.wav");
+        std::fs::write(&audio, b"synthetic audio").unwrap();
+        let mut catalog = Catalog::open(root.join("catalog.sqlite")).unwrap();
+        let snapshot = LibrarySnapshot {
+            tracks: [
+                "file://localhost/Contents/Dup/x.wav",
+                "file://localhost/Contents/Z/Contents/Dup/x.wav",
+            ]
+            .into_iter()
+            .map(|location| LibraryTrack {
+                location: location.into(),
+                ..Default::default()
+            })
+            .collect(),
+            roots: vec![],
+        };
+        catalog.import_library(&snapshot).unwrap();
+        catalog
+            .insert_track("fixture", audio.to_str().unwrap(), [1; 32], 15)
+            .unwrap();
+        let refs = catalog.list_tracks().unwrap();
+        for track in &snapshot.tracks {
+            assert!(matches!(
+                catalog.reference_id_for_library_location(&track.location),
+                Err(CatalogError::UnavailableLibraryAudio)
+            ));
+        }
+        assert_eq!(catalog.list_tracks().unwrap(), refs);
+        assert_eq!(catalog.library_snapshot().unwrap(), snapshot);
+        assert_eq!(std::fs::read(&audio).unwrap(), b"synthetic audio");
+        drop(catalog);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

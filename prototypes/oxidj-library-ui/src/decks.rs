@@ -50,8 +50,8 @@ pub const GAP: f32 = 4.0;
 pub const PADS: usize = 8;
 /// Detail window per "bar" when a deck has no beat grid (2/4/8/16 s).
 pub const NO_GRID_BAR_MS: f64 = 2000.0;
-/// Quiet caption in a half/overview whose waveform is not analysed yet.
-pub const NOT_READY: &str = "analysing · waveform not ready";
+/// Quiet caption in a half/overview whose waveform is unavailable.
+pub const NOT_READY: &str = "Waveform not available";
 /// Rail width on each half's / overview's left edge.
 pub const RAIL: f32 = 4.0;
 /// Overview content starts after the rail and the deck chip.
@@ -221,6 +221,7 @@ pub(crate) struct DeckTrack {
     pub(crate) peaks: Option<WaveformPeaks>,
     /// Imported grid wins over a computed one (same rule as the details panel).
     pub(crate) grid: Option<(BeatGrid, GridSource)>,
+    pub(crate) grid_error: Option<String>,
     /// Imported Rekordbox cues and loops, as stored.
     pub(crate) cues: Vec<LibraryCue>,
     /// Loudest band extent over the whole track (auto-gain input).
@@ -238,7 +239,10 @@ impl DeckTrack {
     pub(crate) fn read(catalog: Option<&Catalog>, item: &TrackDetails) -> Self {
         let loaded = Loaded::read(catalog, item);
         let peaks = loaded.computed.ok().flatten();
-        let grid = loaded.grid.ok().flatten();
+        let (grid, grid_error) = match loaded.grid {
+            Ok(grid) => (grid, None),
+            Err(error) => (None, Some(error)),
+        };
         let (confidence, computed_bpm) = match (&grid, &loaded.tempo) {
             (Some((_, GridSource::Computed)), Ok(Some(tempo))) => {
                 (Some(tempo.confidence), Some(tempo.bpm))
@@ -265,12 +269,20 @@ impl DeckTrack {
             duration_ms,
             peaks,
             grid,
+            grid_error,
             cues,
             loudest,
             fit,
             confidence,
             computed_bpm,
         }
+    }
+
+    /// The fit when the grid is constant for its source: what SYNC and the
+    /// seam readout both align on.
+    pub(crate) fn constant_fit(&self) -> Option<GridFit> {
+        let source = self.grid.as_ref()?.1;
+        self.fit.filter(|fit| fit.constant_for(source))
     }
 
     /// Track BPM at `ms`: the analyser BPM of a computed grid, the constant
@@ -378,6 +390,16 @@ impl GridFit {
         self.residual_ms <= MAX_GRID_RESIDUAL_MS
     }
 
+    fn constant_for(&self, source: GridSource) -> bool {
+        // Taktus emits beats on a 100 Hz onset grid: one frame is 10 ms.
+        let tolerance = if matches!(source, GridSource::Computed) {
+            1000.0 / oxidj_application::ONSETS_PER_SECOND as f64
+        } else {
+            MAX_GRID_RESIDUAL_MS
+        };
+        self.residual_ms <= tolerance
+    }
+
     pub(crate) fn bpm(&self) -> f64 {
         60_000.0 / self.beat_ms
     }
@@ -412,19 +434,29 @@ pub(crate) fn sync_plan(decks: &[Deck; 2], d: usize, range_pct: f32) -> Result<S
             return Err(format!("SYNC: deck {letter} is not playable yet"));
         }
         if track.beat_grid().is_none() {
+            if let Some(reason) = &track.grid_error {
+                return Err(format!(
+                    "SYNC: deck {letter} beat grid unavailable: {reason}"
+                ));
+            }
             return Err(format!("SYNC: deck {letter} has no beat grid"));
         }
         if let Some(c) = track
             .confidence
             .filter(|c| *c < crate::track_waveform::LOW_CONFIDENCE)
         {
+            let confidence = crate::track_waveform::format_confidence(c);
             return Err(format!(
-                "SYNC: deck {letter} grid confidence is low ({c:.2})"
+                "SYNC: deck {letter} grid confidence is low ({confidence})"
             ));
         }
-        match track.fit {
-            Some(fit) if fit.constant() => fits[k] = Some(fit),
-            _ => return Err(format!("SYNC: deck {letter} has a variable-tempo grid")),
+        match track.constant_fit() {
+            Some(fit) => fits[k] = Some(fit),
+            _ => {
+                return Err(format!(
+                    "SYNC: deck {letter} grid does not fit a constant tempo"
+                ));
+            }
         }
     }
     let (Some(fit), Some(master_fit)) = (fits[d], fits[master]) else {
@@ -1189,8 +1221,8 @@ pub(crate) fn seam_readout(decks: &[Deck; 2]) -> Option<String> {
     let mut bpm = [0.0; 2];
     for (d, deck) in decks.iter().enumerate() {
         let track = deck.track.as_ref()?;
-        phase[d] = match track.fit {
-            Some(fit) if fit.constant() => (fit.beat_ms, fit.phase(deck.position_ms)),
+        phase[d] = match track.constant_fit() {
+            Some(fit) => (fit.beat_ms, fit.phase(deck.position_ms)),
             _ => phase_at(track.beat_grid()?, deck.position_ms)?,
         };
         bpm[d] = 60_000.0 / phase[d].0 * deck.speed();
@@ -2407,7 +2439,9 @@ impl LibraryApp {
                         }
                         lines.vertices.clear();
                         lines.indices.clear();
-                        if let (true, Some(grid)) = (beat_lines, track.beat_grid()) {
+                        if let (true, Some(grid), Some(_)) =
+                            (beat_lines, track.beat_grid(), &track.peaks)
+                        {
                             let gc = GridColours {
                                 beat: c.beat,
                                 bar: c.outer,
@@ -2417,7 +2451,7 @@ impl LibraryApp {
                         }
                     },
                 );
-                if track.beat_grid().is_none() {
+                if track.peaks.is_none() || track.beat_grid().is_none() {
                     time_grid(
                         &painter,
                         half,
@@ -2582,6 +2616,20 @@ impl LibraryApp {
         let mut load = None;
         let mut sync_press = None;
         let mut range_press = false;
+        // Both strips use the grids SYNC actually follows, only while both
+        // constant fits are available. Otherwise retain normal display rules.
+        let sync_fits = self
+            .decks
+            .decks
+            .iter()
+            .any(|deck| deck.sync)
+            .then(|| {
+                self.decks
+                    .decks
+                    .each_ref()
+                    .map(|deck| deck.track.as_ref().and_then(DeckTrack::constant_fit))
+            })
+            .filter(|fits| fits.iter().all(Option::is_some));
         for (d, col) in cols.into_iter().enumerate() {
             let c = colours[d];
             let letter = DECKS[d];
@@ -2875,8 +2923,9 @@ impl LibraryApp {
                 r
             };
             let bpm_text = match &deck.track {
-                Some(t) => t
-                    .bpm_at(deck.position_ms)
+                Some(t) => sync_fits
+                    .and_then(|fits| fits[d].map(|fit| fit.bpm()))
+                    .or_else(|| t.bpm_at(deck.position_ms))
                     .map(|b| format!("{:.1}", b * deck.speed()))
                     .unwrap_or_else(|| "—".into()),
                 None => "—".into(),

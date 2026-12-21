@@ -1,14 +1,115 @@
 # Project Status
 
-## Current snapshot — 2026-11-30
+## Local release candidate — 2026-12-13
 
-Local `master` at `cff14b8`: `cargo xtask ci-full` all pass; installed. This is the product snapshot before this documentation-only reconciliation. The [previous status](../docs/history/status-2026-11-30.md) is archived verbatim as historical, not current; earlier history is [here](../docs/history/status-2026-11-02.md). See [MVP milestones](MVP.md) for acceptance.
+**Installed locally and [packaged for Linux x86-64](../docs/release-engineering.md#local-linux-candidate): `63ae19e`.** CLI help and
+the export dialog warn that computed XML grids use one constant tempo and
+can drift. Check alignment near both ends. This does not change vendor-grid
+precedence, export eligibility or XML serialization.
+
+Guarded XML timing edits used to panic before writing when stdout was closed;
+other edits could panic after saving. The CLI now completes the edit before
+reporting. A closed pipe exits 0; a full report device exits 1 with a diagnostic
+that the edit succeeded. This is **not** a full XML destination test. The
+installed CLI saved identical synthetic XML under all three output conditions
+for loop start/end, tempo anchor and BPM. Reopening in OxiDJ confirmed the
+changes. A separate debug-build edit/reversal check restored the Windows-tested
+synthetic XML byte for byte; stale retries produced no file. No new vendor run.
+
+Both installed binaries matched the local release build. The installed launcher
+opened a verified OxiDJ window on the Bot Screen with a fresh scratch database;
+the 15-second timeout exited 124 as expected and SQLite `quick_check` returned
+`ok`. Focused CLI tests (100 preview, 2 report) and `cargo xtask ci` passed.
+
+Two same-host builds produced identical binaries and unsigned archives (glibc 2.44).
+`cargo xtask ci-full` passed on a clean `63ae19e` archive (ci, test, ui-test, deny).
+The packaged CLI also reproduced the [FAT32 and exFAT lab XML](../docs/virtual-usb-lab.md#recorded-evidence)
+from a fresh synthetic PDB import. Windows USB enumeration remains untested.
+The [installed UI](../docs/milestones/v26-grid-export/README.md) and extracted CLI
+both reproduced the earlier Windows-tested synthetic XML byte for byte.
+The UI distinguishes stale or unreadable grids from missing analysis, uses valid
+grids without waveform peaks and no longer implies an analysis job is running.
+[Synthetic captures and audio measurements](../docs/milestones/v25-tempo-only-sync/README.md)
+cover paused SYNC on `835f8df` and running SYNC on `1d761a8`.
+
+The preceding `f63addb` key estimator fix (`t_cebf5c55`) passed `cargo xtask ci-full` in a clean archive. The release CLI identified all 24 synthetic major/minor progressions at each of 8, 44.1, 48 and 96 kHz, up from 24, 18, 15 and 0 respectively. These are synthetic results, not a real-music accuracy estimate.
+
+### Real audio checks on the installed candidate
+
+On two authorized 48 kHz stereo AIFF files, fresh scratch analysis with `f63addb` reproduced the stored waveform bytes, grid timestamps and BPM. Source digests matched before and after. An independent FFmpeg mono decode and SciPy second-order Butterworth split at 200/2,500 Hz checked the three bands in 40-sample columns, including partial tails. Of 5,902,212 quantized extrema, 3,251 differed by one level and none by more. Shifting the reference by one column produced 3,590,633 errors above one level. This ad hoc check covers stored envelopes, not screen rendering.
+
+The installed CLI returned one key and one `NoKey`, with no analysis error. Mono PCM16 copies at 44.1, 48 and 96 kHz kept the same key or abstention and identical reported BPM per track; one track's beat count varied by one. There were no independent key labels. For a beat-phase diagnostic, compare 35–145 Hz RMS rises over 25 ms (5 ms bins, peaks above the 95th percentile, 250 ms spacing) to the nearest tracked beat within 70 ms. The two tracks scored 218/976 and 455/508, versus 275/976 and 19/508 after shifting hits by half a beat. Bass attacks can be offbeat. The mixed result does not establish musical phase or justify changing the estimator.
+
+### Stored grid comparison — private library, aggregate only
+
+Read-only diagnostic, not musical ground truth. Match decoded `/Contents/`
+locations to a unique stored grid by path suffix, equal recorded length and
+SHA-256, and matching grid source digest. No audio reread or catalog changes.
+Among 1,310 pairs with imported beats, 1,272 computed tempos were within 1%
+of the imported track BPM. Chronological one-to-one beat matching within
+70 ms gave mean per-track F1 0.679; 542 reached 0.90. Moving imported beats
+forward half their median interval gave mean F1 0.226 and improved 302 scores.
+A second implementation using sorted interval searches agreed. Two imported
+grids contained intervals at most 140 ms, so matching must not reuse beats.
+
+Fit time against beat index by least squares over each full stored sequence.
+1,296 imported grids met the 3 ms maximum residual bound. No computed grid
+in these pairs met 10 ms (best 11.21 ms), even though 1,145 scored at least
+0.5 confidence. These are stored timestamp diagnostics, not actual deck
+admission counts: the UI prefers imported grids. BPM agreement alone does
+not establish usable phase. No threshold or source precedence changed.
+
+### Installed XML grid projection — aggregate only
+
+`1d761a8` passed clean-archive `cargo xtask ci-full` (ci, test, ui-test, deny).
+On a disposable SQLite backup, the installed `--computed-grids` export kept
+1,323 vendor grids and filled five gaps. To test what would happen without
+vendor data, hold out the imported beats and remove only `library_beats` on
+the backup. The second export wrote 1,150 grids; both previews verified.
+All 1,331 track locations stayed in order and their XML `POSITION_MARK`
+attributes were identical. The private backup and XML were removed.
+
+For 1,145 tracks with both references and computed output, project serialized
+`TEMPO` start and BPM through the last imported beat plus 70 ms. Chronological
+one-to-one F1 within 70 ms averaged 0.499 (0.242 shifting references forward
+half their median interval). 364 reached 0.90. Mean F1 fell from 0.583 in the
+first minute to 0.421 from 60 s before the last reference beat to the cutoff;
+297 went from at least 0.90 to below 0.50. This tests the constant XML
+projection, not the tracked beat sequence or Rekordbox playback. Imported
+beats are a comparison, not ground truth. Preview verification does not
+establish musical alignment; check computed grids near both ends of a track.
+
+### External beat and key references — GuitarSet
+
+Ad hoc evaluation, not a CI gate. [GuitarSet 1.1.0](https://doi.org/10.5281/zenodo.3371780) by Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye and Juan P. Bello ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Verified the published checksums of `audio_mono-mic.zip` and `annotation.zip`. Used all 72 Rock and Funk `_comp_mic.wav` performances across six players and their matching JAMS files. Neither [reported timing issue](https://github.com/marl/GuitarSet/issues/5) names these recordings. No dataset files shipped.
+
+- Installed `f63addb` imported all 72 and produced 68 grids. Against JAMS `tempo`, 54 were within 4% at the annotated tempo and seven more within 4% at half or double tempo. Match tracked beats to `beat_position` chronologically, one-to-one within 70 ms. Mean per-track F1 was 0.792 across the 68 grids (0.748 counting missing grids as zero), versus 0.173 on the 68 after moving labels forward by half the annotated period.
+- On a backup populated via `Catalog::import_library` with one gridless entry per local file, installed `export-library-xml --computed-grids` wrote one `TEMPO` across 72 tracks, consistent with the confidence gate. Projecting its serialized start and 117 BPM through the annotated duration scored 0.984 F1 versus 0.000 for shifted labels. This was an XML check, not a vendor import.
+- Compare exact tonic and mode against `key_mode`, folding enharmonic spellings. Recomputing on a separate catalog copy with `ed56633` gave 12 correct out of 45 suggestions; `f63addb` gave 23 out of 58, with 14 abstentions. Key suggestions remain unreliable on these recordings. These are short guitar accompaniments, not a representative DJ set or ground truth for the private Windows targets.
+
+### Earlier candidate checks
+
+The previous candidate `ed56633` passed extracted CLI grid and no-overwrite checks and UI startup. Subsequent changes through `8ee783f` were documentation and test fixtures only. The independently reviewed fixture fix passed both previously failing tests and the new long-URL regression in a long checkout without a scratch override.
+
+`cargo xtask ci-full` passed on a clean archive of `8ee783f` with the default long scratch path (no override). A separate [rendered SYNC check](../docs/milestones/v23-sync-strips/README.md#rendered-audio-check) measured at most 11 frames between synthetic attacks in either direction over four minutes per run.
+
+Installed `f8083ce` after independent Sol approval (`t_c33c03fc`), ten filtered UI tests and `cargo xtask ci`. Both installed binaries matched the release outputs. [Fresh synthetic captures](../docs/milestones/v23-sync-strips/README.md) show both strips at 140.0 BPM in active SYNC. The earlier `2ddb80e` archive below predates this display fix and its UI requires glibc 2.44, not stock Ubuntu 22.04.
+
+Installed `730693a` on Linux after independent Sol approval (`t_347adee0`) and `cargo xtask ci`. Both binaries matched the release builds; the installed launcher opened a new scratch catalog on the Bot Screen and SQLite `quick_check` passed. `cargo xtask ci-full` passed on `2e99782` (UI: 405 passed, two ignored). The [unsigned Linux candidate](../docs/release-engineering.md#local-linux-candidate) at `2ddb80e` reproduced byte-for-byte, including both binaries, and passed extracted CLI and UI smokes. [Installed deck captures and waveform checks](../docs/milestones/v22-grid-playback/README.md) use synthetic clicks. No public release. See [MVP milestones](MVP.md) and [earlier status](../docs/history/status-2026-11-30.md).
+
+GitHub readback: PRs #36–40 merged; each merge tree matched its PR head and each merge's push CI succeeded. Remote `master` was `30106a7`. The blocked publication cards for #36–39 reflect an unauthenticated completion hook, not missing merges. Do not republish. These checks do not cover the local candidate.
 
 - M0 complete; M1–M3 complete only for the revised bounded local contract. M4 interoperability and M6 analysis remain in progress; M5 local metadata scope is complete. M7 remains in progress; M8 D0–D4 local deliverables are installed, not hardware-qualified.
-- M7 includes in-app PDB import into a new catalog (independently approved `63d80e5`, task `t_169085d9`), imported-folder playlist creation (`3003929`, PR #37), nested playlist occurrence moves (`fe77935`, PR #38), and canonical-source PDB analysis (`17070bf`, PR #39). Synthetic tests do not establish device compatibility. The owner previously confirmed Rekordbox import/playback and an edit/reimport round trip; computed-grid verification remains open.
+- M7 includes in-app PDB import into a new catalog (independently approved `63d80e5`, task `t_169085d9`), imported-folder playlist creation (`3003929`, PR #37), nested playlist occurrence moves (`fe77935`, PR #38), and canonical-source PDB analysis (`17070bf`, PR #39). Synthetic tests do not establish device compatibility. The owner previously confirmed Rekordbox import/playback and an edit/reimport round trip.
+- M7 opt-in computed XML export fits long, near-constant tracked beats (at most one 10 ms onset frame residual) rather than the detector BPM, retaining the first beat; short or irregular grids use the original BPM. Synthetic 300-second integer and fractional click tracks exercise the actual CLI and independently decoded XML; real-track alignment remains unqualified. Vendor grids, matching and confidence rules are unchanged.
+- M7 slice 5 app export adds an opt-in for eligible computed beat grids, reset on reopening, with a count of grids actually written. Synthetic egui interaction and independent XML checks cover vendor-grid preservation, playlist order, drive mapping, cancel/reset and no-clobber. Independently approved at `b48c097` (`t_72aab5db`). See the Windows check below for playback scope.
+- Computed-grid export (`7ec1c75`, `t_fc582ecc`, independently approved and installed): an exact `/Contents/` reference without a grid can borrow one from a unique longer suffix only when both recorded lengths and digests agree and the grid digest matches. No audio reads or identity changes; ambiguous matches still refuse. On a disposable catalog copy, the installed CLI restored five grids, kept 1,323 vendor grids and skipped two low-confidence and one unanalyzed track. XML matched both prior exports byte-for-byte. Independent comparison found no differences in 1,320,620 vendor beat entries, 494 cue points, four loops or 935 ordered members across 21 playlists. This checks stored data, not current audio freshness or Rekordbox playback.
+- [v21 synthetic captures](../docs/milestones/v21-analysis-sync/README.md) show both decks moving after silent start. Separately, the four-channel virtual PipeWire monitor test at `4c97172` measured 880 Hz main and 440 Hz cue with leakage below −60 dB, zero errors and zero xruns in 942 callbacks. The temporary sink was removed and the system default stayed unchanged.
+- M7 device-relative playlist audio: independently reviewed and installed `e204bf1` (`t_03deb9c0`). Unique local `/Contents/` matches work with encoded spaces; ambiguous or missing audio leaves the loaded deck unchanged in egui tests. The installed CLI reanalyzed the synthetic lab catalog with three references, no unavailable files or duplicates, and byte-identical XML after export. The one-second tones yielded no grid or key; this does not qualify musical accuracy or vendor devices.
+- M6 selected-track background analysis (`3087f09`) stores computed grids separately from vendor data and suggests a named key. Synthetic UI tests cover conflicting jobs and missing-audio preservation. Independently reviewed and installed `fd7a7a3` (`t_a9de47c8`): the live 800×600 Bot Screen showed “No reliable beat grid; Key suggestion: A minor” for a sustained synthetic chord alongside JACK status and metrics. Painted bounds also passed at 1440×600 in egui. This does not qualify hardware playback.
 - Track-table columns, sorting and filters were independently reviewed at `6c5e313` (`t_764eab32`); the earlier isolated-integration pending-review text is historical. Dependency migration was approved with documented exceptions (`t_bf244c1b`); it is not an all-latest claim. See [dependency inventory](../docs/dependency-update-2026-11.md).
 - UI audit after that snapshot: status-bar clipping, default startup size and computed-grid BPM display fixed (`b13ccf1`, `307210d`; `cargo xtask ci-full` all pass, installed); deck tempo wheel (`2198fb5`, `7b1c0a3`) independently reviewed. Synthetic-only captures: [v20](../docs/milestones/v20-audit-2026-11/README.md). Native display, accessibility and performance remain NOT DEMONSTRATED.
-- A muted synthetic JACK run and a virtual cue check are not physical hardware evidence; USB reconnect, physical four-channel cue, Windows ASIO and macOS audio remain NOT RUN. See [audio handoff](AUDIO.md).
+- Two muted, synthetic, 600.2-second JACK runs at 48 kHz on `4c97172` (audio crate unchanged through `d43da09`) reported both decks playing at every minute, zero xruns and zero errors. The host delivered 512 frames despite a 256-frame request: 56,269 callbacks, 15.96 ms reported latency, 4.3% mean / 17.2% peak load. An isolated PipeWire null sink delivered 256 frames: 112,530 callbacks, 5.33 ms, 4.7% mean / 41.3% peak. Builds ran concurrently. Neither proves idle-host performance or physical output. USB reconnect, physical four-channel cue, Windows ASIO and macOS audio remain NOT RUN. See [audio handoff](AUDIO.md).
 
 ## M4 workstreams
 
@@ -21,6 +122,12 @@ Local `master` at `cff14b8`: `cargo xtask ci-full` all pass; installed. This is 
 | OneLibrary reader | Synthetic encrypted profile v1 (`fd93e29`) and provisional native profile (`49ed6cd`, Sol run 1653) through an isolated SQLCipher reader outside the main Cargo graph; scratch smoke: 22 tables / 4 indexes, 379 tracks / 4 playlists / 228 memberships; `playlist.attribute` uninterpreted. | Provisional structural evidence only; A3/ADR-005 remain NOT DEMONSTRATED. |
 | A3 native evidence | Owner-authorized, read-only local profile-2 probe decoded aggregate structure: 379 tracks, 4 playlists, 228 ordered memberships. This establishes local decode feasibility only; private source details remain local. | Community/library sources describe OneLibrary as a Rekordbox USB/SD SQLCipher export and publish a passphrase they label verified against a real Rekordbox 7 export ([v1vendi OneLibrary spec](https://raw.githubusercontent.com/v1vendi/onelibrary/master/spec/ONELIBRARY.md), [pyrekordbox format docs](https://pyrekordbox.readthedocs.io/en/latest/formats/onelibrary.html)); these are not vendor attestations. The prior probe record does not identify its passphrase or establish that it used this public candidate: probe-to-source match NOT DEMONSTRATED. Staged-source provenance/version, independent-oracle agreement, lawful exact-record/container extraction and preservation, and vendor/hardware compatibility remain NOT DEMONSTRATED. A3/ADR-005 remains NOT DEMONSTRATED. |
 
+### OneLibrary schema comparison (2026-12-13)
+
+Compared the [public DDL from rekordcrate PR 269](https://github.com/RobinMcCorkell/rekordcrate/blob/9df8ea016fc55bcb28abdb18645200997b97a313/src/device_library_plus/schema.sql) with the [provisional reader schema](../adapters/onelibrary-reader/reader/src/native-schema.sql) in separate in-memory SQLite databases. All 22 tables and four indexes agreed on names and `table_xinfo` / `index_xinfo` rows. The reader also compares SQL text: eight table definitions differed after case folding and whitespace collapsing, solely in spacing inside parentheses. An ad hoc test of `matches_native_schema` rejected the public script as written, accepted it after removing those spaces, and rejected a local `property.dbVersion` type change. Both native-preview and drift-refusal integration tests passed.
+
+This compares schema scripts, **not** the SQL stored in a native export. It does not show that an actual export was rejected or justify widening the pinned profile. No third-party database, credentials or private library were used for this comparison. The staged source version and independent record-level agreement remain unknown.
+
 ## NOT DEMONSTRATED gates (none is implied by synthetic tests or bounded local smoke)
 
 - **ADR-005 / A3:** ADR-005 Proposed; A1–A3 and C1–C6 OPEN / NOT QUALIFYING. Aggregate-only local profile-2 decode feasibility is demonstrated; staged-source provenance/version, probe-to-public-candidate match, independent-oracle agreement, lawful exact-record/container extraction and preservation, and vendor/hardware compatibility remain NOT DEMONSTRATED.
@@ -28,14 +135,14 @@ Local `master` at `cff14b8`: `cargo xtask ci-full` all pass; installed. This is 
 - **Global F-09:** only listed synthetic operation oracles exist; global F-09 remains NOT DEMONSTRATED.
 - **Production GUI/accessibility/platform (ADR-001):** the prototype is provisional; Bot Screen smoke for newer increments NOT RUN; screen-reader/platform checks NOT RUN; the normal standalone prototype production build is not claimed.
 - **500k / 60fps:** representative 500k SQLite qualification is NOT READY / NO-GO and the runner NOT PASSED; no benchmark, fault campaign, fixture qualification or 500k qualification has run; 500k-row 60fps is deferred and unverified. The 10,000-track cap is a scope boundary, not capacity evidence. Process-crash/reopen/backup evidence is not OS/power-loss or representative-scale qualification.
-- **Waveform:** native display, accessibility, real-library waveform quality beyond a single eyeballed track (no reference waveform), GPU upload and presented FPS, realtime/playback-synchronised rendering, Rekordbox visual parity. Vendor PWV strip is covered by a UI test only, not by a capture.
-- **Real FAT/exFAT export:** the no-hard-link fallback is forced by a test, not a vfat device; NOT RUN on a real mount.
+- **Waveform:** the independent PCM comparison above covers stored envelopes on two tracks. [Installed UI captures](../docs/milestones/v24-waveform-provenance/README.md) show that switching the computed waveform style leaves the synthetic PWV5 strip unchanged. Native display, accessibility, representative real-library quality, GPU upload, presented FPS, playback-to-display timing and Rekordbox visual parity remain unqualified.
+- **FAT32/exFAT:** [virtual USB lab](../docs/virtual-usb-lab.md) approved at `0f62899`. Owner verified direct export and read-only remount on both Linux image filesystems with synthetic audio (2026-12-12); read-only filesystem checks passed. Both full-image copy failures, cleanup and retry passed separately in Linux KVM. Windows enumeration of the images and physical-device checks remain NOT RUN.
 
 Revised local M1–M3 acceptance is complete; the named `local-catalog-alpha-v1` exception (PR #13, merge `671ae2b3df933ada97297bbba19ea1394657c14e`) covers that bounded slice only. Do not claim historical M1, 500k readiness, or qualification PASS. WAL/FULL (ADR-002) is binding. Full qualification detail: history file, "Qualification checkpoint" and "Blockers".
 
 ## Next actions
 
-1. Owner: check the five computed-grid tracks in Rekordbox.
-2. Exercise export on a real FAT/exFAT mount — NOT RUN.
+1. Computed XML tempo re-anchors bound centi-BPM quantization drift; analyser phase accuracy on real tracks and Rekordbox playback of multi-anchor computed grids remain NOT RUN. Qualify real-track phase separately: none of the five [Windows playback targets](../docs/virtual-usb-lab.md#windows-collection-playback) met the 10 ms constant-fit guard. Installed CLI XML for 300 s clicks at 140, 127.37 and 123.456 BPM had final errors of −2.0, −2.0 and −11.7 ms against the last generated click. Rekordbox 7.2.19.0342 played the first two synthetic tempos and recalled hot cue A, loop C and the memory cue. [Collection re-export](../docs/virtual-usb-lab.md#rekordbox-collection-re-export) preserved tested playlist order, computed grids and marker times, but changed marker colors, WAV duration and bitrate fields and omitted a redundant beat.
+2. Verify Windows USB enumeration and Rekordbox XML playback from the synthetic images. [Linux emulated USB](../docs/virtual-usb-lab.md) passed for FAT32 and exFAT; it does not establish Windows or native device-database recognition. Do not modify the live VM to attach images.
 3. Qualify CDJ/XDJ and physical hardware — NOT DEMONSTRATED.
 4. A3: obtain applicable public source URL/revision or native container/format/version metadata with a verified read-only view; independent agreement and lawful extraction/preservation remain required.

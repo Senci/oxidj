@@ -25,6 +25,17 @@ v0.2–v0.6 are interoperability evidence (CLI/test oracles rendered as cards), 
 | [v0.17](v17-waveform-bands/README.md) | 2026-11-05 | W12 | W12: 3-band deck waveforms — detail and overviews in warm/cool low/mid/high nested layers, overview auto-gain and mean envelope, played part dimmed, readable cue flags with hover names, 16-bar phrase ticks. | <img src="v17-waveform-bands/02-after-three-bands-loaded.png" width="240" alt="v0.17 key screenshot"> |
 | [v0.18](v18-imported-playlists/README.md) | 2026-11-07 | `8068744` | M8 imported-playlist UI: browse nested playlists, inspect stored-order members, then explicitly load a selected member to deck A or B from its exact imported location. | <img src="v18-imported-playlists/01-imported-playlist-load-controls.png" width="175" alt="Selected synthetic imported playlist member with explicit Load A and Load B controls"> |
 
+## Deck captures
+
+- [v19 — Deck and mixer layouts](v19-deck-layout-v2/README.md)
+- [v20 — Library and mixer audit](v20-audit-2026-11/README.md)
+- [v21 — Two decks on computed grids](v21-analysis-sync/README.md) · [Running in silent mode](v21-analysis-sync/02-running.png)
+- [v22 — Five-minute click tracks on the installed decks](v22-grid-playback/README.md) · [Synced playback in silent mode](v22-grid-playback/02-running.png)
+- [v23 — Matching SYNC strip tempos](v23-sync-strips/README.md) · [Running](v23-sync-strips/02-running.png)
+- [v24 — Computed and vendor waveform provenance](v24-waveform-provenance/README.md) · [Three-band and synthetic PWV5](v24-waveform-provenance/02-three-band.png)
+- [v25 — SYNC without waveform analysis](v25-tempo-only-sync/README.md) · [Before](v25-tempo-only-sync/01-before.png) · [A following B](v25-tempo-only-sync/02-sync.png)
+- [v26 — Computed-grid XML export](v26-grid-export/README.md) · [Opt in](v26-grid-export/01-opt-in.png) · [Export result](v26-grid-export/02-export.png)
+
 ## Before → after
 
 | | Before | After |

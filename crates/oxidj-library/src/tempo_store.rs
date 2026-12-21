@@ -60,6 +60,12 @@ pub enum LibraryComputedGrid {
     Ambiguous,
 }
 
+pub(crate) enum LocalMatch {
+    Found(TrackId),
+    NoMatch,
+    Ambiguous,
+}
+
 fn track_key(id: TrackId) -> Result<i64, CatalogError> {
     i64::try_from(id.as_u64())
         .map_err(|_| CatalogError::InvalidRecord("track ID exceeds SQLite range"))
@@ -152,7 +158,13 @@ impl Catalog {
     /// names. Read-only.
     ///
     /// 1. Exact: a local track whose path equals the location's (percent-decoded)
-    ///    path.
+    ///    path. Its grid always wins, even at low confidence. If it has no grid
+    ///    and the decoded path starts with `/Contents/`, a single strictly longer
+    ///    suffix reference may supply one only when both recorded SHA-256 digests
+    ///    and byte lengths agree and the grid's source digest agrees as well.
+    ///    Count suffix candidates before checking their identities; multiple
+    ///    candidates or a nested library rival are ambiguous. This is an
+    ///    export lookup only, reads no audio and does not change catalog identity.
     /// 2. Device-relative: when the decoded path starts with `/Contents/`, the
     ///    local tracks whose path ends with it (a component-boundary suffix,
     ///    case-sensitive bytes). Zero → [`LibraryComputedGrid::NoMatch`]; more
@@ -164,8 +176,102 @@ impl Catalog {
         &self,
         location: &str,
     ) -> Result<LibraryComputedGrid, CatalogError> {
+        Ok(match self.local_track_for_library_location(location)? {
+            LocalMatch::Found(id) => match self.computed_beat_grid(id)? {
+                Some(stored) => LibraryComputedGrid::Found(stored),
+                None => self.same_identity_suffix_grid(location, id)?,
+            },
+            LocalMatch::NoMatch => LibraryComputedGrid::NoMatch,
+            LocalMatch::Ambiguous => LibraryComputedGrid::Ambiguous,
+        })
+    }
+
+    // Export-only: do not change catalog identity or audio resolution.
+    fn same_identity_suffix_grid(
+        &self,
+        location: &str,
+        exact_id: TrackId,
+    ) -> Result<LibraryComputedGrid, CatalogError> {
         let Some(wanted) = super::waveform_store::decoded_path(location) else {
-            return Ok(LibraryComputedGrid::NoMatch);
+            return Ok(LibraryComputedGrid::NotAnalyzed);
+        };
+        if !wanted.starts_with(b"/Contents/") {
+            return Ok(LibraryComputedGrid::NotAnalyzed);
+        }
+        let mut stmt = self
+            .connection
+            .prepare("SELECT id, path FROM tracks ORDER BY id")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let exact_key = track_key(exact_id)?;
+        if !rows
+            .iter()
+            .any(|(id, path)| *id == exact_key && path.as_bytes() == wanted)
+        {
+            return Ok(LibraryComputedGrid::NotAnalyzed);
+        }
+        let candidates: Vec<_> = rows
+            .iter()
+            .filter(|(_, path)| path.len() > wanted.len() && path.as_bytes().ends_with(&wanted))
+            .collect();
+        let candidate = match candidates.as_slice() {
+            [] => return Ok(LibraryComputedGrid::NotAnalyzed),
+            [one] => *one,
+            _ => return Ok(LibraryComputedGrid::Ambiguous),
+        };
+        if self.has_nested_rival(&wanted, &candidate.1)? {
+            return Ok(LibraryComputedGrid::Ambiguous);
+        }
+        let identity = |id| -> Result<(Vec<u8>, i64), CatalogError> {
+            let (digest, length): (Vec<u8>, i64) = self.connection.query_row(
+                "SELECT sha256, byte_length FROM tracks WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if digest.len() != 32 || length < 0 {
+                return Err(bad());
+            }
+            Ok((digest, length))
+        };
+        let exact = identity(exact_key)?;
+        let donor = identity(candidate.0)?;
+        if exact != donor {
+            return Ok(LibraryComputedGrid::NotAnalyzed);
+        }
+        let id = TrackId::new(u64::try_from(candidate.0).map_err(|_| bad())?).map_err(|_| bad())?;
+        match self.computed_beat_grid(id)? {
+            Some(grid) if grid.source_sha256.as_slice() == donor.0 => {
+                Ok(LibraryComputedGrid::Found(grid))
+            }
+            _ => Ok(LibraryComputedGrid::NotAnalyzed),
+        }
+    }
+
+    fn has_nested_rival(&self, wanted: &[u8], path: &str) -> Result<bool, CatalogError> {
+        let mut rivals = self
+            .connection
+            .prepare("SELECT location FROM library_tracks")?;
+        let mut rows = rivals.query([])?;
+        while let Some(row) = rows.next()? {
+            let other: String = row.get(0)?;
+            if let Some(other) = super::waveform_store::decoded_path(&other)
+                && other != wanted
+                && other.starts_with(b"/Contents/")
+                && path.as_bytes().ends_with(&other)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn local_track_for_library_location(
+        &self,
+        location: &str,
+    ) -> Result<LocalMatch, CatalogError> {
+        let Some(wanted) = super::waveform_store::decoded_path(location) else {
+            return Ok(LocalMatch::NoMatch);
         };
         let mut statement = self
             .connection
@@ -193,39 +299,18 @@ impl Catalog {
                     .filter(|(_, path)| path.as_bytes().ends_with(&wanted))
                     .collect();
                 match hits.as_slice() {
-                    [] => return Ok(LibraryComputedGrid::NoMatch),
-                    [(id, path)] => {
-                        let mut rivals = self
-                            .connection
-                            .prepare("SELECT location FROM library_tracks")?;
-                        let mut rows = rivals.query([])?;
-                        let mut rival = false;
-                        while let Some(row) = rows.next()? {
-                            let other: String = row.get(0)?;
-                            if let Some(other) = super::waveform_store::decoded_path(&other)
-                                && other != wanted
-                                && other.starts_with(b"/Contents/")
-                                && path.as_bytes().ends_with(&other)
-                            {
-                                rival = true;
-                                break;
-                            }
-                        }
-                        (!rival).then_some(*id)
-                    }
+                    [] => return Ok(LocalMatch::NoMatch),
+                    [(id, path)] => (!self.has_nested_rival(&wanted, path)?).then_some(*id),
                     _ => None,
                 }
             }
-            None => return Ok(LibraryComputedGrid::NoMatch),
+            None => return Ok(LocalMatch::NoMatch),
         };
         let Some(id) = found else {
-            return Ok(LibraryComputedGrid::Ambiguous);
+            return Ok(LocalMatch::Ambiguous);
         };
         let id = TrackId::new(u64::try_from(id).map_err(|_| bad())?).map_err(|_| bad())?;
-        Ok(match self.computed_beat_grid(id)? {
-            Some(stored) => LibraryComputedGrid::Found(stored),
-            None => LibraryComputedGrid::NotAnalyzed,
-        })
+        Ok(LocalMatch::Found(id))
     }
 
     /// The computed grid of track `id`; `None` when none is stored. A row with
@@ -499,6 +584,134 @@ mod tests {
         }
         drop(catalog);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn exact_unanalyzed_record_can_use_same_identity_suffix_grid() {
+        let path = db();
+        let mut catalog = Catalog::open(&path).unwrap();
+        let exact = catalog
+            .insert_track("exact", "/Contents/Lab A.wav", [7; 32], 10)
+            .unwrap();
+        let suffix = catalog
+            .insert_track("suffix", "/device/Contents/Lab A.wav", [7; 32], 10)
+            .unwrap();
+        catalog
+            .store_computed_beat_grid(suffix.id, [7; 32], BASIS, &grid(120.0))
+            .unwrap();
+        assert!(
+            matches!(catalog.computed_beat_grid_for_library_location("file://localhost/Contents/Lab%20A.wav").unwrap(), LibraryComputedGrid::Found(s) if s.grid == grid(120.0))
+        );
+        assert_eq!(catalog.computed_beat_grid(exact.id).unwrap(), None);
+    }
+
+    #[test]
+    fn same_identity_fallback_refuses_mismatches_ambiguity_and_preserves_exact_grid() {
+        use crate::{LibrarySnapshot, LibraryTrack};
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let exact = c
+            .insert_track("e", "/Contents/x.wav", [1; 32], 10)
+            .unwrap()
+            .id;
+        let suffix = c
+            .insert_track("s", "/m/Contents/x.wav", [2; 32], 10)
+            .unwrap()
+            .id;
+        c.store_computed_beat_grid(suffix, [2; 32], BASIS, &grid(120.0))
+            .unwrap();
+        let location = "file://localhost/Contents/x.wav";
+        assert_eq!(
+            c.computed_beat_grid_for_library_location(location).unwrap(),
+            LibraryComputedGrid::NotAnalyzed
+        );
+        c.connection
+            .execute(
+                "UPDATE tracks SET sha256=?1 WHERE id=?2",
+                rusqlite::params![[1u8; 32].as_slice(), track_key(suffix).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(
+            c.computed_beat_grid_for_library_location(location).unwrap(),
+            LibraryComputedGrid::NotAnalyzed,
+            "grid source mismatch"
+        );
+        c.store_computed_beat_grid(suffix, [1; 32], BASIS, &grid(120.0))
+            .unwrap();
+        c.connection
+            .execute(
+                "UPDATE tracks SET byte_length=11 WHERE id=?1",
+                [track_key(suffix).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(
+            c.computed_beat_grid_for_library_location(location).unwrap(),
+            LibraryComputedGrid::NotAnalyzed,
+            "length mismatch"
+        );
+        c.connection
+            .execute(
+                "UPDATE tracks SET byte_length=10 WHERE id=?1",
+                [track_key(suffix).unwrap()],
+            )
+            .unwrap();
+        let other = c
+            .insert_track("other", "/z/Contents/x.wav", [9; 32], 1)
+            .unwrap()
+            .id;
+        assert_eq!(
+            c.computed_beat_grid_for_library_location(location).unwrap(),
+            LibraryComputedGrid::Ambiguous,
+            "count before identity filtering"
+        );
+        c.connection
+            .execute(
+                "UPDATE tracks SET path='/elsewhere/x.wav' WHERE id=?1",
+                [track_key(other).unwrap()],
+            )
+            .unwrap();
+        let high = TempoGrid::new(120.0, vec![300, 800], 0.9, "test").unwrap();
+        c.store_computed_beat_grid(suffix, [1; 32], BASIS, &high)
+            .unwrap();
+        c.store_computed_beat_grid(exact, [1; 32], BASIS, &grid(90.0))
+            .unwrap();
+        assert!(
+            matches!(c.computed_beat_grid_for_library_location(location).unwrap(), LibraryComputedGrid::Found(g) if g.grid == grid(90.0)),
+            "exact low confidence grid wins over eligible donor"
+        );
+        c.remove_computed_beat_grid(exact).unwrap();
+        c.import_library(&LibrarySnapshot {
+            tracks: vec![LibraryTrack {
+                location: "file://localhost/Contents/m/Contents/x.wav".into(),
+                ..LibraryTrack::default()
+            }],
+            roots: vec![],
+        })
+        .unwrap();
+        // A rival is any other decoded /Contents/ suffix of the candidate.
+        c.connection
+            .execute(
+                "UPDATE tracks SET path='/Contents/m/Contents/x.wav' WHERE id=?1",
+                [track_key(suffix).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(
+            c.computed_beat_grid_for_library_location(location).unwrap(),
+            LibraryComputedGrid::Ambiguous
+        );
+        c.connection
+            .execute("DELETE FROM library_tracks", [])
+            .unwrap();
+        c.connection
+            .execute(
+                "UPDATE track_tempo_grids SET beats=x'0500000001000000' WHERE track_id=?1",
+                [track_key(suffix).unwrap()],
+            )
+            .unwrap();
+        assert!(
+            c.computed_beat_grid_for_library_location(location).is_err(),
+            "malformed grid propagates"
+        );
     }
 
     #[test]

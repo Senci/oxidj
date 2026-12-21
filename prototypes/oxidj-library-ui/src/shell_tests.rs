@@ -206,6 +206,62 @@ fn close(a: f32, b: f32) -> bool {
 }
 
 #[test]
+fn analysis_notice_is_fully_painted_without_overlapping_audio() {
+    let (root, db) = catalog_root("analysis-status");
+    for width in [800.0, 1440.0] {
+        let mut shell = Shell::new(&db, width);
+        shell.screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 600.0));
+        shell.app.notice = "Track 1: No reliable beat grid; Key suggestion: A minor".into();
+        shell.ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("test-audio-status"),
+                (
+                    "JACK · Synthetic output".to_owned(),
+                    "latency 2.5 ms · peak DSP 12.3%".to_owned(),
+                ),
+            )
+        });
+        let audio_status = "JACK · Synthetic output";
+        let out = shell.settle();
+        let text = |label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some((text.visual_bounding_rect(), shape.clip_rect))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing painted text: {label}"))
+        };
+        let (notice, clip) = text(&shell.app.notice);
+        let (audio, audio_clip) = text(&audio_status);
+        let (metrics, metrics_clip) = text("latency 2.5 ms · peak DSP 12.3%");
+        assert!(
+            metrics_clip.contains_rect(metrics),
+            "width {width}: metrics clipped"
+        );
+        assert!(
+            !notice.intersects(metrics),
+            "width {width}: notice overlaps metrics"
+        );
+        assert!(
+            clip.contains_rect(notice),
+            "width {width}: notice {notice:?} clipped by {clip:?}"
+        );
+        assert!(
+            audio_clip.contains_rect(audio),
+            "width {width}: audio {audio:?} clipped by {audio_clip:?}"
+        );
+        assert!(
+            !notice.intersects(audio),
+            "width {width}: notice {notice:?} overlaps audio {audio:?}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn long_deck_notice_does_not_overlap_audio_status_at_800() {
     let (root, db) = catalog_root("status-overlap");
     let mut shell = Shell::new(&db, 800.0);
@@ -777,6 +833,232 @@ fn more_menu_reaches_catalog_import_and_xml_controls() {
             "{width}: menu closed after the action"
         );
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn selected_tempo_action_analyzes_only_selected_audio_and_refuses_missing() {
+    let (root, db) = catalog_root("selected-tempo");
+    let source = root.join("audio/click.wav");
+    let rate = 22_050u32;
+    let n = 30 * rate;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + n * 2).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(rate.to_le_bytes());
+    wav.extend((rate * 2).to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend((n * 2).to_le_bytes());
+    for i in 0..n {
+        let t = i as f64 / rate as f64;
+        let hit = (t - 0.3).rem_euclid(0.5);
+        let sample = if t >= 0.3 && hit < 0.25 {
+            0.6 * (std::f64::consts::TAU * 55.0 * hit).sin() * (-hit / 0.06).exp()
+                + 0.3 * (std::f64::consts::TAU * 1800.0 * hit).sin() * (-hit / 0.004).exp()
+        } else {
+            0.0
+        };
+        wav.extend(((sample * 32_000.0) as i16).to_le_bytes());
+    }
+    std::fs::write(&source, &wav).unwrap();
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    let vendor = LibrarySnapshot {
+        tracks: vec![LibraryTrack {
+            title: "Synthetic vendor".into(),
+            location: "file://localhost/Contents/click.wav".into(),
+            beat_grid: vec![oxidj_library::LibraryBeat {
+                time_ms: 11,
+                tempo_hundredths_bpm: 12345,
+                beat_in_bar: 3,
+            }],
+            ..Default::default()
+        }],
+        roots: vec![],
+    };
+    catalog.import_library(&vendor).unwrap();
+    let vendor_before = catalog.list_library_tracks().unwrap();
+    drop(catalog);
+    let mut shell = Shell::new(&db, 1200.0);
+    let id = shell
+        .app
+        .tracks
+        .iter()
+        .find(|t| t.track.path.ends_with("click.wav"))
+        .unwrap()
+        .track
+        .id;
+    let other = shell
+        .app
+        .tracks
+        .iter()
+        .find(|t| t.track.id != id)
+        .unwrap()
+        .track
+        .id;
+    shell.app.selected = Some(id.as_u64());
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    shell.app.tempo_gate = Some(gate.clone());
+    let out = shell.click(shell.app.shell.more.unwrap().center());
+    let action = find(&nodes(&out), "Analyze selected track BPM, grid and key")
+        .2
+        .center();
+    shell.click(action);
+    assert!(shell.app.tempo_job.is_some());
+    shell.app.start_selected_tempo();
+    assert!(
+        shell.app.tempo_job.is_some(),
+        "repeat command retains worker"
+    );
+    shell.app.selected = Some(other.as_u64());
+    shell.settle();
+    assert!(
+        shell.app.tempo_job.is_some(),
+        "UI stays responsive while worker is held"
+    );
+    gate.wait();
+    let start = std::time::Instant::now();
+    while shell.app.tempo_job.is_some() {
+        assert!(start.elapsed().as_secs() < 60);
+        shell.settle();
+        std::thread::yield_now();
+    }
+    assert!(
+        shell.app.notice.contains("Beat grid analyzed"),
+        "{}",
+        shell.app.notice
+    );
+    assert!(
+        shell.app.notice.contains("key") || shell.app.notice.contains("Key"),
+        "{}",
+        shell.app.notice
+    );
+    let reopened = Catalog::open(&db).unwrap();
+    let grid_before = reopened.computed_beat_grid(id).unwrap();
+    assert!(grid_before.is_some());
+    assert!(reopened.computed_beat_grid(other).unwrap().is_none());
+    assert_eq!(reopened.list_library_tracks().unwrap(), vendor_before);
+    assert_eq!(std::fs::read(&source).unwrap(), wav);
+    std::fs::remove_file(&source).unwrap();
+    shell.app.selected = Some(id.as_u64());
+    shell.settle();
+    let out = shell.click(shell.app.shell.more.unwrap().center());
+    shell.click(
+        find(&nodes(&out), "Analyze selected track BPM, grid and key")
+            .2
+            .center(),
+    );
+    while shell.app.tempo_job.is_some() {
+        assert!(start.elapsed().as_secs() < 60);
+        shell.settle();
+        std::thread::yield_now();
+    }
+    assert!(shell.app.notice.contains("failed"), "{}", shell.app.notice);
+    assert!(
+        shell.app.notice.contains("could not be read"),
+        "{}",
+        shell.app.notice
+    );
+    assert_eq!(
+        Catalog::open(&db).unwrap().computed_beat_grid(id).unwrap(),
+        grid_before
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn selected_local_track_has_explicit_tempo_analysis_action() {
+    let (root, db) = catalog_root("selected-tempo-action");
+    write_wav(&root.join("audio").join("tone.wav"), 0.4);
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    let mut shell = Shell::new(&db, 1200.0);
+    shell.app.selected = Some(shell.app.tracks[0].track.id.as_u64());
+    shell.settle();
+    let out = shell.click(shell.app.shell.more.unwrap().center());
+    assert!(
+        nodes(&out)
+            .iter()
+            .any(|node| node.1.as_deref() == Some("Analyze selected track BPM, grid and key")),
+        "selected local track must expose an explicit analysis action"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tempo_completion_from_another_catalog_does_not_change_current_ui() {
+    let (root, db) = catalog_root("stale-tempo");
+    let mut shell = Shell::new(&db, 1200.0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    shell.app.tempo_job = Some((root.join("old.sqlite"), rx));
+    shell.app.notice = "current catalog".into();
+    tx.send(Err("stale error".into())).unwrap();
+    shell.settle();
+    assert_eq!(shell.app.notice, "current catalog");
+    assert!(shell.app.tempo_job.is_none());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tempo_completion_reports_no_grid_and_no_key() {
+    let (root, db) = catalog_root("no-tempo");
+    let mut shell = Shell::new(&db, 1200.0);
+    let id = shell.app.tracks[0].track.id;
+    let (tx, rx) = std::sync::mpsc::channel();
+    shell.app.tempo_job = Some((db, rx));
+    tx.send(Ok(oxidj_application::TempoReport {
+        outcomes: vec![(id, Ok(oxidj_application::TempoOutcome::NoGrid))],
+        keys: vec![(id, Ok(None))],
+        unavailable_library_audio: 0,
+    }))
+    .unwrap();
+    shell.settle();
+    assert!(
+        shell.app.notice.contains("No reliable beat grid"),
+        "{}",
+        shell.app.notice
+    );
+    assert!(
+        shell.app.notice.contains("No confident key suggestion"),
+        "{}",
+        shell.app.notice
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tempo_completion_displays_musical_key_suggestion() {
+    let (root, db) = catalog_root("key-name");
+    let mut shell = Shell::new(&db, 1200.0);
+    let id = shell.app.tracks[0].track.id;
+    let (tx, rx) = std::sync::mpsc::channel();
+    shell.app.tempo_job = Some((db, rx));
+    tx.send(Ok(oxidj_application::TempoReport {
+        outcomes: vec![(id, Ok(oxidj_application::TempoOutcome::Analyzed))],
+        keys: vec![(id, Ok(Some(oxidj_analysis::key::Key::Minor(9))))],
+        unavailable_library_audio: 0,
+    }))
+    .unwrap();
+    let out = shell.settle();
+    assert!(
+        shell.app.notice.contains("Key suggestion: A minor"),
+        "{}",
+        shell.app.notice
+    );
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(text, _)| text.contains("Key suggestion: A minor"))
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -1606,6 +1888,110 @@ fn imported_playlist_opens_members_in_main_table() {
         shell.app.imported_playlist.is_none(),
         "All tracks exits the playlist"
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn device_relative_playlist_action_resolves_and_refuses_ambiguous_or_missing() {
+    let (root, db) = catalog_root("device-relative");
+    let contents = root.join("Contents");
+    std::fs::create_dir_all(&contents).unwrap();
+    let audio = contents.join("Lab A.wav");
+    write_wav(&audio, 0.6);
+    let snapshot = LibrarySnapshot {
+        tracks: vec![LibraryTrack {
+            title: "device song".into(),
+            location: "file://localhost/Contents/Lab%20A.wav".into(),
+            ..Default::default()
+        }],
+        roots: vec![oxidj_library::LibraryNode::Playlist {
+            name: "Device set".into(),
+            members: vec![0],
+        }],
+    };
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog.import_library(&snapshot).unwrap();
+    catalog
+        .import_audio_directory(contents.to_str().unwrap())
+        .unwrap();
+    let references = catalog.list_tracks().unwrap();
+    drop(catalog);
+    let mut shell = Shell::new(&db, 1440.0);
+    let load = |shell: &mut Shell| {
+        let out = shell.settle();
+        let row = texts(&out)
+            .into_iter()
+            .find(|(s, _)| s == "1 · device song")
+            .unwrap()
+            .1;
+        shell.right_click(row.center());
+        let out = shell.settle();
+        let menu = texts(&out)
+            .into_iter()
+            .find(|(s, _)| s.contains("Load to deck A"))
+            .unwrap()
+            .1;
+        shell.click(menu.center());
+    };
+    let out = shell.settle();
+    let playlist = texts(&out)
+        .into_iter()
+        .find(|(s, _)| s.contains("♫ Device set"))
+        .unwrap()
+        .1;
+    shell.click(playlist.center());
+    load(&mut shell);
+    assert_eq!(shell.app.decks.decks[0].track.as_ref().unwrap().path, audio);
+    let loaded = shell.app.decks.loaded();
+    let source = std::fs::read(&audio).unwrap();
+    std::fs::remove_file(&audio).unwrap();
+    load(&mut shell);
+    assert!(shell.app.notice.starts_with("Playlist load refused:"));
+    assert_eq!(shell.app.decks.loaded(), loaded);
+    assert_eq!(
+        shell.app.catalog.as_ref().unwrap().list_tracks().unwrap(),
+        references
+    );
+    std::fs::write(&audio, source).unwrap();
+    let rival = root.join("other/Contents");
+    std::fs::create_dir_all(&rival).unwrap();
+    write_wav(&rival.join("Lab A.wav"), 0.6);
+    shell
+        .app
+        .catalog
+        .as_mut()
+        .unwrap()
+        .import_audio_directory(rival.to_str().unwrap())
+        .unwrap();
+    let ambiguous_refs = shell.app.catalog.as_ref().unwrap().list_tracks().unwrap();
+    load(&mut shell);
+    assert!(shell.app.notice.starts_with("Playlist load refused:"));
+    assert_eq!(shell.app.decks.loaded(), loaded);
+    assert_eq!(
+        shell.app.catalog.as_ref().unwrap().list_tracks().unwrap(),
+        ambiguous_refs
+    );
+    std::fs::remove_file(rival.join("Lab A.wav")).unwrap();
+    std::fs::remove_file(&audio).unwrap();
+    load(&mut shell);
+    assert!(shell.app.notice.starts_with("Playlist load refused:"));
+    assert_eq!(shell.app.decks.loaded(), loaded);
+    assert_eq!(
+        shell.app.catalog.as_ref().unwrap().list_tracks().unwrap(),
+        ambiguous_refs
+    );
+    assert_eq!(
+        shell
+            .app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .library_snapshot()
+            .unwrap(),
+        snapshot
+    );
+    assert!(ambiguous_refs.len() > references.len());
+    drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }
 
