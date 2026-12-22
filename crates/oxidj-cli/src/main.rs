@@ -2399,6 +2399,11 @@ fn run_export_library_xml(args: &[String]) -> i32 {
         Ok(report) => write_success_report("export-library-xml", |out| {
             print_counts(out, &report.counts)?;
             writeln!(out, "PreviewVerified: {}", report.preview_verified)?;
+            writeln!(
+                out,
+                "TotalTime 0: {} (Rekordbox will replace their grids)",
+                report.zero_duration_tracks
+            )?;
             print_not_carried(out, &report.not_carried, report.counts.tracks)?;
             if computed {
                 for decision in oxidj_application::ComputedGridDecision::ALL {

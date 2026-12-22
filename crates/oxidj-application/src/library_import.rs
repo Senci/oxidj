@@ -181,6 +181,8 @@ pub struct LibraryImportReport {
 pub struct LibraryExportReport {
     pub counts: LibraryCounts,
     pub not_carried: NotCarried,
+    /// Tracks still exported with a zero duration.
+    pub zero_duration_tracks: usize,
     /// The written bytes re-parsed with the XML preview and matched the catalog.
     pub preview_verified: bool,
     /// With `computed_grids`: one decision per library track, in collection
@@ -1360,6 +1362,22 @@ pub fn export_library_xml(
     if snapshot.tracks.is_empty() && snapshot.roots.is_empty() {
         return Err(fail("catalog holds no imported library"));
     }
+    for track in &mut snapshot.tracks {
+        if track.duration_seconds == 0
+            && let Some(duration) = opened
+                .audio_duration_for_library_location(&track.location)
+                .map_err(|e| LibraryWorkflowError(e.to_string()))?
+            && duration.is_finite()
+            && duration >= 0.0
+        {
+            track.duration_seconds = duration.round().clamp(1.0, f64::from(u32::MAX)) as u32;
+        }
+    }
+    let zero_duration_tracks = snapshot
+        .tracks
+        .iter()
+        .filter(|t| t.duration_seconds == 0)
+        .count();
     let decisions = if computed_grids {
         add_computed_grids(&opened, &mut snapshot)?
     } else {
@@ -1379,6 +1397,7 @@ pub fn export_library_xml(
     Ok(LibraryExportReport {
         counts: snapshot.counts(),
         not_carried: NotCarried::of(&snapshot),
+        zero_duration_tracks,
         preview_verified: true,
         computed_grids: decisions,
     })

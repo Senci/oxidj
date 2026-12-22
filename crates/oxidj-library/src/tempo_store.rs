@@ -192,11 +192,34 @@ impl Catalog {
         location: &str,
         exact_id: TrackId,
     ) -> Result<LibraryComputedGrid, CatalogError> {
+        let donor = match self.same_identity_suffix_track(location, exact_id)? {
+            LocalMatch::Found(id) => id,
+            LocalMatch::Ambiguous => return Ok(LibraryComputedGrid::Ambiguous),
+            LocalMatch::NoMatch => return Ok(LibraryComputedGrid::NotAnalyzed),
+        };
+        let digest: Vec<u8> = self.connection.query_row(
+            "SELECT sha256 FROM tracks WHERE id=?1",
+            [track_key(donor)?],
+            |r| r.get(0),
+        )?;
+        match self.computed_beat_grid(donor)? {
+            Some(grid) if grid.source_sha256.as_slice() == digest => {
+                Ok(LibraryComputedGrid::Found(grid))
+            }
+            _ => Ok(LibraryComputedGrid::NotAnalyzed),
+        }
+    }
+
+    fn same_identity_suffix_track(
+        &self,
+        location: &str,
+        exact_id: TrackId,
+    ) -> Result<LocalMatch, CatalogError> {
         let Some(wanted) = super::waveform_store::decoded_path(location) else {
-            return Ok(LibraryComputedGrid::NotAnalyzed);
+            return Ok(LocalMatch::NoMatch);
         };
         if !wanted.starts_with(b"/Contents/") {
-            return Ok(LibraryComputedGrid::NotAnalyzed);
+            return Ok(LocalMatch::NoMatch);
         }
         let mut stmt = self
             .connection
@@ -209,19 +232,19 @@ impl Catalog {
             .iter()
             .any(|(id, path)| *id == exact_key && path.as_bytes() == wanted)
         {
-            return Ok(LibraryComputedGrid::NotAnalyzed);
+            return Ok(LocalMatch::NoMatch);
         }
         let candidates: Vec<_> = rows
             .iter()
             .filter(|(_, path)| path.len() > wanted.len() && path.as_bytes().ends_with(&wanted))
             .collect();
         let candidate = match candidates.as_slice() {
-            [] => return Ok(LibraryComputedGrid::NotAnalyzed),
+            [] => return Ok(LocalMatch::NoMatch),
             [one] => *one,
-            _ => return Ok(LibraryComputedGrid::Ambiguous),
+            _ => return Ok(LocalMatch::Ambiguous),
         };
         if self.has_nested_rival(&wanted, &candidate.1)? {
-            return Ok(LibraryComputedGrid::Ambiguous);
+            return Ok(LocalMatch::Ambiguous);
         }
         let identity = |id| -> Result<(Vec<u8>, i64), CatalogError> {
             let (digest, length): (Vec<u8>, i64) = self.connection.query_row(
@@ -237,14 +260,36 @@ impl Catalog {
         let exact = identity(exact_key)?;
         let donor = identity(candidate.0)?;
         if exact != donor {
-            return Ok(LibraryComputedGrid::NotAnalyzed);
+            return Ok(LocalMatch::NoMatch);
         }
         let id = TrackId::new(u64::try_from(candidate.0).map_err(|_| bad())?).map_err(|_| bad())?;
-        match self.computed_beat_grid(id)? {
-            Some(grid) if grid.source_sha256.as_slice() == donor.0 => {
-                Ok(LibraryComputedGrid::Found(grid))
-            }
-            _ => Ok(LibraryComputedGrid::NotAnalyzed),
+        Ok(LocalMatch::Found(id))
+    }
+
+    /// Decoded duration for a uniquely resolved local audio reference.
+    pub fn audio_duration_for_library_location(
+        &self,
+        location: &str,
+    ) -> Result<Option<f64>, CatalogError> {
+        let LocalMatch::Found(id) = self.local_track_for_library_location(location)? else {
+            return Ok(None);
+        };
+        let duration = |id| -> Result<Option<f64>, CatalogError> {
+            Ok(self
+                .connection
+                .query_row(
+                    "SELECT duration_seconds FROM audio_facts WHERE track_id=?1",
+                    [track_key(id)?],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        };
+        if let Some(value) = duration(id)? {
+            return Ok(Some(value));
+        }
+        match self.same_identity_suffix_track(location, id)? {
+            LocalMatch::Found(id) => duration(id),
+            _ => Ok(None),
         }
     }
 
