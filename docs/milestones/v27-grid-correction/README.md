@@ -18,7 +18,14 @@ These are real application captures, not mockups; no owner library was opened.
 | Tokyo Day | 1440 | [closed](day-normal-closed.png) | [open](day-normal-open.png) |
 | Tokyo Day | 1000 | [closed](day-narrow-closed.png) | [open](day-narrow-open.png) |
 
-Inspected controls and caption for overlap/clipping in both widths/themes.
+Controls and captions were inspected for overlap/clipping in both widths/themes.
+Review found a mixed-caption repaint artifact in the original Night/normal/open
+frame. That frame was replaced on 2026-12-23 with a fresh native composited
+Bot Screen capture of the same running release process and synthetic catalog,
+after selecting Tokyo Night, closing Settings, clicking empty space to repaint
+and waiting for the pointer badge to disappear. A full-resolution caption crop
+was inspected: “computed, adjusted by you” is clean and complete. The stale
+contact sheet was removed; the linked PNGs are the evidence of record.
 A live native half-beat click saved `beat_one_ms=253.0` for synthetic track 1;
 the seam changed from 0 to −250 ms, the drawn grid shifted and the caption became
 “computed, adjusted by you”. Captures are paused; the NO AUDIO label reflects a
