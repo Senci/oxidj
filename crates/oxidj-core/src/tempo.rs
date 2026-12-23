@@ -111,6 +111,23 @@ pub struct SteadyGrid {
     pub support: f64,
 }
 
+impl SteadyGrid {
+    /// First nonnegative beat near the detected start and its one-based bar number.
+    /// A correction specifies the phase and an absolute beat-one position, not
+    /// the beginning of the track.
+    pub fn start_beat(&self, first_ms: f64, correction_ms: Option<f64>) -> (f64, u8) {
+        let phase = correction_ms.unwrap_or(self.anchor_ms);
+        let mut start = phase + ((first_ms - phase) / self.period_ms).round() * self.period_ms;
+        if start < 0.0 {
+            start += self.period_ms;
+        }
+        let number = correction_ms.map_or(1, |t| {
+            (((start - t) / self.period_ms).round().rem_euclid(4.0) as u8) + 1
+        });
+        (start, number)
+    }
+}
+
 /// Fit a steady grid near the detector tempo, ignoring isolated stray beats.
 pub fn steady_grid(grid: &TempoGrid) -> Option<SteadyGrid> {
     let beats = grid.beats_ms();
@@ -186,6 +203,21 @@ pub fn steady_grid(grid: &TempoGrid) -> Option<SteadyGrid> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steady_start_uses_nearest_nonnegative_beat_or_absolute_correction() {
+        let fit = SteadyGrid {
+            period_ms: 500.0,
+            anchor_ms: 450.0,
+            support: 1.0,
+        };
+        assert_eq!(fit.start_beat(10.0, None), (450.0, 1));
+        assert_eq!(fit.start_beat(980.0, None), (950.0, 1));
+        assert_eq!(fit.start_beat(10.0, Some(1225.0)), (225.0, 3));
+        assert_eq!(fit.start_beat(10.0, Some(120_225.0)), (225.0, 1));
+        assert_eq!(fit.start_beat(980.0, Some(225.0)), (1225.0, 3));
+        assert_eq!(fit.start_beat(10.0, Some(240_225.0)), (225.0, 1));
+    }
 
     #[test]
     fn steady_fit_recovers_quantized_grid_with_missing_and_extra_beats() {

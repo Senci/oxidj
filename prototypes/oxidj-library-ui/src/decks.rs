@@ -233,6 +233,8 @@ pub(crate) struct DeckTrack {
     /// Analyser BPM of a computed grid: its beat times are quantized, so the
     /// display uses this instead of a fit over them.
     pub(crate) computed_bpm: Option<f64>,
+    pub(crate) computed: Result<Option<crate::track_waveform::ComputedTempo>, String>,
+    pub(crate) source_sha256: [u8; 32],
 }
 
 impl DeckTrack {
@@ -253,11 +255,7 @@ impl DeckTrack {
             (Some((_, GridSource::Computed)), Ok(Some(tempo))) if tempo.steady.is_some() => {
                 tempo.steady.map(|fit| {
                     let first = f64::from(tempo.beats_ms[0]);
-                    let mut anchor = fit.anchor_ms
-                        + ((first - fit.anchor_ms) / fit.period_ms).round() * fit.period_ms;
-                    if anchor < 0.0 {
-                        anchor += fit.period_ms;
-                    }
+                    let anchor = fit.start_beat(first, tempo.correction_ms).0;
                     GridFit {
                         beat_ms: fit.period_ms,
                         anchor_ms: anchor,
@@ -299,6 +297,8 @@ impl DeckTrack {
             fit,
             confidence,
             computed_bpm,
+            computed: loaded.tempo,
+            source_sha256: item.track.sha256,
         }
     }
 
@@ -599,6 +599,8 @@ impl MeterLevel {
 /// moves the mirror at once (scrub feel) until the callback confirms it.
 #[derive(Default)]
 pub(crate) struct Deck {
+    pub(crate) grid_open: bool,
+    pub(crate) grid_note: Option<String>,
     pub(crate) track: Option<DeckTrack>,
     pub(crate) audio: DeckAudio,
     pub(crate) position_ms: f64,
@@ -770,6 +772,8 @@ pub(crate) struct DeckLayout {
     pub(crate) cue: [Option<Rect>; 2],
     pub(crate) play: [Option<Rect>; 2],
     pub(crate) sync: [Option<Rect>; 2],
+    pub(crate) grid_toggle: [Option<Rect>; 2],
+    pub(crate) grid_buttons: [Option<[Rect; 5]>; 2],
     pub(crate) key_lock: [Option<Rect>; 2],
     pub(crate) load: [Option<Rect>; 2],
     pub(crate) tempo: [Option<Rect>; 2],
@@ -1047,6 +1051,25 @@ impl DeckArea {
                 Err(reason) => {
                     self.decks[d].sync_off(self.range);
                     self.decks[d].sync_note = Some(reason);
+                }
+            }
+        }
+    }
+
+    /// Re-send phase after an edit, for a follower or its edited master.
+    /// All queueing stays on the UI thread; the callback is unchanged.
+    pub(crate) fn realign_sync(&mut self) {
+        for d in 0..2 {
+            if self.decks[d].sync {
+                match sync_plan(&self.decks, d, self.range) {
+                    Ok(plan) => {
+                        self.decks[d].sync_speed = Some(plan.speed);
+                        self.decks[d].queue(Op::Sync(plan));
+                    }
+                    Err(reason) => {
+                        self.decks[d].sync_off(self.range);
+                        self.decks[d].sync_note = Some(reason);
+                    }
                 }
             }
         }
@@ -2124,7 +2147,12 @@ impl LibraryApp {
             self.shell.toolbar.map_or(40.0, |t| t.height()),
         );
         let detail = fitted_detail(arrangement, sections, mixer_h, screen.height(), budget);
-        let height = area_height(arrangement, sections, mixer_h, detail);
+        let grid_h = if sections.strip && self.decks.decks.iter().any(|d| d.grid_open) {
+            46.0
+        } else {
+            0.0
+        };
+        let height = area_height(arrangement, sections, mixer_h, detail) + grid_h;
         let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         layout.area = Some(area);
         let colours = [0, 1].map(|d| deck_colours(self.settings.deck_palette, d, tokens));
@@ -2141,7 +2169,12 @@ impl LibraryApp {
         } else {
             0.0
         };
-        let heights = block_heights(arrangement, sections, mixer_h, detail);
+        let mut heights = block_heights(arrangement, sections, mixer_h, detail);
+        heights[if arrangement == DeckArrangement::A {
+            0
+        } else {
+            1
+        }] += grid_h;
         let blocks = [0, 1].map(|i| (heights[i] > 0.0).then(|| take(heights[i], &mut y)));
         // Which block holds the waves and which the deck row.
         let (wave_block, row_block) = match arrangement {
@@ -2606,6 +2639,13 @@ impl LibraryApp {
         layout: &mut DeckLayout,
     ) {
         layout.strip = Some(rect);
+        let whole = rect;
+        let grid_h = if self.decks.decks.iter().any(|d| d.grid_open) {
+            46.0
+        } else {
+            0.0
+        };
+        let rect = Rect::from_min_max(rect.min, rect.max - vec2(0.0, grid_h));
         let gap = if centre_w > 0.0 {
             12.0 + centre_w
         } else {
@@ -2639,6 +2679,7 @@ impl LibraryApp {
         self.decks.range = range;
         let mut load = None;
         let mut sync_press = None;
+        let mut grid_press = None;
         let mut range_press = false;
         // Both strips use the grids SYNC actually follows, only while both
         // constant fits are available. Otherwise retain normal display rules.
@@ -2874,7 +2915,25 @@ impl LibraryApp {
                 load = Some(d);
             }
             layout.load[d] = Some(load_r);
-            let meta = Rect::from_min_max(pos2(x, top), pos2(load_r.left() - 4.0, top + META_H));
+            let grid_r = load_r.translate(vec2(-44.0, 0.0));
+            if deck_button(
+                ui,
+                grid_r,
+                "GRID",
+                &format!("Deck {letter} grid controls"),
+                deck.grid_open,
+                true,
+                c.outer,
+                tokens,
+            )
+            .on_hover_text("Show computed beat-grid corrections (imported grids stay read-only)")
+            .clicked()
+            {
+                deck.grid_open = !deck.grid_open;
+                ui.ctx().request_repaint();
+            }
+            layout.grid_toggle[d] = Some(grid_r);
+            let meta = Rect::from_min_max(pos2(x, top), pos2(grid_r.left() - 4.0, top + META_H));
             layout.metadata[d] = Some(meta);
             if self.settings.show_meta && meta.width() > 20.0 {
                 let (title, line2, ink2) = match (&deck.track, &deck.audio) {
@@ -3187,6 +3246,75 @@ impl LibraryApp {
                 tokens.text,
             );
             layout.tempo[d] = Some(fader_r);
+            if deck.grid_open && grid_h > 0.0 {
+                let reason = crate::grid_edit::disabled_reason(deck.track.as_ref());
+                let y = whole.bottom() - grid_h + 2.0;
+                let mut bx = col.left() + RAIL + 4.0;
+                let mut buttons = [Rect::NOTHING; 5];
+                for (i, (label, tip)) in [
+                    ("◀", "Nudge grid earlier by 5 ms"),
+                    ("▶", "Nudge grid later by 5 ms"),
+                    ("½", "Shift grid by half a beat"),
+                    ("1", "Make the fitted beat nearest the playhead beat 1"),
+                    (
+                        "Reset",
+                        "Remove your correction; keep the computed analysis",
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let w = if i == 4 { 42.0 } else { 28.0 };
+                    let r = Rect::from_min_size(pos2(bx, y), vec2(w, 20.0));
+                    buttons[i] = r;
+                    bx += w + 4.0;
+                    if deck_button(
+                        ui,
+                        r,
+                        label,
+                        &format!("Deck {letter} grid: {tip}"),
+                        false,
+                        reason.is_none(),
+                        c.outer,
+                        tokens,
+                    )
+                    .on_hover_text(reason.unwrap_or(tip))
+                    .clicked()
+                    {
+                        grid_press = Some((d, i));
+                    }
+                }
+                layout.grid_buttons[d] = Some(buttons);
+                let adjusted = deck
+                    .track
+                    .as_ref()
+                    .and_then(|t| t.computed.as_ref().ok()?.as_ref()?.correction_ms)
+                    .is_some();
+                let caption = deck.grid_note.as_deref().or(reason).unwrap_or(if adjusted {
+                    "computed, adjusted by you"
+                } else {
+                    "computed · check the beat by ear"
+                });
+                let clip = Rect::from_min_max(
+                    pos2(col.left() + RAIL + 4.0, y + 23.0),
+                    pos2(col.right() - 4.0, whole.bottom()),
+                );
+                ui.painter_at(clip).text(
+                    clip.min,
+                    egui::Align2::LEFT_TOP,
+                    caption,
+                    FontId::proportional(10.5),
+                    if deck.grid_note.is_some() {
+                        tokens.error
+                    } else {
+                        tokens.muted_text
+                    },
+                );
+            }
+        }
+        if let Some((d, action)) = grid_press {
+            self.edit_deck_grid(d, action);
+            ui.ctx().request_repaint();
         }
         if range_press {
             self.settings.tempo_range = match self.settings.tempo_range {

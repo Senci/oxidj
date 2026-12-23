@@ -68,6 +68,28 @@ beat, and 46 were approximately half a beat away. The held-out half accepted
 300: 258 within 35 ms (0.860 precision) and 26 half-beat away. Check computed
 beats by ear; these aggregates do not establish musical correctness.
 
+### Manual computed-grid correction candidate
+
+Task `t_2435fb79`, implementation through `a11003f`, pending independent review
+and protected release. GRID opens a compact, initially closed deck row: nudge
+±5 ms, shift half a beat, make the fitted beat nearest the playhead beat 1,
+or reset. A correction is separate from analysis/vendor data (schema 11), bound
+to the catalog/grid source digest, and survives same-source re-analysis. Negative
+anchors wrap by a whole bar; setting beat 1 late does not truncate earlier beats.
+Imported grids stay read-only and retain precedence. Failed saves preserve the
+visible grid. Drawn beats/bars and seam update immediately; active SYNC receives
+a new existing command for either an edited follower or master, with no callback
+changes. CLI/app opt-in computed XML export carries the grid owner's correction
+and the correct Battito at re-anchors; confidence gating is unchanged.
+
+Synthetic actual-egui controls, reload/reset, refusal, Tab and running-SYNC
+regressions passed. The analyzer-made 90 s case asserts a steady fit and SYNC in
+both directions. CLI long-click XML checks include borrowed corrected grids and
+byte-identical uncorrected/reset output; the frozen full-XML baseline passes.
+Bot Screen evidence and exact final gate are recorded in
+`docs/milestones/v27-grid-correction/README.md`. No owner-catalog writes, new
+Rekordbox run, automatic downbeat detection or real-music accuracy claim.
+
 ### Installed XML grid projection — aggregate only
 
 `1d761a8` passed clean-archive `cargo xtask ci-full` (ci, test, ui-test, deny).

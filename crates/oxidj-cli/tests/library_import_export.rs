@@ -3196,7 +3196,8 @@ fn long_computed_grid_export_tracks_known_clicks() {
         drop(db);
         let output = dir.join("output.xml");
         stdout(&export_with(&catalog, &output, &["--computed-grids"]));
-        let decoded = decode(&std::fs::read(output).unwrap());
+        let baseline = std::fs::read(&output).unwrap();
+        let decoded = decode(&baseline);
         let tempos: Vec<_> = decoded.children[2]
             .iter()
             .filter(|(name, _)| name == "TEMPO")
@@ -3224,6 +3225,56 @@ fn long_computed_grid_export_tracks_known_clicks() {
                 "{bpm} exported={exported_bpm} start={start_error:.2}ms end={end_error:.2}ms"
             ));
         }
+        // Correct to a known click far into the track, not its first beat.
+        // Add an exact reference that borrows the analyzed donor: the donor's
+        // correction must follow the grid, not the reference track's id.
+        let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+        let source = db.list_tracks().unwrap().remove(0);
+        db.insert_track(
+            "shadow",
+            "/Contents/Lab A.wav",
+            source.sha256,
+            source.byte_length,
+        )
+        .unwrap();
+        drop(db);
+        let shadow = dir.join("shadow.xml");
+        stdout(&export_with(&catalog, &shadow, &["--computed-grids"]));
+        assert_eq!(
+            std::fs::read(&shadow).unwrap(),
+            baseline,
+            "uncorrected donor is byte-identical"
+        );
+        let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+        db.set_grid_correction(source.id, source.sha256, 300.0 + 100.0 * period * 1000.0)
+            .unwrap();
+        drop(db);
+        let corrected = dir.join("corrected.xml");
+        stdout(&export_with(&catalog, &corrected, &["--computed-grids"]));
+        let decoded = decode(&std::fs::read(corrected).unwrap());
+        let anchors: Vec<_> = decoded.children[2]
+            .iter()
+            .filter(|(name, _)| name == "TEMPO")
+            .collect();
+        assert!(!anchors.is_empty());
+        for (_, fields) in anchors {
+            let ms = get(fields, "Inizio").parse::<f64>().unwrap() * 1000.0;
+            let index = ((ms - 300.0) / (period * 1000.0)).round() as i64;
+            assert!(
+                (ms - (300.0 + index as f64 * period * 1000.0)).abs() < 1.5,
+                "corrected anchor against known clicks"
+            );
+            assert_eq!(
+                get(fields, "Battito").parse::<i64>().unwrap(),
+                (index - 100).rem_euclid(4) + 1
+            );
+        }
+        let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+        db.reset_grid_correction(source.id, source.sha256).unwrap();
+        drop(db);
+        let reset = dir.join("reset.xml");
+        stdout(&export_with(&catalog, &reset, &["--computed-grids"]));
+        assert_eq!(std::fs::read(reset).unwrap(), baseline);
         std::fs::remove_dir_all(dir).unwrap();
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));

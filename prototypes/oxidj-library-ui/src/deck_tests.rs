@@ -17,6 +17,300 @@ use std::path::{Path, PathBuf};
 
 type Frame = egui::FullOutput;
 
+fn correction_harness() -> (PathBuf, Harness) {
+    let root = temp_root("grid-correction");
+    for name in ["a.wav", "b.wav"] {
+        write_loop_wav(&root.join("audio").join(name), 90.0, 120.0, 0.9);
+    }
+    let db = root.join("catalog.sqlite");
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    for name in ["a.wav", "b.wav"] {
+        let item = track_of(&catalog, name);
+        oxidj_application::analyze_track_waveform(&mut catalog, item.track.id, false).unwrap();
+        let grid = oxidj_core::tempo::TempoGrid::new(
+            120.0,
+            (0..180).map(|i| 3 + i * 500).collect(),
+            0.9,
+            "synthetic clicks",
+        )
+        .unwrap();
+        catalog
+            .store_computed_beat_grid(
+                item.track.id,
+                item.track.sha256,
+                oxidj_library::TempoBasis {
+                    sample_rate: 44_100,
+                    duration_ms: 90_000,
+                    range_min_bpm: 60,
+                    range_max_bpm: 180,
+                },
+                &grid,
+            )
+            .unwrap();
+    }
+    drop(catalog);
+    let mut h = Harness::new(db);
+    h.select_and_load("a.wav", egui::Key::A);
+    h.select_and_load("b.wav", egui::Key::B);
+    (root, h)
+}
+
+fn correction(h: &Harness, d: usize) -> Option<f64> {
+    h.deck(d)
+        .track
+        .as_ref()
+        .unwrap()
+        .computed
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .correction_ms
+}
+
+/// Synthetic-only Bot Screen input. Bind the output directory at /mnt when
+/// launching the app so no private paths appear in the evidence captures.
+#[test]
+#[ignore]
+fn seed_grid_correction_capture_catalog() {
+    let dest = PathBuf::from(std::env::var("OXIDJ_GRID_CAPTURE_DIR").unwrap());
+    std::fs::create_dir_all(dest.join("audio")).unwrap();
+    let (root, h) = correction_harness();
+    for name in ["a.wav", "b.wav"] {
+        std::fs::copy(root.join("audio").join(name), dest.join("audio").join(name)).unwrap();
+    }
+    let db = dest.join("library.sqlite");
+    let sql = rusqlite::Connection::open(&h.app.db_path).unwrap();
+    sql.execute("VACUUM INTO ?1", [db.to_str().unwrap()])
+        .unwrap();
+    drop(sql);
+    drop(h);
+    let sql = rusqlite::Connection::open(db).unwrap();
+    for name in ["a.wav", "b.wav"] {
+        sql.execute(
+            "UPDATE tracks SET path=?1 WHERE path LIKE ?2",
+            rusqlite::params![format!("/mnt/audio/{name}"), format!("%/{name}")],
+        )
+        .unwrap();
+    }
+    drop(sql);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn grid_correction_real_controls_persist_wrap_reset_and_refuse_failed_save() {
+    let (root, mut h) = correction_harness();
+    assert!(!h.deck(0).grid_open);
+    assert!(h.layout().grid_buttons[0].is_none());
+    h.click(h.layout().grid_toggle[0].unwrap().center());
+    let button = |h: &Harness, n: usize| h.layout().grid_buttons[0].unwrap()[n].center();
+    // 3 ms - 5 ms wraps by a bar, never sticks at zero or loses beat 1.
+    h.click(button(&h, 0));
+    assert_eq!(correction(&h, 0), Some(1998.0));
+    assert_eq!(
+        h.deck(0).track.as_ref().unwrap().fit.unwrap().anchor_ms,
+        498.0
+    );
+    h.click(button(&h, 1));
+    assert_eq!(correction(&h, 0), Some(2003.0));
+    h.click(button(&h, 2));
+    assert_eq!(correction(&h, 0), Some(2253.0));
+    h.seek(0, 60_300.0);
+    h.click(button(&h, 3));
+    assert_eq!(correction(&h, 0), Some(60_253.0));
+    let out = h.settle();
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(s, _)| s == "computed, adjusted by you")
+    );
+    let grid = h.deck(0).track.as_ref().unwrap().beat_grid().unwrap();
+    assert!(
+        !grid.beats_in((0.0, 1000.0)).is_empty(),
+        "late beat 1 preserves early coverage"
+    );
+    assert!(
+        grid.beats_in((60_252.0, 60_254.0))[0].1.is_some(),
+        "beat 1 is a bar line"
+    );
+    let db = h.app.db_path.clone();
+    drop(h);
+    let mut h = Harness::new(db);
+    h.select_and_load("a.wav", egui::Key::A);
+    assert_eq!(correction(&h, 0), Some(60_253.0));
+    h.click(h.layout().grid_toggle[0].unwrap().center());
+    h.click(button(&h, 4));
+    assert_eq!(correction(&h, 0), None);
+    assert_eq!(
+        h.deck(0).track.as_ref().unwrap().fit.unwrap().anchor_ms,
+        3.0
+    );
+    // A real database write refusal must leave the visible model unchanged.
+    let sql = rusqlite::Connection::open(&h.app.db_path).unwrap();
+    sql.execute_batch("CREATE TRIGGER refuse_grid BEFORE INSERT ON track_grid_corrections BEGIN SELECT RAISE(ABORT,'injected grid save failure'); END;").unwrap();
+    h.click(button(&h, 1));
+    assert_eq!(correction(&h, 0), None);
+    assert!(
+        h.deck(0)
+            .grid_note
+            .as_deref()
+            .unwrap()
+            .contains("injected grid save failure")
+    );
+    assert_eq!(
+        h.deck(0).track.as_ref().unwrap().fit.unwrap().anchor_ms,
+        3.0
+    );
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn grid_correction_disabled_reasons_and_tab_traversal() {
+    let (root, mut h) = correction_harness();
+    h.click(h.layout().grid_toggle[0].unwrap().center());
+    // One Tab pass reaches all five controls in the production focus scope.
+    if let Some(id) = h.ctx.memory(|m| m.focused()) {
+        h.ctx.memory_mut(|m| m.surrender_focus(id));
+    }
+    let mut reached = [false; 5];
+    for _ in 0..100 {
+        h.key(egui::Key::Tab, egui::Modifiers::SHIFT);
+        if let Some(rect) = h.focused_rect() {
+            for (i, button) in h.layout().grid_buttons[0].unwrap().iter().enumerate() {
+                reached[i] |= rect.intersects(*button);
+            }
+        }
+        if reached.iter().all(|v| *v) {
+            break;
+        }
+    }
+    assert_eq!(reached, [true; 5]);
+    for reason in [
+        "imported grid (read-only)",
+        "no steady fit",
+        "no grid",
+        "stale source",
+    ] {
+        let track = h.app.decks.decks[0].track.as_mut().unwrap();
+        match reason {
+            "imported grid (read-only)" => {
+                track.grid.as_mut().unwrap().1 = crate::track_waveform::GridSource::Library
+            }
+            "no steady fit" => {
+                track.grid.as_mut().unwrap().1 = crate::track_waveform::GridSource::Computed;
+                track.computed.as_mut().unwrap().as_mut().unwrap().steady = None;
+            }
+            "no grid" => track.computed = Ok(None),
+            _ => track.computed = Err("stored grid is out of date (source changed)".into()),
+        }
+        let out = h.settle();
+        assert!(texts(&out).iter().any(|(s, _)| s == reason));
+        let buttons = h.layout().grid_buttons[0].unwrap();
+        for r in buttons {
+            h.click(r.center());
+        }
+        assert!(
+            h.deck(0).grid_note.is_none(),
+            "disabled buttons must not dispatch"
+        );
+    }
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn grid_correction_realigns_running_sync_when_follower_or_master_is_edited() {
+    let (root, mut h) = correction_harness();
+    for d in 0..2 {
+        h.click(h.layout().grid_toggle[d].unwrap().center());
+    }
+    h.seek(0, 10_000.0);
+    h.seek(1, 15_000.0);
+    h.app.decks.decks[0].toggle_play();
+    h.app.decks.decks[1].toggle_play();
+    h.settle();
+    h.click(h.layout().sync[1].unwrap().center());
+    assert!(engine_phase_error_ms(&h) < 1.0);
+    for edited in [1, 0] {
+        let before = h.app.decks.engine.deck(1).applied;
+        h.click(h.layout().grid_buttons[edited].unwrap()[2].center());
+        assert!(h.deck(1).sync && h.deck(0).playing && h.deck(1).playing);
+        assert!(h.app.decks.engine.deck(1).applied > before);
+        assert!(engine_phase_error_ms(&h) < 1.0, "edited deck {edited}");
+        let out = h.settle();
+        assert!(
+            texts(&out)
+                .iter()
+                .any(|(s, _)| s.starts_with("Δ +0 ms") || s.starts_with("Δ -0 ms"))
+        );
+    }
+    h.click(h.layout().grid_buttons[0].unwrap()[4].center());
+    assert!(engine_phase_error_ms(&h) < 1.0);
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn grid_correction_exports_through_real_app_button() {
+    let (root, mut h) = correction_harness();
+    let track = h
+        .app
+        .tracks
+        .iter()
+        .find(|t| t.track.id.as_u64() == h.id_of("a.wav"))
+        .unwrap();
+    let location = oxidj_application::location_uri(&track.track.path).0;
+    h.app
+        .catalog
+        .as_mut()
+        .unwrap()
+        .import_library(&LibrarySnapshot {
+            tracks: vec![LibraryTrack {
+                title: "Synthetic clicks".into(),
+                location,
+                duration_seconds: 90,
+                ..Default::default()
+            }],
+            roots: vec![],
+        })
+        .unwrap();
+    h.click(h.layout().grid_toggle[0].unwrap().center());
+    h.click(h.layout().grid_buttons[0].unwrap()[2].center());
+    assert_eq!(correction(&h, 0), Some(253.0));
+    h.seek(0, 60_300.0);
+    h.click(h.layout().grid_buttons[0].unwrap()[3].center());
+    let output = root.join("app-corrected.xml");
+    h.app.catalog_export_open = true;
+    h.app.catalog_export_path = output.display().to_string();
+    let out = h.settle();
+    let center = |out: &Frame, name: &str| {
+        let b = node(out, name).bounds().unwrap();
+        egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
+    };
+    h.click(center(&out, "Include OxiDJ computed beat grids"));
+    let out = h.settle();
+    h.click(center(&out, "Export catalog XML"));
+    assert!(
+        h.app.notice.contains("1 computed beat grid"),
+        "{}",
+        h.app.notice
+    );
+    // Independent XML decode checks the exact artifact produced by the UI,
+    // not separately prepared adapter output. Late beat one remains phase 253.
+    let check = std::process::Command::new("python3").args(["-c", "import sys,xml.etree.ElementTree as E; t=E.parse(sys.argv[1]).find('./COLLECTION/TRACK/TEMPO'); assert t.attrib == {'Inizio':'0.253','Bpm':'120.00','Metro':'4/4','Battito':'1'}, t.attrib"]).arg(output).output().unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn synthetic_124_bpm_analysis_and_deck_grid_diagnostic() {
     let root = temp_root("tempo-124-diagnostic");
@@ -301,7 +595,7 @@ fn sync_accepts_analyzed_constant_tempos_in_both_directions() {
     for bpm in [124, 128] {
         write_loop_wav(
             &root.join(format!("audio/click-{bpm}.wav")),
-            60.0,
+            90.0,
             bpm as f32,
             0.9,
         );
@@ -320,6 +614,11 @@ fn sync_accepts_analyzed_constant_tempos_in_both_directions() {
             oxidj_application::DEFAULT_TEMPO_RANGE,
         )
         .unwrap();
+        let stored = catalog.computed_beat_grid(item.track.id).unwrap().unwrap();
+        assert!(
+            oxidj_core::tempo::steady_grid(&stored.grid).is_some(),
+            "90 s analyzer output must reach steady fit"
+        );
         decks[d].track = Some(decks::DeckTrack::read(Some(&catalog), &item));
         decks[d].audio = DeckAudio::Ready { rate: 44_100 };
     }

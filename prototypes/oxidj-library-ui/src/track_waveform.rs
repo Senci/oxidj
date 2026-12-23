@@ -95,6 +95,7 @@ pub(crate) struct ComputedTempo {
     pub(crate) algorithm: String,
     pub(crate) beats_ms: Vec<u32>,
     pub(crate) steady: Option<oxidj_core::tempo::SteadyGrid>,
+    pub(crate) correction_ms: Option<f64>,
 }
 
 impl ComputedTempo {
@@ -103,11 +104,7 @@ impl ComputedTempo {
     fn beats(&self) -> Vec<oxidj_library::LibraryBeat> {
         if let Some(fit) = self.steady {
             let first = f64::from(self.beats_ms[0]);
-            let mut anchor =
-                fit.anchor_ms + ((first - fit.anchor_ms) / fit.period_ms).round() * fit.period_ms;
-            if anchor < 0.0 {
-                anchor += fit.period_ms;
-            }
+            let (anchor, number) = fit.start_beat(first, self.correction_ms);
             let last = f64::from(*self.beats_ms.last().unwrap());
             let count = (((last - anchor) / fit.period_ms).round() as usize).saturating_add(1);
             let tempo = (60_000.0 / fit.period_ms * 100.0).round() as u32;
@@ -115,7 +112,7 @@ impl ComputedTempo {
                 .map(|i| oxidj_library::LibraryBeat {
                     time_ms: (anchor + i as f64 * fit.period_ms).round() as u32,
                     tempo_hundredths_bpm: tempo,
-                    beat_in_bar: (i % 4 + 1) as u8,
+                    beat_in_bar: ((usize::from(number) - 1 + i) % 4 + 1) as u8,
                 })
                 .collect();
         }
@@ -206,6 +203,9 @@ impl Loaded {
                         algorithm: stored.grid.algorithm().to_owned(),
                         beats_ms: stored.grid.beats_ms().to_vec(),
                         steady: oxidj_core::tempo::steady_grid(&stored.grid),
+                        correction_ms: db
+                            .grid_correction(item.track.id, stored.source_sha256)
+                            .map_err(|e| e.to_string())?,
                     }))
                 }
                 Ok(Some(_)) => Err("stored grid is out of date (source changed)".into()),
@@ -663,6 +663,26 @@ fn vendor_strip(ui: &mut Ui, waveform: &VendorWaveform, tokens: ColorTokens) -> 
 #[cfg(test)]
 mod tests {
     #[test]
+    fn computed_lines_apply_beat_one_correction_without_truncating_start() {
+        let tempo = super::ComputedTempo {
+            bpm: 120.0,
+            confidence: 0.9,
+            algorithm: "test".into(),
+            beats_ms: (0..140).map(|i| 10 + i * 500).collect(),
+            steady: Some(oxidj_core::tempo::SteadyGrid {
+                period_ms: 500.0,
+                anchor_ms: 10.0,
+                support: 1.0,
+            }),
+            correction_ms: Some(1225.0),
+        };
+        let beats = tempo.beats();
+        assert_eq!((beats[0].time_ms, beats[0].beat_in_bar), (225, 3));
+        assert_eq!((beats[2].time_ms, beats[2].beat_in_bar), (1225, 1));
+        assert!(beats.last().unwrap().time_ms > 68_000);
+    }
+
+    #[test]
     fn computed_lines_follow_steady_fit_despite_missing_and_extra_beats() {
         let period = 60_000.0 / 123.47;
         let mut beats: Vec<u32> = (0..750)
@@ -678,6 +698,7 @@ mod tests {
             algorithm: "test".into(),
             beats_ms: beats,
             steady: oxidj_core::tempo::steady_grid(&grid),
+            correction_ms: None,
         };
         let lines = tempo.beats();
         assert_eq!(lines.len(), 750);
