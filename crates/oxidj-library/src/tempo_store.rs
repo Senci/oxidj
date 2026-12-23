@@ -76,6 +76,72 @@ fn bad() -> CatalogError {
 }
 
 impl Catalog {
+    /// Persist the beat-one anchor for a source-bound computed grid.
+    pub fn set_grid_correction(
+        &mut self,
+        id: TrackId,
+        source: [u8; 32],
+        time: f64,
+    ) -> Result<(), CatalogError> {
+        if !time.is_finite() || !(0.0..=f64::from(u32::MAX)).contains(&time) {
+            return Err(CatalogError::InvalidRecord("invalid beat-one time"));
+        }
+        let key = track_key(id)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let row: Option<(i64, f64, String, Vec<u8>)> = tx.query_row(
+            "SELECT g.bpm_hundredths,g.confidence,g.algorithm,g.beats FROM track_tempo_grids g JOIN tracks t ON t.id=g.track_id WHERE g.track_id=?1 AND g.source_sha256=?2 AND t.sha256=?2",
+            rusqlite::params![key, source.as_slice()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ).optional()?;
+        let (bpm, confidence, algorithm, bytes) = row.ok_or(CatalogError::InvalidRecord(
+            "missing or stale computed grid",
+        ))?;
+        if bytes.len() % 4 != 0 {
+            return Err(bad());
+        }
+        let beats = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b))
+            .collect();
+        let grid = TempoGrid::new(bpm as f64 / 100.0, beats, confidence as f32, algorithm)
+            .map_err(|_| bad())?;
+        if oxidj_core::tempo::steady_grid(&grid).is_none() {
+            return Err(CatalogError::InvalidRecord(
+                "computed grid has no steady fit",
+            ));
+        }
+        tx.execute("INSERT INTO track_grid_corrections(track_id,source_sha256,beat_one_ms) VALUES(?1,?2,?3) ON CONFLICT(track_id) DO UPDATE SET source_sha256=excluded.source_sha256,beat_one_ms=excluded.beat_one_ms", rusqlite::params![key, source.as_slice(), time])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Read a correction only for its source identity.
+    pub fn grid_correction(
+        &self,
+        id: TrackId,
+        source: [u8; 32],
+    ) -> Result<Option<f64>, CatalogError> {
+        Ok(self.connection.query_row("SELECT c.beat_one_ms FROM track_grid_corrections c JOIN tracks t ON t.id=c.track_id JOIN track_tempo_grids g ON g.track_id=c.track_id WHERE c.track_id=?1 AND c.source_sha256=?2 AND t.sha256=?2 AND g.source_sha256=?2", rusqlite::params![track_key(id)?, source.as_slice()], |r| r.get(0)).optional()?)
+    }
+
+    /// Delete the correction for a source identity.
+    pub fn reset_grid_correction(
+        &mut self,
+        id: TrackId,
+        source: [u8; 32],
+    ) -> Result<bool, CatalogError> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let count = tx.execute("DELETE FROM track_grid_corrections WHERE track_id=?1 AND source_sha256=?2 AND EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND sha256=?2)", rusqlite::params![track_key(id)?, source.as_slice()])?;
+        tx.commit()?;
+        Ok(count != 0)
+    }
+
     /// Store (or replace) the computed grid of catalog track `id`. Refused,
     /// storing nothing, for an unknown track or an invalid basis. Idempotent:
     /// storing the same values again leaves the row identical.
@@ -805,6 +871,78 @@ mod tests {
     }
 
     #[test]
+    fn correction_table_preserves_fractional_anchor_and_source_binding() {
+        let path = db();
+        let mut catalog = Catalog::open(&path).unwrap();
+        let track = catalog.insert_track("op", "/a.wav", [7; 32], 10).unwrap();
+        let beats = (0..140).map(|i| 225 + i * 500).collect();
+        let steady = TempoGrid::new(120.0, beats, 0.9, "test").unwrap();
+        catalog
+            .store_computed_beat_grid(track.id, [7; 32], BASIS, &steady)
+            .unwrap();
+        catalog
+            .set_grid_correction(track.id, [7; 32], 1225.25)
+            .unwrap();
+        assert_eq!(
+            catalog.grid_correction(track.id, [7; 32]).unwrap(),
+            Some(1225.25)
+        );
+        assert_eq!(catalog.grid_correction(track.id, [8; 32]).unwrap(), None);
+        assert!(catalog.set_grid_correction(track.id, [8; 32], 1.0).is_err());
+        assert!(
+            catalog
+                .set_grid_correction(track.id, [7; 32], f64::NAN)
+                .is_err()
+        );
+        catalog
+            .store_computed_beat_grid(track.id, [7; 32], BASIS, &steady)
+            .unwrap();
+        drop(catalog);
+        let mut catalog = Catalog::open(&path).unwrap();
+        assert_eq!(
+            catalog.grid_correction(track.id, [7; 32]).unwrap(),
+            Some(1225.25)
+        );
+        assert!(catalog.reset_grid_correction(track.id, [7; 32]).unwrap());
+        assert_eq!(catalog.grid_correction(track.id, [7; 32]).unwrap(), None);
+        drop(catalog);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn schema_ten_migration_preserves_track_and_adds_correction_table() {
+        let path = db();
+        {
+            let mut connection = rusqlite::Connection::open(&path).unwrap();
+            rusqlite_migration::Migrations::from_slice(&crate::MIGRATION_LIST[..10])
+                .to_latest(&mut connection)
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO tracks(id,path,sha256,byte_length) VALUES(1,'/a.wav',?1,10)",
+                    [[7_u8; 32].as_slice()],
+                )
+                .unwrap();
+        }
+        let catalog = Catalog::open(&path).unwrap();
+        let version: i64 = catalog
+            .connection
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 11);
+        assert_eq!(catalog.list_tracks().unwrap().len(), 1);
+        let count: i64 = catalog
+            .connection
+            .query_row("SELECT count(*) FROM track_grid_corrections", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0);
+        drop(catalog);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn v6_catalog_migrates_to_v7_keeping_data_and_durability() {
         let path = db();
         {
@@ -844,7 +982,7 @@ mod tests {
             (version, journal.to_ascii_lowercase().as_str()),
             (crate::SCHEMA_VERSION, "wal")
         );
-        assert_eq!(crate::SCHEMA_VERSION, 10);
+        assert_eq!(crate::SCHEMA_VERSION, 11);
         let id = catalog.list_tracks().unwrap()[0].id;
         let kept: Vec<u8> = catalog
             .connection

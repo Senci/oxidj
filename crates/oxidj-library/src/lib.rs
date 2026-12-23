@@ -39,7 +39,7 @@ pub use oxidj_core::TrackId;
 pub use tempo_store::{LibraryComputedGrid, StoredBeatGrid, TEMPO_GRID_FORMAT_VERSION, TempoBasis};
 pub use waveform_store::{StoredWaveform, VendorWaveform, WAVEFORM_FORMAT_VERSION};
 
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 const MIGRATION_LIST: &[M<'static>] = &[
     M::up(
         "CREATE TABLE tracks (\
@@ -194,6 +194,13 @@ const MIGRATION_LIST: &[M<'static>] = &[
          INSERT INTO library_track_identity SELECT position, randomblob(16) FROM library_tracks;\
          CREATE TRIGGER library_track_identity_insert AFTER INSERT ON library_tracks BEGIN INSERT INTO library_track_identity VALUES (NEW.position, randomblob(16)); END;\
          CREATE TRIGGER library_track_identity_delete AFTER DELETE ON library_tracks BEGIN DELETE FROM library_track_identity WHERE track_position = OLD.position; END;",
+    ),
+    M::up(
+        "CREATE TABLE track_grid_corrections (\
+            track_id INTEGER PRIMARY KEY REFERENCES tracks(id),\
+            source_sha256 BLOB NOT NULL CHECK (length(source_sha256) = 32),\
+            beat_one_ms REAL NOT NULL CHECK (beat_one_ms >= 0)\
+        );",
     ),
 ];
 const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRATION_LIST);
