@@ -71,6 +71,35 @@ fn correction(h: &Harness, d: usize) -> Option<f64> {
         .correction_ms
 }
 
+/// Synthetic-only Bot Screen input. Bind the output directory at /mnt when
+/// launching the app so no private paths appear in the evidence captures.
+#[test]
+#[ignore]
+fn seed_grid_correction_capture_catalog() {
+    let dest = PathBuf::from(std::env::var("OXIDJ_GRID_CAPTURE_DIR").unwrap());
+    std::fs::create_dir_all(dest.join("audio")).unwrap();
+    let (root, h) = correction_harness();
+    for name in ["a.wav", "b.wav"] {
+        std::fs::copy(root.join("audio").join(name), dest.join("audio").join(name)).unwrap();
+    }
+    let db = dest.join("library.sqlite");
+    let sql = rusqlite::Connection::open(&h.app.db_path).unwrap();
+    sql.execute("VACUUM INTO ?1", [db.to_str().unwrap()])
+        .unwrap();
+    drop(sql);
+    drop(h);
+    let sql = rusqlite::Connection::open(db).unwrap();
+    for name in ["a.wav", "b.wav"] {
+        sql.execute(
+            "UPDATE tracks SET path=?1 WHERE path LIKE ?2",
+            rusqlite::params![format!("/mnt/audio/{name}"), format!("%/{name}")],
+        )
+        .unwrap();
+    }
+    drop(sql);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn grid_correction_real_controls_persist_wrap_reset_and_refuse_failed_save() {
     let (root, mut h) = correction_harness();
