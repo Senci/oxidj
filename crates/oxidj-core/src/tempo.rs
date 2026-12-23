@@ -100,9 +100,142 @@ impl TempoGrid {
     }
 }
 
+/// A constant-tempo approximation of computed beats, in milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SteadyGrid {
+    /// Duration of one beat.
+    pub period_ms: f64,
+    /// A beat position near the beginning of the track.
+    pub anchor_ms: f64,
+    /// Fraction of observed beats within 30 ms of the grid.
+    pub support: f64,
+}
+
+/// Fit a steady grid near the detector tempo, ignoring isolated stray beats.
+pub fn steady_grid(grid: &TempoGrid) -> Option<SteadyGrid> {
+    let beats = grid.beats_ms();
+    if beats.len() < 16 || beats.last()? - beats[0] < 60_000 || grid.bpm() <= 0.0 {
+        return None;
+    }
+    let initial = 60_000.0 / grid.bpm();
+    if !initial.is_finite() || !(150.0..=6_000.0).contains(&initial) {
+        return None;
+    }
+    let span = f64::from(beats.last()? - beats[0]);
+    let step = initial * initial / span / 8.0;
+    let count = (initial * 0.03 / step).ceil() as usize;
+    if count > 10_000 {
+        return None;
+    }
+    let mut best = (0.0, initial, 0.0);
+    for i in 0..count {
+        let period = initial * 0.985 + i as f64 * step;
+        let (mut x, mut y) = (0.0, 0.0);
+        for &t in beats {
+            let phase = std::f64::consts::TAU * f64::from(t) / period;
+            x += phase.cos();
+            y += phase.sin();
+        }
+        let strength = x.hypot(y);
+        if strength > best.0 {
+            best = (
+                strength,
+                period,
+                y.atan2(x) * period / std::f64::consts::TAU,
+            );
+        }
+    }
+    let (_, mut period, mut anchor) = best;
+    for tolerance in [60.0, 40.0, 30.0] {
+        let (mut n, mut si, mut st, mut sii, mut sit) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for &t in beats {
+            let t = f64::from(t);
+            let i = ((t - anchor) / period).round();
+            if (t - anchor - i * period).abs() < tolerance {
+                n += 1.0;
+                si += i;
+                st += t;
+                sii += i * i;
+                sit += i * t;
+            }
+        }
+        if n < 8.0 || n * sii <= si * si {
+            return None;
+        }
+        period = (n * sit - si * st) / (n * sii - si * si);
+        anchor = (st - period * si) / n;
+    }
+    if !period.is_finite() || period <= 0.0 || !anchor.is_finite() {
+        return None;
+    }
+    let support = beats
+        .iter()
+        .filter(|&&t| {
+            let offset = f64::from(t) - anchor;
+            (offset - (offset / period).round() * period).abs() < 30.0
+        })
+        .count() as f64
+        / beats.len() as f64;
+    (support >= 0.90).then_some(SteadyGrid {
+        period_ms: period,
+        anchor_ms: anchor.rem_euclid(period),
+        support,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steady_fit_recovers_quantized_grid_with_missing_and_extra_beats() {
+        let period = 60_000.0 / 127.37;
+        let mut beats: Vec<u32> = (0..700)
+            .filter(|i| *i != 123)
+            .map(|i| ((137.0 + f64::from(i) * period) / 10.0).round() as u32 * 10)
+            .collect();
+        beats.push(73_123);
+        beats.sort_unstable();
+        let grid = TempoGrid::new(127.37, beats, 0.9, "test").unwrap();
+        let fit = steady_grid(&grid).expect("quantized constant grid");
+        assert!((fit.period_ms - period).abs() < 0.02);
+        assert!(
+            ((fit.anchor_ms - 137.0 + period / 2.0).rem_euclid(period) - period / 2.0).abs() < 3.0
+        );
+        assert!(fit.support > 0.99);
+    }
+
+    #[test]
+    fn steady_fit_rejects_short_random_and_changing_tempo() {
+        let short = TempoGrid::new(120.0, vec![0, 500, 1000], 0.9, "test").unwrap();
+        assert_eq!(steady_grid(&short), None);
+        let mut seed = 7_u32;
+        let mut t = 0_u32;
+        let random: Vec<u32> = (0..500)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                t += 250 + seed % 500;
+                t
+            })
+            .collect();
+        assert_eq!(
+            steady_grid(&TempoGrid::new(120.0, random, 0.9, "test").unwrap()),
+            None
+        );
+        let changed: Vec<u32> = (0..600)
+            .map(|i| {
+                if i < 300 {
+                    i * 500
+                } else {
+                    150_000 + (i - 300) * 520
+                }
+            })
+            .collect();
+        assert_eq!(
+            steady_grid(&TempoGrid::new(120.0, changed, 0.9, "test").unwrap()),
+            None
+        );
+    }
 
     #[test]
     fn rounds_bpm_and_validates() {
