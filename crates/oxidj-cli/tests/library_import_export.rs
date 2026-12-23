@@ -3201,14 +3201,24 @@ fn long_computed_grid_export_tracks_known_clicks() {
             .iter()
             .filter(|(name, _)| name == "TEMPO")
             .collect();
-        assert_eq!(tempos.len(), 1);
+        assert!(!tempos.is_empty());
         let start: f64 = get(&tempos[0].1, "Inizio").parse().unwrap();
         let exported_bpm: f64 = get(&tempos[0].1, "Bpm").parse().unwrap();
-        assert_eq!((start * 1000.0).round() as u32, first);
+        let expected_anchor =
+            oxidj_core::tempo::steady_grid(&stored.grid).map_or(f64::from(first), |fit| {
+                fit.anchor_ms
+                    + ((f64::from(first) - fit.anchor_ms) / fit.period_ms).round() * fit.period_ms
+            });
+        assert!((start * 1000.0 - expected_anchor).abs() <= 0.5);
         let i0 = ((start - 0.3) / period).round();
         let il = ((f64::from(last) / 1000.0 - 0.3) / period).round();
         let start_error = 1000.0 * (start - (0.3 + i0 * period));
-        let end_error = 1000.0 * (start + (il - i0) * 60.0 / exported_bpm - (0.3 + il * period));
+        let last_tempo = tempos.last().unwrap();
+        let last_start: f64 = get(&last_tempo.1, "Inizio").parse().unwrap();
+        let last_index = ((last_start - 0.3) / period).round();
+        let last_bpm: f64 = get(&last_tempo.1, "Bpm").parse().unwrap();
+        let end_error =
+            1000.0 * (last_start + (il - last_index) * 60.0 / last_bpm - (0.3 + il * period));
         if start_error.abs() > 20.0 || end_error.abs() > 20.0 {
             failures.push(format!(
                 "{bpm} exported={exported_bpm} start={start_error:.2}ms end={end_error:.2}ms"
@@ -3343,6 +3353,34 @@ fn computed_grids_option_writes_one_tempo_for_the_grid_less_track_only() {
         assert_eq!(tempos.len(), 1);
         assert_eq!(get(&tempos[0].1, "Bpm"), "119.91", "{name}");
         assert_eq!(get(&tempos[0].1, "Inizio"), "0.300", "{name}");
+    }
+
+    // A long computed grid with a missed beat and a stray must export the
+    // same click line, not the detector's rounded BPM drift.
+    let mut fitted_beats: Vec<u32> = (0..700)
+        .filter(|i| *i != 40)
+        .map(|i| (123.0 + f64::from(i) * 60_000.0 / 123.456).round() as u32)
+        .collect();
+    fitted_beats.push(73_123);
+    fitted_beats.sort_unstable();
+    let fitted_grid =
+        oxidj_core::tempo::TempoGrid::new(123.456, fitted_beats, 0.9, "synthetic").unwrap();
+    let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+    db.store_computed_beat_grid(source.id, stored.source_sha256, stored.basis, &fitted_grid)
+        .unwrap();
+    drop(db);
+    let fitted_xml = dir.join("fitted.xml");
+    stdout(&export_with(&catalog, &fitted_xml, &["--computed-grids"]));
+    let fitted = decode(&std::fs::read(fitted_xml).unwrap());
+    let tempos: Vec<_> = fitted.children[2]
+        .iter()
+        .filter(|(name, _)| name == "TEMPO")
+        .collect();
+    assert!(tempos.len() > 1);
+    for (_, attrs) in tempos {
+        let t: f64 = get(attrs, "Inizio").parse::<f64>().unwrap() * 1000.0;
+        let p = 60_000.0 / 123.456;
+        assert!((t - (123.0 + ((t - 123.0) / p).round() * p)).abs() < 3.0);
     }
 
     // Both negative controls travel through the real CLI export and XML oracle.

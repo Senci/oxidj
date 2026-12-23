@@ -278,9 +278,14 @@ fn add_computed_grids(
                         return Err(fail("stored computed grid is invalid"));
                     };
                     let anchor = fit.map_or(f64::from(first), |fit| {
-                        fit.anchor_ms
+                        let anchor = fit.anchor_ms
                             + ((f64::from(first) - fit.anchor_ms) / fit.period_ms).round()
-                                * fit.period_ms
+                                * fit.period_ms;
+                        if anchor < 0.0 {
+                            anchor + fit.period_ms
+                        } else {
+                            anchor
+                        }
                     });
                     let time_ms = anchor.round().max(0.0) as u32;
                     let count = fit.map_or(stored.grid.beats_ms().len(), |fit| {

@@ -28,7 +28,8 @@ pub const DETAIL_SECONDS: f64 = 8.0;
 pub const GRID_SOURCE_LABEL: &str = "beat grid: library import (vendor-derived)";
 /// B2c: a computed grid has no downbeat, so bars are counted in fours from
 /// the first detected beat (bar lines every 4th beat); this caption says so.
-pub const COMPUTED_GRID_NOTE: &str = "beats counted from first detected beat";
+pub const COMPUTED_GRID_NOTE: &str =
+    "beats counted from first detected beat · check the beat by ear";
 /// Below this analyser confidence the computed BPM carries a muted "low"
 /// badge. Confidence is taktus `sure` clamped to 0..=1, not a calibrated
 /// probability, so the badge is only a hint.
@@ -102,8 +103,11 @@ impl ComputedTempo {
     fn beats(&self) -> Vec<oxidj_library::LibraryBeat> {
         if let Some(fit) = self.steady {
             let first = f64::from(self.beats_ms[0]);
-            let anchor =
+            let mut anchor =
                 fit.anchor_ms + ((first - fit.anchor_ms) / fit.period_ms).round() * fit.period_ms;
+            if anchor < 0.0 {
+                anchor += fit.period_ms;
+            }
             let last = f64::from(*self.beats_ms.last().unwrap());
             let count = (((last - anchor) / fit.period_ms).round() as usize).saturating_add(1);
             let tempo = (60_000.0 / fit.period_ms * 100.0).round() as u32;

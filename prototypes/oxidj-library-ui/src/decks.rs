@@ -253,10 +253,14 @@ impl DeckTrack {
             (Some((_, GridSource::Computed)), Ok(Some(tempo))) if tempo.steady.is_some() => {
                 tempo.steady.map(|fit| {
                     let first = f64::from(tempo.beats_ms[0]);
+                    let mut anchor = fit.anchor_ms
+                        + ((first - fit.anchor_ms) / fit.period_ms).round() * fit.period_ms;
+                    if anchor < 0.0 {
+                        anchor += fit.period_ms;
+                    }
                     GridFit {
                         beat_ms: fit.period_ms,
-                        anchor_ms: fit.anchor_ms
-                            + ((first - fit.anchor_ms) / fit.period_ms).round() * fit.period_ms,
+                        anchor_ms: anchor,
                         residual_ms: 0.0,
                     }
                 })

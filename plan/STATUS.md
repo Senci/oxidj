@@ -59,6 +59,15 @@ in these pairs met 10 ms (best 11.21 ms), even though 1,145 scored at least
 admission counts: the UI prefers imported grids. BPM agreement alone does
 not establish usable phase. No threshold or source precedence changed.
 
+### Steady computed grid comparison
+
+A read-only comparison through the Rust fit against imported grids (comparison,
+not ground truth) paired 1,310 sequences; 1,296 imported grids were constant
+within 3 ms. The fit accepted 571: 494 stayed within 35 ms at every imported
+beat, and 46 were approximately half a beat away. The held-out half accepted
+300: 258 within 35 ms (0.860 precision) and 26 half-beat away. Check computed
+beats by ear; these aggregates do not establish musical correctness.
+
 ### Installed XML grid projection — aggregate only
 
 `1d761a8` passed clean-archive `cargo xtask ci-full` (ci, test, ui-test, deny).
