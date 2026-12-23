@@ -32,6 +32,8 @@ mod shell_tests;
 mod theme;
 mod track_edit;
 mod track_waveform;
+#[cfg(test)]
+mod ux_tests;
 mod view;
 mod waveform_view;
 mod widgets;
