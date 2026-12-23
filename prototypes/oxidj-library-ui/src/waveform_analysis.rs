@@ -4,7 +4,7 @@ use oxidj_library::{Catalog, ImportReport};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 pub(crate) fn imported_paths(report: &ImportReport) -> HashSet<String> {
@@ -19,6 +19,7 @@ pub(crate) fn imported_paths(report: &ImportReport) -> HashSet<String> {
 pub(crate) struct Job {
     total: usize,
     done: Arc<AtomicUsize>,
+    cancel: Arc<AtomicBool>,
     rx: Receiver<Vec<(u64, Result<WaveformOutcome, String>)>>,
 }
 
@@ -38,10 +39,12 @@ impl Job {
         Self {
             total,
             done: Arc::new(AtomicUsize::new(total)),
+            cancel: Default::default(),
             rx,
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn start(db_path: PathBuf, ids: Vec<u64>) -> Result<Self, String> {
         Self::start_after_gate(db_path, ids, None)
     }
@@ -54,6 +57,8 @@ impl Job {
         let total = ids.len();
         let done = Arc::new(AtomicUsize::new(0));
         let worker_done = done.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
         let (tx, rx) = channel();
         let _worker = spawn_worker(|| {
             std::thread::Builder::new()
@@ -66,6 +71,9 @@ impl Job {
                     match Catalog::open(&db_path) {
                         Ok(mut catalog) => {
                             for raw_id in ids {
+                                if stop.load(Ordering::Relaxed) {
+                                    break;
+                                }
                                 let result = catalog
                                     .list_tracks()
                                     .map_err(|e| e.to_string())
@@ -93,9 +101,21 @@ impl Job {
                     let _ = tx.send(results);
                 })
         })?;
-        Ok(Self { total, done, rx })
+        Ok(Self {
+            total,
+            done,
+            cancel,
+            rx,
+        })
     }
 
+    /// Stop after the track being analysed.
+    pub(crate) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
     pub(crate) fn total(&self) -> usize {
         self.total
     }

@@ -190,21 +190,21 @@ fn grid_correction_disabled_reasons_and_tab_traversal() {
     }
     assert_eq!(reached, [true; 5]);
     for reason in [
-        "imported grid (read-only)",
-        "no steady fit",
-        "no grid",
-        "stale source",
+        "Imported grid (read-only)",
+        "The tempo varies too much for one grid",
+        "No beat grid: analyze the track first",
+        "The file changed: analyze it again",
     ] {
         let track = h.app.decks.decks[0].track.as_mut().unwrap();
         match reason {
-            "imported grid (read-only)" => {
+            "Imported grid (read-only)" => {
                 track.grid.as_mut().unwrap().1 = crate::track_waveform::GridSource::Library
             }
-            "no steady fit" => {
+            "The tempo varies too much for one grid" => {
                 track.grid.as_mut().unwrap().1 = crate::track_waveform::GridSource::Computed;
                 track.computed.as_mut().unwrap().as_mut().unwrap().steady = None;
             }
-            "no grid" => track.computed = Ok(None),
+            "No beat grid: analyze the track first" => track.computed = Ok(None),
             _ => track.computed = Err("stored grid is out of date (source changed)".into()),
         }
         let out = h.settle();
@@ -5180,7 +5180,11 @@ fn deck_panel_v2_pitch_column_contents_and_vertical_fader() {
         );
         assert!(t.iter().any(|s| s.0 == "±10%" && range.contains_rect(s.1)));
     }
-    assert!(!t.iter().any(|s| s.0.trim() == "BPM"), "no BPM label");
+    assert!(
+        !t.iter()
+            .any(|s| s.0.trim() == "BPM" && l.strip.unwrap().contains_rect(s.1)),
+        "no BPM label"
+    );
     // Fader drag runs the full band and changes the tempo.
     let fader = l.tempo[0].unwrap();
     let before = h.deck(0).tempo_pct;
@@ -6712,11 +6716,11 @@ fn capture_start_button_restores_normal_layout_while_playing() {
             .any(|(s, _)| s.contains("capture: RUNNING")),
         "status stays in existing status bar"
     );
-    let capture_shell = h.app.shell;
+    let capture_shell = h.app.shell.clone();
     let capture_decks = h.layout();
     let preset = h.app.capture_preset.take();
     h.settle();
-    let normal_shell = h.app.shell;
+    let normal_shell = h.app.shell.clone();
     let normal_decks = h.layout();
     assert_eq!(capture_shell.toolbar, normal_shell.toolbar);
     assert_eq!(capture_shell.decks, normal_shell.decks);

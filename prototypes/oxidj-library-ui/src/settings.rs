@@ -23,27 +23,38 @@ pub const ZOOM_BARS: [usize; 4] = [1, 2, 4, 8];
 /// Window title (also its AccessKit name).
 pub const WINDOW_TITLE: &str = "Settings";
 /// Read-only shortcut list shown in the Keyboard group.
-pub const SHORTCUTS: [(&str, &str); 14] = [
-    ("Ctrl+,", "Open or close Settings"),
-    ("Esc", "Close Settings"),
-    ("Ctrl+B", "Show or hide Navigation"),
-    ("Ctrl+I", "Show or hide Details"),
-    ("Ctrl+D", "Show or hide Decks"),
+pub const SHORTCUTS: [(&str, &str); 28] = [
+    ("Ctrl+O", "Add music"),
+    ("Ctrl+F", "Search (Enter selects the first result)"),
+    ("↑ ↓ Home End", "Move through the tracks (Shift extends)"),
+    ("Ctrl+A", "Select all tracks shown"),
+    ("Enter", "Load the track on a free deck (or double-click)"),
     ("A / B", "Load the selected track to deck A / B"),
+    ("Alt+↑ ↓", "Move the track in its playlist"),
+    ("Delete", "Remove from the playlist"),
+    ("F2", "Rename the playlist"),
+    ("Ctrl+Z", "Undo the last playlist edit"),
     ("Space", "Play or pause the active deck"),
     (
         "Tab",
         "Switch the active deck (Shift+Tab enters the controls)",
     ),
     ("Q / P", "Cue deck A / deck B (standard mode)"),
+    ("Z X / N M", "Cue, play deck A / B (Simple DJ keys)"),
     ("1 – 8", "Hot-cue pads of the active deck"),
     ("+ / −, wheel", "Zoom the deck waveform (1–8 bars)"),
-    (
-        "Ctrl+Shift+1 – 5",
-        "Show or hide a deck section (5 = crossfader)",
-    ),
+    ("Ctrl+B", "Show or hide Navigation"),
+    ("Ctrl+I", "Show or hide Details"),
+    ("Ctrl+D", "Show or hide Decks"),
+    ("Ctrl+Shift+1 – 4", "Show or hide a deck section"),
+    ("Ctrl+Shift+5", "Show or hide the crossfader"),
     ("Ctrl+Alt+1 / 2", "Tokyo Night / Tokyo Day theme"),
     ("Ctrl+Alt+3", "Custom theme"),
+    ("Ctrl+,", "Open or close Settings"),
+    ("Esc", "Close a dialog, a menu or Settings"),
+    ("F1", "This overview"),
+    ("F5", "Reload the library"),
+    ("Tab, Space", "In dialogs and menus: next control, press it"),
 ];
 
 /// Deck colour palette preset (D1 reads it).
@@ -104,21 +115,26 @@ pub enum TempoRange {
     Sixteen,
 }
 
-/// Stable column IDs, visibility and widths in logical points, independently
-/// persisted for scanned catalog and imported-playlist tables.
+/// Number of track-table columns.
+pub const COLUMNS: usize = 12;
+
+/// Stable column IDs (see `table::LABELS`), visibility and widths in logical
+/// points, persisted separately for the library and for playlists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableColumns {
-    pub order: [u8; 6],
-    pub visible: [bool; 6],
-    pub widths: [u16; 6],
+    pub order: [u8; COLUMNS],
+    pub visible: [bool; COLUMNS],
+    pub widths: [u16; COLUMNS],
 }
 
 impl Default for TableColumns {
     fn default() -> Self {
+        // Title, artist, BPM, key and duration first: what a DJ picks by.
+        let shown = [0, 1, 3, 4, 5, 2, 6];
         Self {
-            order: [0, 1, 2, 3, 4, 5],
-            visible: [true; 6],
-            widths: [90, 52, 220, 160, 90, 172],
+            order: [0, 1, 3, 4, 5, 2, 6, 8, 7, 9, 10, 11],
+            visible: std::array::from_fn(|i| shown.contains(&i)),
+            widths: [210, 140, 150, 68, 56, 80, 100, 172, 160, 220, 104, 52],
         }
     }
 }
@@ -139,36 +155,65 @@ impl TableColumns {
             .join(",")
     }
 
+    fn entries(raw: &str, count: usize) -> Option<Vec<(usize, bool, u16)>> {
+        let mut seen = vec![false; count];
+        let entries = raw
+            .split(',')
+            .map(|entry| {
+                let mut values = entry.split(':');
+                let i = values.next()?.parse::<usize>().ok()?;
+                let visible = parse_bool(values.next()?)?;
+                let width = values.next()?.parse::<u16>().ok()?;
+                let fresh = !std::mem::replace(seen.get_mut(i)?, true);
+                (fresh && values.next().is_none() && (24..=2000).contains(&width))
+                    .then_some((i, visible, width))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (entries.len() == count && entries.iter().any(|e| e.1)).then_some(entries)
+    }
+
     fn decode(raw: &str) -> Option<Self> {
-        let mut result = Self::default();
-        let mut seen = [false; 6];
-        let entries: Vec<_> = raw.split(',').collect();
-        if entries.len() != 6 {
-            return None;
+        let entries = Self::entries(raw, COLUMNS)?;
+        Some(Self::default().with(&entries))
+    }
+
+    /// Put `entries` first, in their order, with their visibility and widths.
+    fn with(mut self, entries: &[(usize, bool, u16)]) -> Self {
+        let mut order: Vec<u8> = entries.iter().map(|e| e.0 as u8).collect();
+        order.extend(
+            self.order
+                .iter()
+                .filter(|i| !entries.iter().any(|e| e.0 as u8 == **i)),
+        );
+        self.order.copy_from_slice(&order);
+        for &(i, visible, width) in entries {
+            self.visible[i] = visible;
+            self.widths[i] = width;
         }
-        for (position, entry) in entries.iter().enumerate() {
-            let values: Vec<_> = entry.split(':').collect();
-            if values.len() != 3 {
-                return None;
-            }
-            let i = values[0].parse::<usize>().ok()?;
-            if i >= 6 || seen[i] {
-                return None;
-            }
-            let visible = parse_bool(values[1])?;
-            let width = values[2].parse::<u16>().ok()?;
-            if !(24..=2000).contains(&width) {
-                return None;
-            }
-            seen[i] = true;
-            result.order[position] = i as u8;
-            result.visible[i] = visible;
-            result.widths[i] = width;
+        self
+    }
+
+    /// Layouts saved before v28 had six columns. `ids` maps them to today's
+    /// columns; `untouched` is the old default, which becomes the new one.
+    /// Title, artist, BPM and key did not exist in the library table, so they
+    /// stay in front of a customised layout.
+    fn migrate(raw: &str, untouched: &str, ids: [usize; 6]) -> Option<Self> {
+        if raw.trim() == untouched {
+            return Some(Self::default());
         }
-        if !result.visible.iter().any(|v| *v) {
-            return None;
+        let old = Self::entries(raw, 6)?;
+        let default = Self::default();
+        let mut entries: Vec<_> = [0, 1, 3, 4]
+            .into_iter()
+            .filter(|i| !ids.contains(i))
+            .map(|i| (i, true, default.widths[i]))
+            .collect();
+        entries.extend(old.into_iter().map(|(i, v, w)| (ids[i], v, w)));
+        let mut columns = default.with(&entries);
+        for i in 0..COLUMNS {
+            columns.visible[i] &= entries.iter().any(|e| e.0 == i);
         }
-        Some(result)
+        Some(columns)
     }
 }
 
@@ -414,10 +459,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             catalog_columns: TableColumns::default(),
-            playlist_columns: TableColumns {
-                widths: [240, 165, 140, 90, 90, 100],
-                ..TableColumns::default()
-            },
+            playlist_columns: TableColumns::default(),
             waveform_style: Style::Mono,
             smooth: true,
             auto_gain: true,
@@ -535,7 +577,7 @@ impl Settings {
             name_of(&ARRANGEMENTS, self.arrangement),
         ) + &sections
             + &format!(
-                ";columns_catalog={};columns_playlist={}",
+                ";columns_library={};columns_playlist={}",
                 self.catalog_columns.encode(),
                 self.playlist_columns.encode()
             )
@@ -563,11 +605,19 @@ impl Settings {
         for (key, value) in raw.split(';').filter_map(|pair| pair.split_once('=')) {
             let value = value.trim();
             match key.trim() {
-                "columns_catalog" => {
+                "columns_library" => {
                     s.catalog_columns = TableColumns::decode(value).unwrap_or(s.catalog_columns)
                 }
+                "columns_catalog" => {
+                    let old = "0:1:90,1:1:52,2:1:220,3:1:160,4:1:90,5:1:172";
+                    s.catalog_columns = TableColumns::migrate(value, old, [10, 11, 9, 8, 5, 7])
+                        .unwrap_or(s.catalog_columns)
+                }
                 "columns_playlist" => {
-                    s.playlist_columns = TableColumns::decode(value).unwrap_or(s.playlist_columns)
+                    let old = "0:1:240,1:1:165,2:1:140,3:1:90,4:1:90,5:1:100";
+                    s.playlist_columns = TableColumns::decode(value)
+                        .or_else(|| TableColumns::migrate(value, old, [0, 1, 2, 3, 4, 5]))
+                        .unwrap_or(s.playlist_columns)
                 }
                 "mixer_density" => {
                     s.mixer.density = parse_in(&DENSITIES, value).unwrap_or(s.mixer.density)
@@ -1217,16 +1267,7 @@ impl LibraryApp {
             let s = &mut self.settings;
             toggle_row(ui, tokens, "Simple DJ keys (Rekordbox-inspired)", &mut s.simple_dj_keys)
                 .on_hover_text("Z / X: cue / play A; N / M: cue / play B. A / B loads the selected track. Esc cancels a track drag. Not a complete Rekordbox mapping.");
-            egui::Grid::new("settings-shortcuts")
-                .num_columns(2)
-                .spacing([12.0, 4.0])
-                .show(ui, |ui| {
-                    for (keys, action) in SHORTCUTS {
-                        ui.label(egui::RichText::new(keys).monospace().color(tokens.text));
-                        ui.label(egui::RichText::new(action).color(tokens.muted_text));
-                        ui.end_row();
-                    }
-                });
+            crate::actions::shortcut_grid(ui, tokens);
         }
         ui.add_space(8.0);
         let reset = ui
@@ -1245,14 +1286,47 @@ mod column_persistence_regression {
 
     #[test]
     fn stored_column_layout_survives_settings_roundtrip() {
-        let layout = "2:1:210,0:0:36,1:1:80,3:1:160,4:1:90,5:1:100";
-        let restored = Settings::decode(&format!("columns_catalog={layout}"));
-        assert!(
-            restored
-                .encode()
-                .contains(&format!("columns_catalog={layout}"))
-        );
+        let mut s = Settings::default();
+        s.catalog_columns.order.swap(0, 5);
+        s.catalog_columns.visible[7] = true;
+        s.playlist_columns.widths[3] = 91;
+        assert_eq!(Settings::decode(&s.encode()), s);
     }
+
+    /// v28 replaced six columns with twelve: an untouched old layout becomes
+    /// the new default, a customised one keeps its order, widths and hiding.
+    #[test]
+    fn six_column_layouts_saved_before_v28_are_migrated() {
+        let untouched = "columns_catalog=0:1:90,1:1:52,2:1:220,3:1:160,4:1:90,5:1:172;\
+                         columns_playlist=0:1:240,1:1:165,2:1:140,3:1:90,4:1:90,5:1:100";
+        assert_eq!(Settings::decode(untouched), Settings::default());
+        let c = Settings::decode("columns_catalog=2:1:210,0:0:36,1:1:80,3:1:160,4:1:90,5:0:100")
+            .catalog_columns;
+        assert_eq!(c.order[..10], [0, 1, 3, 4, 9, 10, 11, 8, 5, 7]);
+        assert_eq!((c.visible[9], c.widths[9]), (true, 210));
+        assert!(!c.visible[10] && !c.visible[7] && !c.visible[2]);
+        let c = Settings::decode("columns_playlist=3:1:70,0:1:300,1:0:165,2:1:140,4:1:90,5:1:100")
+            .playlist_columns;
+        assert_eq!(c.order[..6], [3, 0, 1, 2, 4, 5]);
+        assert!(!c.visible[1] && !c.visible[6]);
+        let bad = "columns_playlist=0:1:300,0:1:165,2:1:140,3:1:90,4:1:90,5:1:100";
+        assert_eq!(Settings::decode(bad), Settings::default());
+    }
+}
+
+/// The app with its library listed by filename, for tests that pick files.
+#[cfg(test)]
+pub(crate) fn filename_app(
+    db: std::path::PathBuf,
+    mode: ThemeMode,
+    tokens: theme::ColorTokens,
+) -> LibraryApp {
+    let mut app = LibraryApp::new(db, mode, tokens);
+    let columns = &mut app.settings.catalog_columns;
+    columns.order = [9, 0, 1, 3, 4, 5, 2, 6, 8, 7, 10, 11];
+    columns.visible[0] = false;
+    columns.visible[9] = true;
+    app
 }
 
 #[cfg(test)]

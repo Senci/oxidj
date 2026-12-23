@@ -49,13 +49,12 @@ fn catalog_export_computed_grid_opt_in_is_reset_and_preserves_vendor_data() {
         .unwrap();
     drop(catalog);
     let mut shell = Shell::new(&db, 1440.0);
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     let painted = texts(&out);
+    // One plain caveat replaces the three technical ones; the facts stay.
     for label in [
-        "Re-anchors bound BPM rounding drift; computed phase can still be inaccurate.",
-        "Real-track phase and Rekordbox playback of re-anchored grids are unverified.",
-        "Only eligible tracks missing vendor beat grids are filled; vendor grids are preserved.",
+        "Fills only tracks without a Rekordbox beat grid. Computed grids can be \
+         off the beat, and their playback in Rekordbox is not verified.",
     ] {
         assert!(painted.iter().any(|(text, _)| text == label), "{label}");
     }
@@ -67,7 +66,7 @@ fn catalog_export_computed_grid_opt_in_is_reset_and_preserves_vendor_data() {
     shell.app.catalog_export_path = plain.display().to_string();
     shell.app.catalog_export_drive = "d".into();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
-    let out = shell.settle();
+    let out = open_export(&mut shell);
     shell.click(
         find(&nodes(&out), "Include OxiDJ computed beat grids")
             .2
@@ -99,14 +98,14 @@ assert b.find('COLLECTION').findall('TRACK')[1].find('TEMPO').attrib == {'Inizio
     );
     let existing = root.join("existing.xml");
     std::fs::write(&existing, b"sentinel").unwrap();
+    open_export(&mut shell);
     shell.app.catalog_export_path = existing.display().to_string();
     let out = shell.settle();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
     assert_eq!(std::fs::read(&existing).unwrap(), b"sentinel");
     let out = shell.settle();
     shell.click(find(&nodes(&out), "Cancel").2.center());
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     let reset = root.join("reset.xml");
     shell.app.catalog_export_path = reset.display().to_string();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
@@ -135,18 +134,31 @@ fn key(shell: &mut Shell, key: egui::Key) {
     shell.app.decks.render(512);
     shell.settle();
 }
+/// `♫ name` stands for the playlist's row in the side bar; anything else is
+/// text painted in the table (or the "All tracks" row).
 fn text_rect(shell: &mut Shell, text: &str) -> Rect {
-    texts(&shell.settle())
+    let out = shell.settle();
+    if let Some(name) = text.strip_prefix("♫ ") {
+        return find(&nodes(&out), &format!("Playlist {name}")).2;
+    }
+    texts(&out)
         .into_iter()
-        .find(|(s, r)| {
-            s == text
-                && (text.starts_with("♫")
-                    || text == "All tracks"
-                    || shell.table().contains(r.center()))
-        })
+        .find(|(s, r)| s == text && (text == "All tracks" || shell.table().contains(r.center())))
         .unwrap_or_else(|| panic!("missing {text}"))
         .1
 }
+/// Every side-bar playlist called `name`, top to bottom.
+fn playlist_rows(shell: &mut Shell, name: &str) -> Vec<(String, Rect)> {
+    let name = format!("Playlist {name}");
+    let mut rows: Vec<_> = nodes(&shell.settle())
+        .into_iter()
+        .filter(|n| n.1.as_deref() == Some(&name))
+        .map(|n| (name.clone(), n.2))
+        .collect();
+    rows.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    rows
+}
+
 fn start_drag(shell: &mut Shell, from: Pos2) {
     shell.frame(vec![egui::Event::PointerMoved(from)], Default::default());
     shell.frame(
@@ -293,7 +305,7 @@ fn selected_imported_track_can_append_to_selected_root_playlist() {
     shell.click(row.center());
     let out = shell.settle();
     let out = shell.click(find(&nodes(&out), "Add selected to playlist…").2.center());
-    shell.click(find(&nodes(&out), "Confirm addition").2.center());
+    shell.click(find(&nodes(&out), "Add").2.center());
     let snapshot = Catalog::open_read_only(&db)
         .unwrap()
         .library_snapshot()
@@ -338,11 +350,11 @@ fn selected_imported_track_can_create_a_root_playlist() {
             .center(),
     );
     shell.app.catalog_create_name = String::new();
-    shell.click(find(&nodes(&out), "Confirm creation").2.center());
+    shell.click(find(&nodes(&out), "Create playlist").2.center());
     assert!(shell.app.notice.contains("name"), "{}", shell.app.notice);
     shell.app.catalog_create_name = "Browse".into();
     let out = shell.settle();
-    shell.click(find(&nodes(&out), "Confirm creation").2.center());
+    shell.click(find(&nodes(&out), "Create playlist").2.center());
     assert!(
         shell.app.notice.contains("already exists"),
         "{}",
@@ -350,7 +362,7 @@ fn selected_imported_track_can_create_a_root_playlist() {
     );
     shell.app.catalog_create_name = "New set".into();
     let out = shell.settle();
-    shell.click(find(&nodes(&out), "Confirm creation").2.center());
+    shell.click(find(&nodes(&out), "Create playlist").2.center());
     assert!(
         shell.app.notice.starts_with("Playlist created"),
         "{}",
@@ -389,10 +401,10 @@ fn selected_track_creates_playlist_in_chosen_folder() {
             .2
             .center(),
     );
-    shell.click(find(&nodes(&out), "Folder: [1] [\"Sets\"]").2.center());
+    shell.click(find(&nodes(&out), "Sets").2.center());
     shell.app.catalog_create_name = "New set".into();
     let out = shell.settle();
-    shell.click(find(&nodes(&out), "Confirm creation").2.center());
+    shell.click(find(&nodes(&out), "Create playlist").2.center());
     let snapshot = Catalog::open_read_only(&db)
         .unwrap()
         .library_snapshot()
@@ -444,10 +456,7 @@ fn folder_create_disambiguates_paths_and_refuses_stale_state() {
             .import_library(&fixture)
             .unwrap();
         let mut shell = Shell::new(&db, 1440.0);
-        let rows: Vec<_> = texts(&shell.settle())
-            .into_iter()
-            .filter(|(s, _)| s == "♫ Mix")
-            .collect();
+        let rows: Vec<_> = playlist_rows(&mut shell, "Mix").into_iter().collect();
         shell.click(rows[0].1.center());
         let row = text_rect(&mut shell, "1 · Track");
         shell.click(row.center());
@@ -479,11 +488,7 @@ row=c.execute('select * from library_nodes where id=?',(i,)).fetchone(); c.execu
                 .unwrap()
                 .library_snapshot()
                 .unwrap();
-            shell.click(
-                find(&nodes(&out), "Folder: [1, 0] [\"Same\", \"Nested\"]")
-                    .2
-                    .center(),
-            );
+            shell.click(find(&nodes(&out), "Same / Nested (2)").2.center());
             assert!(
                 shell.app.notice.contains("refused"),
                 "{}: {}",
@@ -501,11 +506,7 @@ row=c.execute('select * from library_nodes where id=?',(i,)).fetchone(); c.execu
             std::fs::remove_dir_all(root).unwrap();
             continue;
         }
-        let out = shell.click(
-            find(&nodes(&out), "Folder: [1, 0] [\"Same\", \"Nested\"]")
-                .2
-                .center(),
-        );
+        let out = shell.click(find(&nodes(&out), "Same / Nested (2)").2.center());
         shell.app.catalog_create_name = match case {
             "invalid" => " ",
             "collision" => "Mix",
@@ -549,7 +550,7 @@ c.commit()"#;
                 .unwrap()
                 .library_snapshot()
                 .unwrap();
-            shell.click(find(&nodes(&out), "Confirm creation").2.center());
+            shell.click(find(&nodes(&out), "Create playlist").2.center());
             if case == "success" {
                 let mut expected = fixture;
                 let oxidj_library::LibraryNode::Folder { children, .. } = &mut expected.roots[1]
@@ -615,7 +616,7 @@ fn creation_refuses_missing_catalog_without_recreating_it() {
     let moved = root.join("moved.sqlite");
     std::fs::rename(&db, &moved).unwrap();
     let out = shell.settle();
-    shell.click(find(&nodes(&out), "Confirm creation").2.center());
+    shell.click(find(&nodes(&out), "Create playlist").2.center());
     assert!(
         shell.app.notice.contains("catalog is no longer available"),
         "{}",
@@ -659,7 +660,7 @@ fn creation_refuses_replaced_track_even_if_metadata_is_identical() {
         .library_snapshot()
         .unwrap();
     let out = shell.settle();
-    shell.click(find(&nodes(&out), "Confirm creation").2.center());
+    shell.click(find(&nodes(&out), "Create playlist").2.center());
     assert!(
         shell
             .app
@@ -758,18 +759,18 @@ fn selected_root_playlist_can_be_renamed_after_confirmation() {
     assert!(
         nodes(&out)
             .iter()
-            .any(|node| node.1.as_deref() == Some("Confirm rename"))
+            .any(|node| node.1.as_deref() == Some("Rename"))
     );
     shell.app.catalog_rename_name = "Renamed".into();
     let out = shell.settle();
-    shell.click(find(&nodes(&out), "Confirm rename").2.center());
+    shell.click(find(&nodes(&out), "Rename").2.center());
     assert!(
         shell.app.notice.starts_with("Playlist renamed"),
         "{}",
         shell.app.notice
     );
     assert_eq!(shell.app.imported_playlist, Some(vec![0]));
-    assert!(texts(&shell.settle()).iter().any(|(s, _)| s == "♫ Renamed"));
+    assert!(!playlist_rows(&mut shell, "Renamed").is_empty());
     let snapshot = Catalog::open_read_only(&db)
         .unwrap()
         .library_snapshot()
@@ -779,8 +780,7 @@ fn selected_root_playlist_can_be_renamed_after_confirmation() {
         matches!(&snapshot.roots[0], oxidj_library::LibraryNode::Playlist { name, members } if name == "Renamed" && members == &[0,0])
     );
     let output = root.join("renamed.xml");
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     shell.app.catalog_export_path = output.display().to_string();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
     assert!(
@@ -852,9 +852,9 @@ fn rename_cancel_and_same_name_replacement_fail_closed() {
         .library_snapshot()
         .unwrap();
     let out = shell.settle();
-    shell.click(find(&nodes(&out), "Confirm rename").2.center());
+    shell.click(find(&nodes(&out), "Rename").2.center());
     assert!(
-        shell.app.notice.contains("selected root playlist is stale"),
+        shell.app.notice.contains("selected playlist is stale"),
         "{}",
         shell.app.notice
     );
@@ -915,7 +915,7 @@ fn nested_playlist_offers_rename_and_root_collision_refuses() {
     shell.click(find(&nodes(&out), "Rename playlist…").2.center());
     shell.app.catalog_rename_name = "Folder".into();
     let out = shell.settle();
-    shell.click(find(&nodes(&out), "Confirm rename").2.center());
+    shell.click(find(&nodes(&out), "Rename").2.center());
     assert!(
         shell
             .app
@@ -958,21 +958,14 @@ fn nested_append_picker_targets_one_of_two_same_named_playlists() {
         .import_library(&fixture)
         .unwrap();
     let mut shell = Shell::new(&db, 1440.0);
-    let rows: Vec<_> = texts(&shell.settle())
-        .into_iter()
-        .filter(|(s, _)| s == "♫ Nested")
-        .collect();
+    let rows: Vec<_> = playlist_rows(&mut shell, "Nested").into_iter().collect();
     shell.click(rows[0].1.center());
     let row = text_rect(&mut shell, "1 · Track");
     shell.click(row.center());
     let out = shell.settle();
     shell.click(find(&nodes(&out), "Add selected to playlist…").2.center());
     let out = shell.settle();
-    let out = shell.click(
-        find(&nodes(&out), "Target: [1, 0] [\"Second\", \"Nested\"]")
-            .2
-            .center(),
-    );
+    let out = shell.click(find(&nodes(&out), "Second / Nested").2.center());
     shell.click(find(&nodes(&out), "Cancel").2.center());
     assert_eq!(
         Catalog::open_read_only(&db)
@@ -984,12 +977,8 @@ fn nested_append_picker_targets_one_of_two_same_named_playlists() {
     let out = shell.settle();
     shell.click(find(&nodes(&out), "Add selected to playlist…").2.center());
     let out = shell.settle();
-    let out = shell.click(
-        find(&nodes(&out), "Target: [1, 0] [\"Second\", \"Nested\"]")
-            .2
-            .center(),
-    );
-    shell.click(find(&nodes(&out), "Confirm addition").2.center());
+    let out = shell.click(find(&nodes(&out), "Second / Nested").2.center());
+    shell.click(find(&nodes(&out), "Add").2.center());
     assert!(
         shell.app.notice.starts_with("Track added"),
         "{}",
@@ -1038,10 +1027,7 @@ fn nested_append_disambiguates_identical_paths_and_repeats_without_reselection()
         .import_library(&fixture)
         .unwrap();
     let mut shell = Shell::new(&db, 1440.0);
-    let rows: Vec<_> = texts(&shell.settle())
-        .into_iter()
-        .filter(|(s, _)| s == "♫ Mix")
-        .collect();
+    let rows: Vec<_> = playlist_rows(&mut shell, "Mix").into_iter().collect();
     shell.click(rows[1].1.center());
     let row = text_rect(&mut shell, "1 · Track");
     shell.click(row.center());
@@ -1049,17 +1035,9 @@ fn nested_append_disambiguates_identical_paths_and_repeats_without_reselection()
         let out = shell.settle();
         let out = shell.click(find(&nodes(&out), "Add selected to playlist…").2.center());
         let labels = texts(&out);
-        assert!(
-            labels
-                .iter()
-                .any(|(s, _)| s == "Target: [0, 0] [\"Same / folder\", \"Mix\"]")
-        );
-        assert!(
-            labels
-                .iter()
-                .any(|(s, _)| s == "Target: [1, 0] [\"Same / folder\", \"Mix\"]")
-        );
-        shell.click(find(&nodes(&out), "Confirm addition").2.center());
+        assert!(labels.iter().any(|(s, _)| s == "Same / folder / Mix (1)"));
+        assert!(labels.iter().any(|(s, _)| s == "Same / folder / Mix (2)"));
+        shell.click(find(&nodes(&out), "Add").2.center());
         assert!(
             shell.app.notice.starts_with("Track added"),
             "{}",
@@ -1110,19 +1088,14 @@ fn cached_append_picker_rejects_replaced_target_before_click() {
         .import_library(&fixture)
         .unwrap();
     let mut shell = Shell::new(&db, 1440.0);
-    let rows: Vec<_> = texts(&shell.settle())
-        .into_iter()
-        .filter(|(s, _)| s == "♫ Mix")
-        .collect();
+    let rows: Vec<_> = playlist_rows(&mut shell, "Mix").into_iter().collect();
     shell.click(rows[0].1.center());
     let row = text_rect(&mut shell, "1 · Track");
     shell.click(row.center());
     let out = shell.settle();
     shell.click(find(&nodes(&out), "Add selected to playlist…").2.center());
     let out = shell.settle();
-    let target = find(&nodes(&out), "Target: [1, 0] [\"Target\", \"Mix\"]")
-        .2
-        .center();
+    let target = find(&nodes(&out), "Target / Mix").2.center();
     let sql = "UPDATE library_node_identity SET token=randomblob(16) WHERE node_id=(SELECT id FROM library_nodes WHERE name='Target')";
     let result = std::process::Command::new("python3")
         .args(["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); old=c.execute(sys.argv[2].replace('UPDATE library_node_identity SET token=randomblob(16)', 'SELECT hex(token) FROM library_node_identity')).fetchone(); c.execute(sys.argv[2]); new=c.execute(sys.argv[2].replace('UPDATE library_node_identity SET token=randomblob(16)', 'SELECT hex(token) FROM library_node_identity')).fetchone(); assert old and new and old != new; c.commit()"])
@@ -1141,16 +1114,13 @@ fn cached_append_picker_rejects_replaced_target_before_click() {
     );
     shell.click(target);
     let out = shell.settle();
-    shell.click(find(&nodes(&out), "Confirm addition").2.center());
+    shell.click(find(&nodes(&out), "Add").2.center());
     let after = Catalog::open_read_only(&db)
         .unwrap()
         .library_snapshot()
         .unwrap();
     assert!(
-        shell
-            .app
-            .notice
-            .contains("selected nested playlist is stale"),
+        shell.app.notice.contains("selected playlist is stale"),
         "{}",
         shell.app.notice
     );
@@ -1192,7 +1162,7 @@ fn cached_append_picker_rejects_replaced_root_before_click() {
     let out = shell.settle();
     shell.click(find(&nodes(&out), "Add selected to playlist…").2.center());
     let out = shell.settle();
-    let target = find(&nodes(&out), "Target: [1] [\"Target\"]").2.center();
+    let target = find(&nodes(&out), "Target").2.center();
     let sql = "UPDATE library_node_identity SET token=randomblob(16) WHERE node_id=(SELECT id FROM library_nodes WHERE name='Target')";
     let result = std::process::Command::new("python3")
         .args(["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); old=c.execute(sys.argv[2].replace('UPDATE library_node_identity SET token=randomblob(16)', 'SELECT hex(token) FROM library_node_identity')).fetchone(); c.execute(sys.argv[2]); new=c.execute(sys.argv[2].replace('UPDATE library_node_identity SET token=randomblob(16)', 'SELECT hex(token) FROM library_node_identity')).fetchone(); assert old and new and old != new; c.commit()"])
@@ -1211,13 +1181,13 @@ fn cached_append_picker_rejects_replaced_root_before_click() {
     );
     shell.click(target);
     let out = shell.settle();
-    shell.click(find(&nodes(&out), "Confirm addition").2.center());
+    shell.click(find(&nodes(&out), "Add").2.center());
     let after = Catalog::open_read_only(&db)
         .unwrap()
         .library_snapshot()
         .unwrap();
     assert!(
-        shell.app.notice.contains("selected root playlist is stale"),
+        shell.app.notice.contains("selected playlist is stale"),
         "{}",
         shell.app.notice
     );
@@ -1283,11 +1253,11 @@ fn cached_append_default_rejects_replacement_before_selection() {
             let out = shell.settle();
             shell.click(find(&nodes(&out), "Add selected to playlist…").2.center());
             let out = shell.settle();
-            shell.click(find(&nodes(&out), "Confirm addition").2.center());
+            shell.click(find(&nodes(&out), "Add").2.center());
             let reason = if nested {
-                "selected nested playlist is stale"
+                "selected playlist is stale"
             } else {
-                "selected root playlist is stale"
+                "selected playlist is stale"
             };
             assert!(shell.app.notice.contains(reason), "{}", shell.app.notice);
             assert_eq!(
@@ -1345,9 +1315,9 @@ fn nested_append_ui_rejects_changed_ancestor_and_track_identity() {
             String::from_utf8_lossy(&result.stderr)
         );
         let out = shell.settle();
-        shell.click(find(&nodes(&out), "Confirm addition").2.center());
+        shell.click(find(&nodes(&out), "Add").2.center());
         let reason = if case == "ancestor" {
-            "selected nested playlist is stale"
+            "selected playlist is stale"
         } else {
             "selected imported track is stale"
         };
@@ -1421,12 +1391,9 @@ fn nested_append_ui_refuses_membership_reorder_without_further_changes() {
     *members = vec![1, 0];
     assert_eq!(before, reordered);
     let out = shell.settle();
-    shell.click(find(&nodes(&out), "Confirm addition").2.center());
+    shell.click(find(&nodes(&out), "Add").2.center());
     assert!(
-        shell
-            .app
-            .notice
-            .contains("selected nested playlist is stale"),
+        shell.app.notice.contains("selected playlist is stale"),
         "{}",
         shell.app.notice
     );
@@ -1546,10 +1513,7 @@ fn nested_remove_selected_occurrence_is_available() {
         .import_library(&fixture)
         .unwrap();
     let mut shell = Shell::new(&db, 1440.0);
-    let rows: Vec<_> = texts(&shell.settle())
-        .into_iter()
-        .filter(|(s, _)| s == "♫ Nested")
-        .collect();
+    let rows: Vec<_> = playlist_rows(&mut shell, "Nested").into_iter().collect();
     assert_eq!(rows.len(), 2);
     shell.click(rows[1].1.center());
     let row = text_rect(&mut shell, "2 · Nested track");
@@ -1574,9 +1538,9 @@ fn nested_remove_selected_occurrence_is_available() {
             .2
             .center(),
     );
-    shell.click(find(&nodes(&out), "Confirm removal").2.center());
+    shell.click(find(&nodes(&out), "Remove").2.center());
     assert!(
-        shell.app.notice.starts_with("Playlist member removed"),
+        shell.app.notice.starts_with("Track removed from playlist"),
         "{}",
         shell.app.notice
     );
@@ -1604,7 +1568,7 @@ fn nested_remove_selected_occurrence_is_available() {
             .2
             .center(),
     );
-    shell.click(find(&nodes(&out), "Confirm removal").2.center());
+    shell.click(find(&nodes(&out), "Remove").2.center());
     let oxidj_library::LibraryNode::Folder { children, .. } = &mut expected.roots[1] else {
         panic!("folder")
     };
@@ -1691,7 +1655,7 @@ fn remove_selected_duplicate_requires_confirmation_and_preserves_catalog() {
             .2
             .center(),
     );
-    shell.click(find(&nodes(&out), "Confirm removal").2.center());
+    shell.click(find(&nodes(&out), "Remove").2.center());
     let mut expected = before;
     let oxidj_library::LibraryNode::Playlist { members, .. } = &mut expected.roots[0] else {
         panic!("fixture")
@@ -1705,7 +1669,7 @@ fn remove_selected_duplicate_requires_confirmation_and_preserves_catalog() {
         expected
     );
     assert!(
-        shell.app.notice.starts_with("Playlist member removed"),
+        shell.app.notice.starts_with("Track removed from playlist"),
         "{}",
         shell.app.notice
     );
@@ -1715,8 +1679,7 @@ fn remove_selected_duplicate_requires_confirmation_and_preserves_catalog() {
             .any(|(s, _)| s == "1 · Imported title")
     );
     let output = root.join("removed.xml");
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     shell.app.catalog_export_path = output.display().to_string();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
     assert!(
@@ -1791,8 +1754,8 @@ fn pdb_move_refuses_stale_playlist_track_order_and_missing_catalog() {
         shell.click(find(&nodes(&out), "Move selected up").2.center());
         let reason = match case {
             "track" => "selected imported track is stale",
-            "playlist" => "selected root playlist is stale",
-            "order" => "playlist membership order is stale",
+            "playlist" => "selected playlist is stale",
+            "order" => "selected playlist is stale",
             _ => "catalog is no longer available",
         };
         assert!(
@@ -1861,11 +1824,11 @@ c.commit()"#;
             .unwrap()
             .library_snapshot()
             .unwrap();
-        shell.click(find(&nodes(&out), "Confirm removal").2.center());
+        shell.click(find(&nodes(&out), "Remove").2.center());
         let reason = if case == "track" {
             "selected imported track is stale"
         } else {
-            "selected nested playlist is stale"
+            "selected playlist is stale"
         };
         assert!(
             shell.app.notice.contains(reason),
@@ -1913,10 +1876,10 @@ fn pdb_folder_create_ui_export_matches_independent_oracle() {
             .2
             .center(),
     );
-    let label = format!("Folder: [{index}] [\"Folder A\"]");
+    let label = "Folder A".to_owned();
     let out = shell.click(find(&nodes(&out), &label).2.center());
     shell.app.catalog_create_name = "Created set".into();
-    shell.click(find(&nodes(&out), "Confirm creation").2.center());
+    shell.click(find(&nodes(&out), "Create playlist").2.center());
     assert!(
         shell.app.notice.starts_with("Playlist created"),
         "{}",
@@ -1938,8 +1901,7 @@ fn pdb_folder_create_ui_export_matches_independent_oracle() {
         expected
     );
     let output = root.join("created.xml");
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     shell.app.catalog_export_path = output.display().to_string();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
     assert!(
@@ -2040,7 +2002,7 @@ c.commit()"#;
         let reason = if case == "track" {
             "selected imported track is stale"
         } else {
-            "selected nested playlist is stale"
+            "selected playlist is stale"
         };
         assert!(
             shell.app.notice.contains(reason),
@@ -2073,15 +2035,14 @@ fn pdb_nested_append_ui_export_matches_oracle_and_rejects_mutation() {
     shell.click(row.center());
     let out = shell.settle();
     let out = shell.click(find(&nodes(&out), "Add selected to playlist…").2.center());
-    shell.click(find(&nodes(&out), "Confirm addition").2.center());
+    shell.click(find(&nodes(&out), "Add").2.center());
     assert!(
         shell.app.notice.starts_with("Track added"),
         "{}",
         shell.app.notice
     );
     let output = root.join("nested-appended.xml");
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     shell.app.catalog_export_path = output.display().to_string();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
     assert!(
@@ -2146,13 +2107,12 @@ fn pdb_nested_move_ui_export_matches_oracle_and_rejects_mutation() {
     let out = shell.settle();
     shell.click(find(&nodes(&out), "Move selected up").2.center());
     assert!(
-        shell.app.notice.starts_with("Playlist member moved"),
+        shell.app.notice.starts_with("Track moved"),
         "{}",
         shell.app.notice
     );
     let output = root.join("nested-moved.xml");
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     shell.app.catalog_export_path = output.display().to_string();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
     assert!(
@@ -2220,15 +2180,14 @@ fn pdb_nested_remove_ui_export_matches_oracle() {
             .2
             .center(),
     );
-    shell.click(find(&nodes(&out), "Confirm removal").2.center());
+    shell.click(find(&nodes(&out), "Remove").2.center());
     assert!(
-        shell.app.notice.starts_with("Playlist member removed"),
+        shell.app.notice.starts_with("Track removed from playlist"),
         "{}",
         shell.app.notice
     );
     let output = root.join("nested-removed.xml");
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     shell.app.catalog_export_path = output.display().to_string();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
     assert!(
@@ -2306,15 +2265,14 @@ fn pdb_nested_rename_ui_export_matches_independent_oracle() {
     let out = shell.settle();
     let out = shell.click(find(&nodes(&out), "Rename playlist…").2.center());
     shell.app.catalog_rename_name = "Renamed nested".into();
-    shell.click(find(&nodes(&out), "Confirm rename").2.center());
+    shell.click(find(&nodes(&out), "Rename").2.center());
     assert!(
         shell.app.notice.starts_with("Playlist renamed"),
         "{}",
         shell.app.notice
     );
     let output = root.join("renamed.xml");
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     shell.app.catalog_export_path = output.display().to_string();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
     assert!(
@@ -2390,17 +2348,14 @@ fn nested_rename_selects_same_named_playlist_by_parent() {
         .import_library(&expected)
         .unwrap();
     let mut shell = Shell::new(&db, 1440.0);
-    let rows: Vec<_> = texts(&shell.settle())
-        .into_iter()
-        .filter(|(label, _)| label == "♫ Same")
-        .collect();
+    let rows: Vec<_> = playlist_rows(&mut shell, "Same").into_iter().collect();
     assert_eq!(rows.len(), 2);
     shell.click(rows[1].1.center());
     assert_eq!(shell.app.imported_playlist, Some(vec![1, 0]));
     let out = shell.settle();
     let out = shell.click(find(&nodes(&out), "Rename playlist…").2.center());
     shell.app.catalog_rename_name = "Changed".into();
-    shell.click(find(&nodes(&out), "Confirm rename").2.center());
+    shell.click(find(&nodes(&out), "Rename").2.center());
     assert!(
         shell.app.notice.starts_with("Playlist renamed"),
         "{}",
@@ -2462,11 +2417,11 @@ c.commit()"#;
             .unwrap()
             .library_snapshot()
             .unwrap();
-        shell.click(find(&nodes(&out), "Confirm rename").2.center());
+        shell.click(find(&nodes(&out), "Rename").2.center());
         let reason = if case == "collision" {
             "a sibling node with this name already exists"
         } else {
-            "selected nested playlist is stale"
+            "selected playlist is stale"
         };
         assert!(
             shell.app.notice.contains(reason),
@@ -2530,8 +2485,7 @@ fn pdb_move_ui_exports_exact_order_against_independent_oracle() {
         expected
     );
     let output = root.join("moved.xml");
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     shell.app.catalog_export_path = output.display().to_string();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
     assert!(
@@ -2601,7 +2555,7 @@ fn pdb_append_allows_selecting_a_different_root_target() {
     shell.click(find(&nodes(&out), "Add selected to playlist…").2.center());
     shell.app.catalog_append_pending.as_mut().unwrap().2 = None;
     let out = shell.settle();
-    shell.click(find(&nodes(&out), "Confirm addition").2.center());
+    shell.click(find(&nodes(&out), "Add").2.center());
     assert!(shell.app.notice.contains("choose a playlist"));
     assert_eq!(
         Catalog::open_read_only(&db)
@@ -2611,12 +2565,8 @@ fn pdb_append_allows_selecting_a_different_root_target() {
         before
     );
     let out = shell.settle();
-    let out = shell.click(
-        find(&nodes(&out), "Target: [1] [\"Playlist 2\"]")
-            .2
-            .center(),
-    );
-    shell.click(find(&nodes(&out), "Confirm addition").2.center());
+    let out = shell.click(find(&nodes(&out), "Playlist 2").2.center());
+    shell.click(find(&nodes(&out), "Add").2.center());
     assert!(
         shell.app.notice.starts_with("Track added"),
         "{}",
@@ -2682,10 +2632,10 @@ fn pdb_append_refuses_stale_track_playlist_membership_and_missing_catalog() {
             .library_snapshot()
             .unwrap();
         let out = shell.settle();
-        shell.click(find(&nodes(&out), "Confirm addition").2.center());
+        shell.click(find(&nodes(&out), "Add").2.center());
         let reason = match case {
             "track" => "selected imported track is stale",
-            "playlist" => "selected root playlist is stale",
+            "playlist" => "selected playlist is stale",
             "order" => "playlist membership order is stale",
             _ => "catalog is no longer available",
         };
@@ -2737,7 +2687,7 @@ fn pdb_append_ui_export_passes_independent_oracle_and_rejects_mutation() {
     );
     let out = shell.settle();
     let out = shell.click(find(&nodes(&out), "Add selected to playlist…").2.center());
-    shell.click(find(&nodes(&out), "Confirm addition").2.center());
+    shell.click(find(&nodes(&out), "Add").2.center());
     assert!(
         shell.app.notice.starts_with("Track added"),
         "{}",
@@ -2756,8 +2706,7 @@ fn pdb_append_ui_export_passes_independent_oracle_and_rejects_mutation() {
         expected
     );
     let output = root.join("appended.xml");
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     shell.app.catalog_export_path = output.display().to_string();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
     assert!(
@@ -2846,7 +2795,7 @@ fn pdb_creation_ui_export_passes_existing_independent_oracle() {
             .center(),
     );
     shell.app.catalog_create_name = "Playlist 1".into();
-    shell.click(find(&nodes(&out), "Confirm creation").2.center());
+    shell.click(find(&nodes(&out), "Create playlist").2.center());
     assert!(
         shell.app.notice.contains("already exists"),
         "{}",
@@ -2861,7 +2810,7 @@ fn pdb_creation_ui_export_passes_existing_independent_oracle() {
     );
     shell.app.catalog_create_name = "Created set".into();
     let out = shell.settle();
-    shell.click(find(&nodes(&out), "Confirm creation").2.center());
+    shell.click(find(&nodes(&out), "Create playlist").2.center());
     assert!(
         shell.app.notice.starts_with("Playlist created"),
         "{}",
@@ -2880,8 +2829,7 @@ fn pdb_creation_ui_export_passes_existing_independent_oracle() {
         expected
     );
     let output = root.join("created.xml");
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     shell.app.catalog_export_path = output.display().to_string();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
     assert!(
@@ -2969,9 +2917,9 @@ fn pdb_member_removal_ui_export_passes_existing_independent_oracle() {
             .2
             .center(),
     );
-    shell.click(find(&nodes(&out), "Confirm removal").2.center());
+    shell.click(find(&nodes(&out), "Remove").2.center());
     assert!(
-        shell.app.notice.starts_with("Playlist member removed"),
+        shell.app.notice.starts_with("Track removed from playlist"),
         "{}",
         shell.app.notice
     );
@@ -2994,8 +2942,7 @@ fn pdb_member_removal_ui_export_passes_existing_independent_oracle() {
     );
 
     let output = root.join("removed-pdb.xml");
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     shell.app.catalog_export_path = output.display().to_string();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
     assert!(
@@ -3090,13 +3037,9 @@ fn removal_ui_refuses_stale_order_and_same_name_replacement() {
             .library_snapshot()
             .unwrap();
         let out = shell.settle();
-        shell.click(find(&nodes(&out), "Confirm removal").2.center());
+        shell.click(find(&nodes(&out), "Remove").2.center());
         assert!(
-            shell.app.notice.contains(if replacement {
-                "selected root playlist is stale"
-            } else {
-                "playlist membership order is stale"
-            }),
+            shell.app.notice.contains("selected playlist is stale"),
             "{}",
             shell.app.notice
         );
@@ -3145,7 +3088,7 @@ fn playlist_renders_configured_order_and_visibility() {
     let mut shell = Shell::new(&db, 1440.0);
     let playlist = text_rect(&mut shell, "♫ Browse");
     shell.click(playlist.center());
-    shell.app.settings.playlist_columns.order = [1, 0, 2, 3, 4, 5];
+    shell.app.settings.playlist_columns.order.swap(0, 1);
     shell.app.settings.playlist_columns.visible[2] = false;
     let out = shell.settle();
     let values = texts(&out);
@@ -3248,7 +3191,7 @@ fn collection_and_playlist_rows_drop_on_each_deck_without_autoplay() {
                 if playlist {
                     "1 · Imported title"
                 } else {
-                    "tone-b.wav"
+                    "Imported title"
                 },
             );
             start_drag(&mut shell, row.center());
@@ -3465,7 +3408,7 @@ c.commit()"#;
             .library_snapshot()
             .unwrap();
         assert!(
-            shell.app.notice.contains("selected nested playlist is stale"),
+            shell.app.notice.contains("selected playlist is stale"),
             "{case}: {}",
             shell.app.notice
         );

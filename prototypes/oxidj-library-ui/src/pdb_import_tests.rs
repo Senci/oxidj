@@ -76,11 +76,9 @@ fn pdb_confirmation_waits_for_reference_import_waveforms() {
     let extra = root.join("extra");
     std::fs::create_dir_all(&extra).unwrap();
     write_wav(&extra.join("new.wav"), 0.4);
-    shell.app.import_root = extra.display().to_string();
     let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
     shell.app.waveform_gate = Some(gate.clone());
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    shell.click(find(&nodes(&menu), "Import references").2.center());
+    import_folder(&mut shell, &extra);
     assert!(shell.app.waveform_job.is_some());
     review(&mut shell, &pdb, &destination);
     confirm(&mut shell);
@@ -115,8 +113,10 @@ fn reference_import_refuses_while_pdb_job_is_running() {
     shell.app.notice = "held".into();
     shell.app.import();
     assert_eq!(shell.app.notice, "held");
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    shell.click(find(&nodes(&menu), "Import references").2.center());
+    shell.app.pdb_import_open = false;
+    shell.settle();
+    shell.click(shell.app.shell.add_music.unwrap().center());
+    assert!(shell.app.picker.is_none(), "Add music waits for the job");
     assert!(shell.app.waveform_job.is_none());
     assert_eq!(shell.app.notice, "held");
     gate.wait();

@@ -372,7 +372,7 @@ pub(crate) fn mixer_knob(
 ) -> egui::Response {
     let g = ui.painter().layout_no_wrap(
         label.to_owned(),
-        FontId::proportional(10.5),
+        crate::theme::small_font(),
         tokens.muted_text,
     );
     let label_w = LABEL_W.max(g.size().x + 6.0);
@@ -433,7 +433,7 @@ pub(crate) fn mixer_vertical_fader(
     } else {
         let g = ui.painter().layout_no_wrap(
             label.to_owned(),
-            FontId::proportional(10.5),
+            crate::theme::small_font(),
             tokens.muted_text,
         );
         let label_y = cell.bottom() - g.size().y - 2.0;
@@ -531,7 +531,7 @@ pub(crate) fn mixer_vertical_fader(
         pos2(slider_r.center().x, thumb_y),
         vec2(slider_r.width(), 6.0),
     );
-    painter.rect_filled(thumb_r, 3.0, fill);
+    painter.rect_filled(thumb_r, crate::theme::RADIUS, fill);
     painter.rect_stroke(
         thumb_r,
         3.0,
@@ -592,7 +592,7 @@ pub(crate) fn mixer_horizontal_fader(
     // Label at the left of the cell.
     let g = ui.painter().layout_no_wrap(
         label.to_owned(),
-        FontId::proportional(10.5),
+        crate::theme::small_font(),
         tokens.muted_text,
     );
     let label_x = cell.left() + g.size().x + 6.0;
@@ -686,7 +686,7 @@ pub(crate) fn mixer_horizontal_fader(
         pos2(thumb_x, slider_r.center().y),
         vec2(6.0, slider_r.height()),
     );
-    painter.rect_filled(thumb_r, 3.0, fill);
+    painter.rect_filled(thumb_r, crate::theme::RADIUS, fill);
     painter.rect_stroke(
         thumb_r,
         3.0,
@@ -800,7 +800,7 @@ fn mixer_rotary_styled(
         LabelAt::Left => {
             let g = ui.painter().layout_no_wrap(
                 label.to_owned(),
-                FontId::proportional(10.5),
+                crate::theme::small_font(),
                 tokens.muted_text,
             );
             let label_w = LABEL_W.max(g.size().x + 6.0);
@@ -947,7 +947,7 @@ fn mixer_rotary_styled(
         // with a dark inset rim, a pointer line and a dot at its tip.
         let side = (rect.width().min(rect.height()) - 2.0).max(0.0);
         let body = Rect::from_center_size(center, vec2(side, side));
-        painter.rect_filled(body, 3.0, fill);
+        painter.rect_filled(body, crate::theme::RADIUS, fill);
         painter.rect_stroke(
             body,
             3.0,
@@ -1774,7 +1774,7 @@ impl LibraryApp {
     /// draws nothing when even the knobs do not fit.
     pub(crate) fn toolbar_monitor(&mut self, ui: &mut Ui, tokens: ColorTokens, avail: f32) {
         let h = crate::theme::CONTROL_HEIGHT;
-        let font = FontId::proportional(10.5);
+        let font = crate::theme::small_font();
         let label_w = |ui: &Ui, t: &str| {
             let g = ui
                 .painter()
@@ -1854,7 +1854,7 @@ impl LibraryApp {
         });
         let painter = ui.painter_at(icon_r);
         if response.hovered() || response.has_focus() {
-            painter.rect_filled(icon_r, 3.0, tokens.background);
+            painter.rect_filled(icon_r, crate::theme::RADIUS, tokens.background);
         }
         if response.has_focus() {
             painter.rect_stroke(
@@ -1913,7 +1913,7 @@ impl LibraryApp {
             let letters = |painter: &egui::Painter, text: &str, x: f32| {
                 let g = painter.layout_no_wrap(
                     text.to_owned(),
-                    FontId::proportional(10.5),
+                    crate::theme::small_font(),
                     tokens.muted_text,
                 );
                 painter.galley(
@@ -1950,7 +1950,7 @@ impl LibraryApp {
         } else {
             let g = ui.painter().layout_no_wrap(
                 "hidden · out of the path".into(),
-                FontId::proportional(10.0),
+                crate::theme::small_font(),
                 tokens.muted_text,
             );
             ui.painter().galley(

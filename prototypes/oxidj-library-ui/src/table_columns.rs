@@ -3,13 +3,8 @@ use super::*;
 
 /// Shared column menu: a normal keyboard-focusable menu button is always
 /// reachable, even when the horizontal header is scrolled out of view.
-fn column_options(
-    ui: &mut egui::Ui,
-    columns: &mut crate::settings::TableColumns,
-    labels: [&str; 6],
-    defaults: crate::settings::TableColumns,
-) -> bool {
-    for (index, name) in labels.into_iter().enumerate() {
+fn column_options(ui: &mut egui::Ui, columns: &mut crate::settings::TableColumns) -> bool {
+    for (index, name) in LABELS.into_iter().enumerate() {
         let enabled = !columns.visible[index] || columns.visible.iter().filter(|v| **v).count() > 1;
         ui.add_enabled(
             enabled,
@@ -19,7 +14,7 @@ fn column_options(
     ui.separator();
     let fit = ui.button("Auto-fit columns").clicked();
     if ui.button("Reset columns").clicked() {
-        *columns = defaults;
+        *columns = Default::default();
         ui.close();
     }
     ui.label("Drag headers to reorder; drag edges to resize.");
@@ -29,9 +24,7 @@ fn column_options(
 pub(super) fn column_dropdown(
     ui: &mut egui::Ui,
     columns: &mut crate::settings::TableColumns,
-    labels: [&str; 6],
-    defaults: crate::settings::TableColumns,
-    fit: &dyn Fn(&egui::Ui) -> [u16; 6],
+    fit: &dyn Fn(&egui::Ui) -> [u16; COLUMNS],
     viewport: egui::Rect,
 ) {
     // Keep the existing header band and the parent's keyboard focus scope.
@@ -74,7 +67,7 @@ pub(super) fn column_dropdown(
         egui::Stroke::NONE,
     ));
     egui::Popup::menu(&response).show(|ui| {
-        if column_options(ui, columns, labels, defaults) {
+        if column_options(ui, columns) {
             columns.widths = fit(ui);
             ui.close();
         }
@@ -86,11 +79,9 @@ pub(super) fn column_header(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     columns: &mut crate::settings::TableColumns,
-    labels: [&str; 6],
-    defaults: crate::settings::TableColumns,
     tokens: theme::ColorTokens,
     active: Option<(usize, bool)>,
-    fit: &dyn Fn(&egui::Ui) -> [u16; 6],
+    fit: &dyn Fn(&egui::Ui) -> [u16; COLUMNS],
 ) -> Option<usize> {
     let old_clip = ui.clip_rect();
     let mut clip = old_clip;
@@ -122,7 +113,7 @@ pub(super) fn column_header(
         let name = if let Some((_, descending)) = active.filter(|(i, _)| *i == index) {
             format!(
                 "{}, sorted {}",
-                labels[index],
+                LABELS[index],
                 if descending {
                     "descending"
                 } else {
@@ -130,7 +121,7 @@ pub(super) fn column_header(
                 }
             )
         } else {
-            labels[index].to_owned()
+            LABELS[index].to_owned()
         };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         if response.has_focus() || response.hovered() {
@@ -141,7 +132,7 @@ pub(super) fn column_header(
                 egui::StrokeKind::Inside,
             );
         }
-        let label = labels[index];
+        let label = LABELS[index];
         let galley = egui::WidgetText::from(
             egui::RichText::new(label)
                 .small()
@@ -154,7 +145,7 @@ pub(super) fn column_header(
             (body.width() - 2.0 * CELL_INSET).max(0.0),
             egui::TextStyle::Small,
         );
-        let right_aligned = active.is_some() && RIGHT_ALIGNED[index];
+        let right_aligned = RIGHT_ALIGNED.contains(&index);
         let tx = if right_aligned {
             cell.right() - CELL_INSET - galley.size().x
         } else {
@@ -197,7 +188,7 @@ pub(super) fn column_header(
             columns.widths[index] = fit(ui)[index];
         }
         response.context_menu(|ui| {
-            if column_options(ui, columns, labels, defaults) {
+            if column_options(ui, columns) {
                 columns.widths = fit(ui);
                 ui.close();
             }
@@ -262,21 +253,17 @@ pub(super) fn column_header(
     clicked
 }
 
-pub(super) fn fit_column_values(
-    ui: &egui::Ui,
-    labels: [&str; 6],
-    values: impl Iterator<Item = [String; 6]>,
-) -> [u16; 6] {
-    let mut widths = labels.map(|s| s.len() as f32 * 8.0 + 32.0);
-    for row in values {
-        for (i, value) in row.into_iter().enumerate() {
-            let galley = ui.painter().layout_no_wrap(
-                value,
-                egui::TextStyle::Body.resolve(ui.style()),
-                ui.visuals().text_color(),
-            );
-            widths[i] = widths[i].max(galley.size().x + 2.0 * CELL_INSET + 40.0);
+pub(super) fn fit_column_values(ui: &egui::Ui, rows: &[Row]) -> [u16; COLUMNS] {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    std::array::from_fn(|column| {
+        let mut width = LABELS[column].len() as f32 * 8.0 + 32.0;
+        for row in rows {
+            let galley = ui
+                .painter()
+                .layout_no_wrap(row.cell(column), font.clone(), color);
+            width = width.max(galley.size().x + 2.0 * CELL_INSET + 40.0);
         }
-    }
-    widths.map(|w| w.ceil().clamp(24.0, 2000.0) as u16)
+        width.ceil().clamp(24.0, 2000.0) as u16
+    })
 }

@@ -1,5 +1,6 @@
 //! OxiDJ provisional local-library UI (prototype; outside the workspace).
 
+mod actions;
 mod app;
 mod artwork;
 mod beat_grid;
@@ -13,8 +14,10 @@ mod decks;
 mod folder_ops;
 mod grid_edit;
 mod icons;
+mod imports;
 #[cfg(test)]
 mod keyboard_tests;
+mod library_rows;
 mod mixer_view;
 mod native_session;
 mod overview_scale;
@@ -24,11 +27,13 @@ mod waveform_analysis;
 #[path = "../../../xtask/tests/f02_playlist_member_insert_oracle.rs"]
 mod f02_playlist_member_insert_oracle;
 mod playlist_ops;
+mod playlists;
 mod settings;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
 mod shell_tests;
+mod table;
 mod theme;
 mod track_edit;
 mod track_waveform;
@@ -96,7 +101,8 @@ fn main() -> eframe::Result<()> {
             let app = if let Some(preset) = preset {
                 // Do not read saved preferences, environment output selection,
                 // device discovery or CPAL in a capture session.
-                cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                cc.egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Maximized(true));
                 let theme = ThemeMode::TokyoNight;
                 let mut app = LibraryApp::new_capture(db, theme, theme.tokens());
                 app.decks

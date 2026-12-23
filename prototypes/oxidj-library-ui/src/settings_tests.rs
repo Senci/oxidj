@@ -467,7 +467,11 @@ impl Harness {
     fn new(db: PathBuf) -> Self {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let app = LibraryApp::new(db, ThemeMode::TokyoNight, ThemeMode::TokyoNight.tokens());
+        let app = crate::settings::filename_app(
+            db,
+            ThemeMode::TokyoNight,
+            ThemeMode::TokyoNight.tokens(),
+        );
         let mut h = Self {
             ctx,
             app,

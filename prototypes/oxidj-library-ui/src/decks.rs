@@ -183,12 +183,7 @@ pub fn deck_colours(palette: DeckPalette, deck: usize, tokens: ColorTokens) -> D
             rgb(0x24, 0x0f, 0x4a),
         ],
     };
-    let dark = rgb(0x10, 0x10, 0x18);
-    let chip_text = if contrast(outer, dark) >= contrast(outer, Color32::WHITE) {
-        dark
-    } else {
-        Color32::WHITE
-    };
+    let chip_text = crate::theme::ink_on(outer);
     DeckColours {
         outer,
         low,
@@ -214,6 +209,8 @@ fn pad_colour(n: usize, cue: Option<&LibraryCue>) -> Color32 {
 pub(crate) struct DeckTrack {
     pub(crate) id: u64,
     pub(crate) name: String,
+    /// Imported key.
+    pub(crate) key: Option<String>,
     /// Audio file (decoded on load).
     pub(crate) path: PathBuf,
     pub(crate) duration_ms: f64,
@@ -287,6 +284,7 @@ impl DeckTrack {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
+            key: None,
             path: PathBuf::from(&item.track.path),
             duration_ms,
             peaks,
@@ -300,6 +298,18 @@ impl DeckTrack {
             computed: loaded.tempo,
             source_sha256: item.track.sha256,
         }
+    }
+
+    /// Show title, artist and key as the library does.
+    pub(crate) fn name_from(&mut self, row: Option<&crate::library_rows::Row>) {
+        let Some(row) = row else {
+            return;
+        };
+        self.name = match &row.artist {
+            Some(artist) if !artist.is_empty() => format!("{} – {artist}", row.title),
+            _ => row.title.clone(),
+        };
+        self.key = row.key.clone();
     }
 
     /// The fit when the grid is constant for its source: what SYNC and the
@@ -1549,7 +1559,7 @@ fn time_grid(
             color,
         );
         if major {
-            let galley = painter.layout_no_wrap(format_clock(t), FontId::monospace(10.0), label);
+            let galley = painter.layout_no_wrap(format_clock(t), crate::theme::small_mono(), label);
             let y = if labels_at_top {
                 rect.top() + 2.0
             } else {
@@ -1753,10 +1763,10 @@ fn paint_cues(
 
 /// Deck letter chip (fill + letter) inside `rect`.
 pub(crate) fn chip(painter: &egui::Painter, rect: Rect, letter: &str, colours: DeckColours) {
-    painter.rect_filled(rect, 3.0, colours.outer);
+    painter.rect_filled(rect, crate::theme::RADIUS, colours.outer);
     let galley = painter.layout_no_wrap(
         letter.to_owned(),
-        FontId::proportional(12.0),
+        crate::theme::small_font(),
         colours.chip_text,
     );
     painter.galley(
@@ -1894,11 +1904,7 @@ impl LibraryApp {
             }
         });
         if let Some(deck) = load {
-            if let Some(member) = self.selected_imported {
-                self.load_imported_member(member, deck);
-            } else if let Some(id) = self.selected {
-                self.load_deck(deck, id);
-            }
+            self.load_selected(deck);
         }
     }
 
@@ -1932,7 +1938,8 @@ impl LibraryApp {
         let Some(item) = self.tracks.iter().find(|t| t.track.id.as_u64() == id) else {
             return;
         };
-        let track = DeckTrack::read(self.catalog.as_ref().ok(), item);
+        let mut track = DeckTrack::read(self.catalog.as_ref().ok(), item);
+        track.name_from(self.row_of(id));
         self.sync_artwork_settings();
         self.notice = format!("Loaded {} to deck {}", track.name, DECKS[deck]);
         self.decks.decks[deck].load(track);
@@ -1960,7 +1967,8 @@ impl LibraryApp {
             let Some(item) = self.tracks.iter().find(|t| t.track.id.as_u64() == id) else {
                 continue;
             };
-            let track = DeckTrack::read(self.catalog.as_ref().ok(), item);
+            let mut track = DeckTrack::read(self.catalog.as_ref().ok(), item);
+            track.name_from(self.row_of(id));
             self.decks.decks[d].track = Some(track);
         }
     }
@@ -1985,16 +1993,17 @@ pub(crate) fn tempo_range(range: TempoRange) -> f32 {
 
 /// Height of the merged detail view for a window of `screen_h`.
 pub(crate) fn detail_height(screen_h: f32) -> f32 {
-    (screen_h * 0.28).clamp(120.0, 260.0)
+    (screen_h * 0.28).clamp(DETAIL_MIN_H, 260.0)
 }
 
 /// Height of the deck panel's single content band (cover, controls, pitch
 /// column share its top and bottom edges).
-pub(crate) const BAND_H: f32 = 104.0;
+pub(crate) const BAND_H: f32 = 108.0;
 
 const BTN_GAP: f32 = 2.0;
-const LOOP_W: f32 = 20.0;
-const LOOP_H: f32 = 20.0;
+/// Loop, Load, GRID, SYNC, key-lock and range buttons: the 24 px target.
+const LOOP_W: f32 = 24.0;
+const LOOP_H: f32 = 24.0;
 const REPEAT_W: f32 = 14.0;
 const LEFT_W: f32 = 4.0 * LOOP_W + REPEAT_W + 4.0 * BTN_GAP;
 const CP_W: f32 = 44.0;
@@ -2003,7 +2012,7 @@ const PAD_SIZE: f32 = 24.0;
 const PAD_GAP: f32 = 2.0;
 const PADS_W: f32 = 4.0 * PAD_SIZE + 3.0 * PAD_GAP;
 const PITCH_W: f32 = 70.0;
-const FADER_W: f32 = 16.0;
+const FADER_W: f32 = 24.0;
 const META_H: f32 = 30.0;
 /// Narrowest deck column that still fits the cover beside the controls.
 const COVER_MIN_COLUMN: f32 =
@@ -2091,12 +2100,12 @@ pub(crate) fn area_height(
 }
 
 /// Smallest detail-waveform height.
-pub(crate) const DETAIL_MIN_H: f32 = 120.0;
+pub(crate) const DETAIL_MIN_H: f32 = 96.0;
 
 /// Height the deck area may take: the window minus toolbar, status bar and
 /// panel margins, minus what the library table keeps.
 pub(crate) fn deck_budget(screen_h: f32, toolbar_h: f32) -> f32 {
-    (screen_h - toolbar_h - 30.0 - 16.0 - 8.0 - LIBRARY_MIN_H).max(100.0)
+    (screen_h - toolbar_h - 30.0 - 16.0 - 8.0 - ACTION_BAR_H - LIBRARY_MIN_H).max(100.0)
 }
 
 /// Detail-waveform height: the preferred share of the window, shrunk (down
@@ -2111,6 +2120,7 @@ pub(crate) fn fitted_detail(
     budget: f32,
 ) -> f32 {
     let want = detail_height(screen_h);
+    let budget = budget - (LIBRARY_GOOD_H - LIBRARY_MIN_H);
     let mut d = want;
     for _ in 0..4 {
         let over = area_height(arrangement, sections, mixer_h, d) - budget;
@@ -2122,9 +2132,13 @@ pub(crate) fn fitted_detail(
     d
 }
 
-/// Height the library table keeps below the deck area (the deck area
-/// scrolls instead of squeezing the library under this).
+/// Height the track table keeps below the deck area (the deck area scrolls
+/// instead of squeezing the table under this).
 pub(crate) const LIBRARY_MIN_H: f32 = 120.0;
+/// Height the table should have: the detail waveform shrinks for it.
+const LIBRARY_GOOD_H: f32 = 176.0;
+/// The action bar between the decks and the table.
+const ACTION_BAR_H: f32 = 32.0;
 
 /// Layout B bottom row (deck A, mixer, deck B): as tall as its tallest part.
 pub(crate) fn bottom_row_height(sections: DeckSections, mixer_h: f32) -> f32 {
@@ -2147,12 +2161,7 @@ impl LibraryApp {
             self.shell.toolbar.map_or(40.0, |t| t.height()),
         );
         let detail = fitted_detail(arrangement, sections, mixer_h, screen.height(), budget);
-        let grid_h = if sections.strip && self.decks.decks.iter().any(|d| d.grid_open) {
-            46.0
-        } else {
-            0.0
-        };
-        let height = area_height(arrangement, sections, mixer_h, detail) + grid_h;
+        let height = area_height(arrangement, sections, mixer_h, detail);
         let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         layout.area = Some(area);
         let colours = [0, 1].map(|d| deck_colours(self.settings.deck_palette, d, tokens));
@@ -2169,12 +2178,7 @@ impl LibraryApp {
         } else {
             0.0
         };
-        let mut heights = block_heights(arrangement, sections, mixer_h, detail);
-        heights[if arrangement == DeckArrangement::A {
-            0
-        } else {
-            1
-        }] += grid_h;
+        let heights = block_heights(arrangement, sections, mixer_h, detail);
         let blocks = [0, 1].map(|i| (heights[i] > 0.0).then(|| take(heights[i], &mut y)));
         // Which block holds the waves and which the deck row.
         let (wave_block, row_block) = match arrangement {
@@ -2295,7 +2299,7 @@ impl LibraryApp {
         let painter = ui.painter_at(bar);
         let label = painter.layout_no_wrap(
             "DECKS".into(),
-            FontId::proportional(11.0),
+            crate::theme::small_font(),
             tokens.muted_text,
         );
         painter.galley(
@@ -2319,7 +2323,7 @@ impl LibraryApp {
         }
         let active = painter.layout_no_wrap(
             format!("active deck {} · Tab switches", DECKS[self.decks.active]),
-            FontId::proportional(11.0),
+            crate::theme::small_font(),
             tokens.muted_text,
         );
         painter.galley(
@@ -2332,7 +2336,7 @@ impl LibraryApp {
         let mut right = bar.right();
         for i in (0..4).rev() {
             let text =
-                painter.layout_no_wrap(labels[i].into(), FontId::proportional(11.5), tokens.text);
+                painter.layout_no_wrap(labels[i].into(), crate::theme::small_font(), tokens.text);
             let w = text.size().x + 24.0;
             let r = Rect::from_min_max(pos2(right - w, bar.top()), pos2(right, bar.bottom()));
             right -= w + 2.0;
@@ -2344,12 +2348,12 @@ impl LibraryApp {
                 egui::WidgetInfo::selected(egui::Role::CheckBox, true, expanded, &name)
             });
             if response.hovered() || response.has_focus() {
-                painter.rect_filled(r, 3.0, tokens.surface);
+                painter.rect_filled(r, crate::theme::RADIUS, tokens.surface);
             }
             if response.has_focus() {
                 painter.rect_stroke(
                     r,
-                    3.0,
+                    crate::theme::RADIUS,
                     Stroke::new(2.0_f32, tokens.focus),
                     egui::StrokeKind::Inside,
                 );
@@ -2533,7 +2537,7 @@ impl LibraryApp {
                 if track.peaks.is_none() {
                     let g = painter.layout_no_wrap(
                         NOT_READY.into(),
-                        FontId::proportional(11.0),
+                        crate::theme::small_font(),
                         tokens.muted_text,
                     );
                     let y = if up {
@@ -2549,10 +2553,12 @@ impl LibraryApp {
                         "Deck {} empty · select a track and press {} (or Load)",
                         DECKS[d], DECKS[d]
                     ),
-                    FontId::proportional(12.0),
+                    crate::theme::small_font(),
                     tokens.muted_text,
                 );
-                painter.galley(half.center() - g.size() / 2.0, g, tokens.muted_text);
+                // Beside the playhead, which would otherwise cross the text.
+                let at = pos2(ph + 16.0, half.center().y - g.size().y / 2.0);
+                painter.galley(at, g, tokens.muted_text);
             }
             // Coloured rail and deck chip at the outer-left corner.
             painter.rect_filled(
@@ -2605,16 +2611,16 @@ impl LibraryApp {
         ));
         if self.settings.show_phase {
             if let Some(text) = seam_readout(&self.decks.decks) {
-                let g = painter.layout_no_wrap(text, FontId::monospace(11.0), tokens.text);
+                let g = painter.layout_no_wrap(text, crate::theme::small_mono(), tokens.text);
                 let box_ = Rect::from_min_size(
                     pos2(ph + 8.0, seam - g.size().y / 2.0 - 3.0),
                     g.size() + vec2(12.0, 6.0),
                 );
                 let box_ = box_.translate(vec2((rect.right() - box_.right()).min(0.0), 0.0));
-                painter.rect_filled(box_, 3.0, tokens.surface);
+                painter.rect_filled(box_, crate::theme::RADIUS, tokens.surface);
                 painter.rect_stroke(
                     box_,
-                    3.0,
+                    crate::theme::RADIUS,
                     Stroke::new(1.0_f32, tokens.border),
                     egui::StrokeKind::Inside,
                 );
@@ -2639,13 +2645,6 @@ impl LibraryApp {
         layout: &mut DeckLayout,
     ) {
         layout.strip = Some(rect);
-        let whole = rect;
-        let grid_h = if self.decks.decks.iter().any(|d| d.grid_open) {
-            46.0
-        } else {
-            0.0
-        };
-        let rect = Rect::from_min_max(rect.min, rect.max - vec2(0.0, grid_h));
         let gap = if centre_w > 0.0 {
             12.0 + centre_w
         } else {
@@ -2873,15 +2872,21 @@ impl LibraryApp {
             let pads_x = x + LEFT_W + 8.0;
             let pads_top = bottom - (2.0 * pad_size + PAD_GAP);
             let mut pad_rects = [Rect::NOTHING; PADS];
-            for (p, pad_rect) in pad_rects.iter_mut().enumerate() {
+            let pad_at = |p: usize| {
                 let (col_i, row_i) = ((p % 4) as f32, (p / 4) as f32);
-                let r = Rect::from_min_size(
+                Rect::from_min_size(
                     pos2(
                         pads_x + col_i * (pad_size + PAD_GAP),
                         pads_top + row_i * (pad_size + PAD_GAP),
                     ),
                     vec2(pad_size, pad_size),
-                );
+                )
+            };
+            for (p, pad_rect) in pad_rects.iter_mut().enumerate() {
+                if deck.grid_open {
+                    break;
+                }
+                let r = pad_at(p);
                 *pad_rect = r;
                 let n = p + 1;
                 let set = deck.pads[p].is_some();
@@ -2894,7 +2899,52 @@ impl LibraryApp {
                     deck.pad(p);
                 }
             }
-            layout.pads[d] = Some(pad_rects);
+            layout.pads[d] = (!deck.grid_open).then_some(pad_rects);
+            // GRID shows the grid corrections in place of this deck's pads.
+            let reason = crate::grid_edit::disabled_reason(deck.track.as_ref()).map(str::to_owned);
+            if deck.grid_open {
+                let mut buttons = [Rect::NOTHING; 5];
+                for (i, (icon, label, tip)) in [
+                    (Some(Icon::ChevronLeft), "", "Nudge grid earlier by 5 ms"),
+                    (Some(Icon::ChevronRight), "", "Nudge grid later by 5 ms"),
+                    (None, "½", "Shift grid by half a beat"),
+                    (
+                        None,
+                        "1",
+                        "Make the fitted beat nearest the playhead beat 1",
+                    ),
+                    (
+                        None,
+                        "Reset",
+                        "Remove your correction; keep the computed analysis",
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let r = if i == 4 {
+                        pad_at(4).union(pad_at(7))
+                    } else {
+                        pad_at(i)
+                    };
+                    buttons[i] = r;
+                    let name = format!("Deck {letter} grid: {tip}");
+                    let on = reason.is_none();
+                    let response = match icon {
+                        Some(icon) => {
+                            icon_button(ui, r, icon, &name, false, on, c.outer, tokens.text, tokens)
+                        }
+                        None => deck_button(ui, r, label, &name, false, on, c.outer, tokens),
+                    };
+                    if response
+                        .on_hover_text(reason.as_deref().unwrap_or(tip))
+                        .clicked()
+                    {
+                        grid_press = Some((d, i));
+                    }
+                }
+                layout.grid_buttons[d] = Some(buttons);
+            }
             // Metadata block (top of the band), Load at its right end.
             let load_r = Rect::from_min_size(pos2(body_right - 40.0, top), vec2(40.0, LOOP_H));
             let r = deck_button(
@@ -2954,6 +3004,24 @@ impl LibraryApp {
                         deck.sync_note.clone().unwrap_or_default(),
                         tokens.error,
                     ),
+                    (Some(t), _) if deck.grid_open => {
+                        let adjusted = t
+                            .computed
+                            .as_ref()
+                            .is_ok_and(|c| c.as_ref().is_some_and(|c| c.correction_ms.is_some()));
+                        let caption = deck.grid_note.clone().or(reason.clone());
+                        let ink = if deck.grid_note.is_some() {
+                            tokens.error
+                        } else {
+                            tokens.muted_text
+                        };
+                        let state = if adjusted {
+                            "computed, adjusted by you"
+                        } else {
+                            "computed · check the beat by ear"
+                        };
+                        (t.name.clone(), caption.unwrap_or_else(|| state.into()), ink)
+                    }
                     (Some(t), _) => (
                         t.name.clone(),
                         format!(
@@ -2974,10 +3042,24 @@ impl LibraryApp {
                 } else {
                     tokens.text
                 };
+                let full = if line2.is_empty() {
+                    title.clone()
+                } else {
+                    format!("{title}\n{line2}")
+                };
+                ui.interact(meta, ui.scope_id().with(("deck-meta", d)), Sense::hover())
+                    .on_hover_text(full);
                 let mp = ui.painter_at(meta);
-                for (k, (text, ink, size)) in [(title, ink1, 13.0_f32), (line2, ink2, 10.5)]
-                    .into_iter()
-                    .enumerate()
+                for (k, (text, ink, size)) in [
+                    (title, ink1, crate::theme::BODY_TEXT),
+                    (
+                        line2,
+                        crate::theme::ink(ink2, tokens),
+                        crate::theme::SMALL_TEXT,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     if text.is_empty() {
                         continue;
@@ -3013,15 +3095,21 @@ impl LibraryApp {
                     .unwrap_or_else(|| "—".into()),
                 None => "—".into(),
             };
-            let bpm_r = right_aligned(ui, bpm_text, FontId::proportional(24.0), tokens.text, top);
+            let bpm_r = right_aligned(
+                ui,
+                bpm_text,
+                FontId::proportional(crate::theme::DISPLAY_TEXT),
+                tokens.text,
+                top,
+            );
             layout.bpm[d] = Some(bpm_r);
             let row_y = top + 30.0;
             let (sync_r, lock_r) = if mirror {
                 let s = Rect::from_min_size(pos2(pitch_left, row_y), vec2(40.0, LOOP_H));
-                let l = Rect::from_min_size(pos2(s.right() + BTN_GAP, row_y), vec2(22.0, LOOP_H));
+                let l = Rect::from_min_size(pos2(s.right() + BTN_GAP, row_y), vec2(24.0, LOOP_H));
                 (s, l)
             } else {
-                let l = Rect::from_min_size(pos2(pitch_right - 22.0, row_y), vec2(22.0, LOOP_H));
+                let l = Rect::from_min_size(pos2(pitch_right - 24.0, row_y), vec2(24.0, LOOP_H));
                 let s =
                     Rect::from_min_size(pos2(l.left() - BTN_GAP - 40.0, row_y), vec2(40.0, LOOP_H));
                 (s, l)
@@ -3078,13 +3166,14 @@ impl LibraryApp {
             }
             layout.sync[d] = Some(sync_r);
             layout.key_lock[d] = Some(lock_r);
-            // The library does not yet carry a musical key for loaded decks.
+            let key = deck.track.as_ref().and_then(|t| t.key.as_deref());
+            let key: String = key.unwrap_or("—").chars().take(6).collect();
             right_aligned(
                 ui,
-                "KEY —".into(),
-                FontId::monospace(11.0),
+                format!("KEY {key}"),
+                crate::theme::small_mono(),
                 tokens.muted_text,
-                top + 54.0,
+                top + 55.0,
             );
             let remaining = deck
                 .track
@@ -3099,9 +3188,9 @@ impl LibraryApp {
             let time_r = right_aligned(
                 ui,
                 remaining,
-                FontId::monospace(11.0),
+                crate::theme::small_mono(),
                 tokens.text,
-                top + 69.0,
+                top + 69.5,
             );
             crate::icons::paint(
                 ui.painter(),
@@ -3123,12 +3212,12 @@ impl LibraryApp {
             // Range button and the live tempo value on the bottom row.
             let range_r = if mirror {
                 Rect::from_min_max(
-                    pos2(pitch_left, bottom - 18.0),
+                    pos2(pitch_left, bottom - LOOP_H),
                     pos2(pitch_left + 38.0, bottom),
                 )
             } else {
                 Rect::from_min_max(
-                    pos2(pitch_right - 38.0, bottom - 18.0),
+                    pos2(pitch_right - 38.0, bottom - LOOP_H),
                     pos2(pitch_right, bottom),
                 )
             };
@@ -3230,7 +3319,7 @@ impl LibraryApp {
             }
             let value = ui.painter().layout_no_wrap(
                 format!("{:+.1}%", ((deck.speed() - 1.0) * 100.0) as f32),
-                FontId::monospace(11.0),
+                crate::theme::small_mono(),
                 tokens.text,
             );
             ui.painter().galley(
@@ -3246,71 +3335,6 @@ impl LibraryApp {
                 tokens.text,
             );
             layout.tempo[d] = Some(fader_r);
-            if deck.grid_open && grid_h > 0.0 {
-                let reason = crate::grid_edit::disabled_reason(deck.track.as_ref());
-                let y = whole.bottom() - grid_h + 2.0;
-                let mut bx = col.left() + RAIL + 4.0;
-                let mut buttons = [Rect::NOTHING; 5];
-                for (i, (label, tip)) in [
-                    ("◀", "Nudge grid earlier by 5 ms"),
-                    ("▶", "Nudge grid later by 5 ms"),
-                    ("½", "Shift grid by half a beat"),
-                    ("1", "Make the fitted beat nearest the playhead beat 1"),
-                    (
-                        "Reset",
-                        "Remove your correction; keep the computed analysis",
-                    ),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let w = if i == 4 { 42.0 } else { 28.0 };
-                    let r = Rect::from_min_size(pos2(bx, y), vec2(w, 20.0));
-                    buttons[i] = r;
-                    bx += w + 4.0;
-                    if deck_button(
-                        ui,
-                        r,
-                        label,
-                        &format!("Deck {letter} grid: {tip}"),
-                        false,
-                        reason.is_none(),
-                        c.outer,
-                        tokens,
-                    )
-                    .on_hover_text(reason.unwrap_or(tip))
-                    .clicked()
-                    {
-                        grid_press = Some((d, i));
-                    }
-                }
-                layout.grid_buttons[d] = Some(buttons);
-                let adjusted = deck
-                    .track
-                    .as_ref()
-                    .and_then(|t| t.computed.as_ref().ok()?.as_ref()?.correction_ms)
-                    .is_some();
-                let caption = deck.grid_note.as_deref().or(reason).unwrap_or(if adjusted {
-                    "computed, adjusted by you"
-                } else {
-                    "computed · check the beat by ear"
-                });
-                let clip = Rect::from_min_max(
-                    pos2(col.left() + RAIL + 4.0, y + 23.0),
-                    pos2(col.right() - 4.0, whole.bottom()),
-                );
-                ui.painter_at(clip).text(
-                    clip.min,
-                    egui::Align2::LEFT_TOP,
-                    caption,
-                    FontId::proportional(10.5),
-                    if deck.grid_note.is_some() {
-                        tokens.error
-                    } else {
-                        tokens.muted_text
-                    },
-                );
-            }
         }
         if let Some((d, action)) = grid_press {
             self.edit_deck_grid(d, action);
@@ -3327,11 +3351,7 @@ impl LibraryApp {
             self.decks.press_sync(d);
         }
         if let Some(deck) = load {
-            if let Some(member) = self.selected_imported {
-                self.load_imported_member(member, deck);
-            } else if let Some(id) = self.selected {
-                self.load_deck(deck, id);
-            }
+            self.load_selected(deck);
         }
     }
 
@@ -3449,7 +3469,7 @@ impl LibraryApp {
                     );
                     let g = painter.layout_no_wrap(
                         NOT_READY.into(),
-                        FontId::proportional(11.0),
+                        crate::theme::small_font(),
                         tokens.muted_text,
                     );
                     painter.galley(
@@ -3515,7 +3535,7 @@ impl LibraryApp {
         } else {
             let g = painter.layout_no_wrap(
                 format!("Deck {letter} · empty"),
-                FontId::proportional(11.0),
+                crate::theme::small_font(),
                 tokens.muted_text,
             );
             painter.galley(
@@ -3570,49 +3590,8 @@ pub(crate) fn deck_button(
     let response = ui.interact(rect, ui.scope_id().with(("deck-button", name)), sense);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, name));
     let painter = ui.painter_at(rect);
-    let dark = rgb(0x10, 0x10, 0x18);
-    let (fill, ink) = if active {
-        (
-            accent,
-            if contrast(accent, dark) >= contrast(accent, Color32::WHITE) {
-                dark
-            } else {
-                Color32::WHITE
-            },
-        )
-    } else if response.hovered() && enabled {
-        (tokens.surface, tokens.text)
-    } else {
-        (
-            tokens.background,
-            if enabled {
-                tokens.text
-            } else {
-                tokens.muted_text
-            },
-        )
-    };
-    painter.rect_filled(rect.shrink(0.5), 3.0, fill);
-    let outline = if enabled {
-        tokens.border
-    } else {
-        alpha(tokens.border, 110)
-    };
-    painter.rect_stroke(
-        rect.shrink(0.5),
-        3.0,
-        Stroke::new(1.0_f32, outline),
-        egui::StrokeKind::Inside,
-    );
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect,
-            3.0,
-            Stroke::new(2.0_f32, tokens.focus),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let g = painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.0), ink);
+    let ink = crate::components::button_plate(&painter, &response, active, enabled, accent, tokens);
+    let g = painter.layout_no_wrap(text.to_owned(), crate::theme::small_font(), ink);
     painter.galley(rect.center() - g.size() / 2.0, g, ink);
     response
 }
@@ -3633,19 +3612,14 @@ pub(crate) fn icon_button(
     tokens: ColorTokens,
 ) -> egui::Response {
     let response = deck_button(ui, rect, "", name, active, enabled, accent, tokens);
-    let dark = rgb(0x10, 0x10, 0x18);
     let ink = if active {
-        if contrast(accent, dark) >= contrast(accent, Color32::WHITE) {
-            dark
-        } else {
-            Color32::WHITE
-        }
+        crate::theme::ink_on(accent)
     } else if enabled {
         idle_ink
     } else {
         tokens.muted_text
     };
-    let side = rect.width().min(rect.height()) - 8.0;
+    let side = (rect.width().min(rect.height()) - 8.0).max(crate::theme::ICON_SIZE - 2.0);
     crate::icons::paint(
         &ui.painter_at(rect),
         icon,
@@ -3688,37 +3662,24 @@ fn pad_button(
     );
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, set, name));
     let painter = ui.painter_at(rect);
-    let dark = rgb(0x10, 0x10, 0x18);
     let (fill, ink) = if set {
-        (
-            colour,
-            if contrast(colour, dark) >= contrast(colour, Color32::WHITE) {
-                dark
-            } else {
-                Color32::WHITE
-            },
-        )
+        (colour, crate::theme::ink_on(colour))
+    } else if enabled {
+        (tokens.surface, tokens.text)
     } else {
-        (
-            tokens.surface,
-            if enabled {
-                tokens.text
-            } else {
-                tokens.muted_text
-            },
-        )
+        (tokens.surface, tokens.muted_text)
     };
-    painter.rect_filled(rect.shrink(0.5), 3.0, fill);
+    painter.rect_filled(rect.shrink(0.5), crate::theme::RADIUS, fill);
     painter.rect_stroke(
         rect.shrink(0.5),
-        3.0,
+        crate::theme::RADIUS,
         Stroke::new(1.0_f32, alpha(colour, if set { 255 } else { 170 })),
         egui::StrokeKind::Inside,
     );
     if response.hovered() || response.has_focus() {
         painter.rect_stroke(
             rect,
-            3.0,
+            crate::theme::RADIUS,
             Stroke::new(
                 if response.has_focus() { 2.0_f32 } else { 1.0 },
                 tokens.focus,
@@ -3726,7 +3687,7 @@ fn pad_button(
             egui::StrokeKind::Inside,
         );
     }
-    let g = painter.layout_no_wrap(n.to_string(), FontId::proportional(12.0), ink);
+    let g = painter.layout_no_wrap(n.to_string(), crate::theme::small_font(), ink);
     painter.galley(rect.center() - g.size() / 2.0, g, ink);
     response.on_hover_text(name)
 }

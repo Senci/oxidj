@@ -879,7 +879,7 @@ mod tests {
 
         let mut h = Harness {
             ctx: egui::Context::default(),
-            app: LibraryApp::new(
+            app: crate::settings::filename_app(
                 db.clone(),
                 ThemeMode::TokyoNight,
                 ThemeMode::TokyoNight.tokens(),
@@ -893,7 +893,7 @@ mod tests {
             h.app.track_waveform.layout.view.is_none(),
             "nothing selected yet"
         );
-        assert!(has_text(&first, "Select a track to inspect its details."));
+        assert!(has_text(&first, "Select a track to see its details."));
 
         // Select A through the production track table.
         let out = h.click(unique_text(&first, "a-low.wav").center());
@@ -1103,7 +1103,11 @@ mod tests {
 
         let mut h = Harness {
             ctx: egui::Context::default(),
-            app: LibraryApp::new(db, ThemeMode::TokyoNight, ThemeMode::TokyoNight.tokens()),
+            app: crate::settings::filename_app(
+                db,
+                ThemeMode::TokyoNight,
+                ThemeMode::TokyoNight.tokens(),
+            ),
         };
         h.app.show_details = true;
         h.app.show_decks = false;
@@ -1187,7 +1191,7 @@ mod tests {
 
         let mut h = Harness {
             ctx: egui::Context::default(),
-            app: LibraryApp::new(
+            app: crate::settings::filename_app(
                 db.clone(),
                 ThemeMode::TokyoNight,
                 ThemeMode::TokyoNight.tokens(),
@@ -1382,7 +1386,7 @@ mod tests {
 
         let mut h = Harness {
             ctx: egui::Context::default(),
-            app: LibraryApp::new(
+            app: crate::settings::filename_app(
                 db.clone(),
                 ThemeMode::TokyoNight,
                 ThemeMode::TokyoNight.tokens(),
@@ -1465,15 +1469,11 @@ mod tests {
             (key.center().y - value_rect.center().y).abs() <= 2.0,
             "one row"
         );
-        let pitch = top_in(&out, "Size", panel) - top_in(&out, "Bit depth", panel);
+        let pitch = top_in(&out, "Duration", panel) - top_in(&out, "Imported key", panel);
         let bpm_top = top_in(&out, crate::view::COMPUTED_BPM_LABEL, panel);
         assert!(
-            (bpm_top - top_in(&out, "Size", panel) - 2.0 * pitch).abs() <= 1.0,
-            "Size -> Imported key -> BPM rhythm"
-        );
-        assert!(
-            (top_in(&out, "Availability", panel) - bpm_top - pitch).abs() <= 1.0,
-            "BPM -> Availability rhythm"
+            (bpm_top - top_in(&out, "Duration", panel) - pitch).abs() <= 1.0,
+            "Imported key -> Duration -> BPM rhythm"
         );
         let confident = stored.confidence() >= super::LOW_CONFIDENCE;
         assert_eq!(texts(&out).iter().any(|(t, _)| t == "low"), !confident);
@@ -1582,7 +1582,11 @@ mod tests {
 
         let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 900.0));
         let ctx = egui::Context::default();
-        let mut app = LibraryApp::new(db, ThemeMode::TokyoNight, ThemeMode::TokyoNight.tokens());
+        let mut app = crate::settings::filename_app(
+            db,
+            ThemeMode::TokyoNight,
+            ThemeMode::TokyoNight.tokens(),
+        );
         // Test the details panel with the decks collapsed.
         app.show_details = true;
         app.show_decks = false;
@@ -1742,7 +1746,7 @@ mod tests {
                 for (w, h) in [(750.0, 900.0), (1440.0, 900.0), (1440.0, 600.0)] {
                     let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(w, h));
                     let ctx = egui::Context::default();
-                    let mut app = LibraryApp::new(db.clone(), mode, mode.tokens());
+                    let mut app = crate::settings::filename_app(db.clone(), mode, mode.tokens());
                     app.show_details = true;
                     app.show_decks = false;
                     let frame = |app: &mut LibraryApp, events: Vec<egui::Event>| {
@@ -1766,7 +1770,7 @@ mod tests {
                     if w == 750.0 {
                         assert_eq!(
                             panel.width(),
-                            crate::view::DETAILS_MIN_WIDTH,
+                            crate::view::DETAILS_NARROW_WIDTH,
                             "{tag}: at the details minimum width"
                         );
                     }

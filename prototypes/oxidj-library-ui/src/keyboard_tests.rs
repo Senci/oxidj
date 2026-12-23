@@ -2077,7 +2077,7 @@ fn playlist_member_removal_refuses_stale_source_membership_and_existing_output()
     app.prepare_xml_member_delete(0, 1);
     let pending = app.xml_pending_delete.take().unwrap();
     let stale = root.join("stale.xml");
-    std::fs::write(&source, b"stale source").unwrap();
+    std::fs::write(&source, b"The file changed: analyze it again").unwrap();
     assert!(
         oxidj_application::export_prepared_rekordbox_playlist_member_delete(
             &pending.prepared,
@@ -2410,7 +2410,7 @@ fn playlist_member_append_refuses_stale_source_membership_duplicate_unknown_and_
         Some(oxidj_application::preview_rekordbox_xml(&source).map_err(|e| e.to_string()));
     app.prepare_xml_member_append(1, "100");
     let pending = app.xml_pending_append.take().unwrap();
-    std::fs::write(&source, b"stale source").unwrap();
+    std::fs::write(&source, b"The file changed: analyze it again").unwrap();
     let stale_output = root.join("stale.xml");
     assert!(
         oxidj_application::export_prepared_rekordbox_playlist_member_append(
@@ -2559,7 +2559,7 @@ fn export_refuses_stale_source_alias_existing_output_and_surfaces_write_failure(
     assert!(app.xml_pending_edit.is_some());
     assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
 
-    std::fs::write(&source, b"stale source").unwrap();
+    std::fs::write(&source, b"The file changed: analyze it again").unwrap();
     let stale_out = root.join("stale.xml");
     app.xml_export_path = stale_out.display().to_string();
     app.export_xml_name_edit();

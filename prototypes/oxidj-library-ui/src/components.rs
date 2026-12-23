@@ -69,7 +69,7 @@ pub enum StatusKind {
 }
 
 impl StatusKind {
-    fn color(self, tokens: ColorTokens) -> Color32 {
+    pub fn color(self, tokens: ColorTokens) -> Color32 {
         match self {
             Self::Success => tokens.success,
             Self::Warning => tokens.warning,
@@ -100,7 +100,7 @@ impl StatusBadge<'_> {
         egui::Frame::new()
             .fill(accent.linear_multiply(0.16))
             .stroke(Stroke::new(1.0_f32, accent))
-            .corner_radius(4.0)
+            .corner_radius(CONTROL_RADIUS)
             .inner_margin(egui::Margin::symmetric(7, 3))
             .show(ui, |ui| {
                 ui.label(
@@ -134,10 +134,10 @@ impl StatusBadge<'_> {
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, self.label));
         let painter = ui.painter();
-        painter.rect_filled(rect, 3.0, accent.linear_multiply(0.16));
+        painter.rect_filled(rect, CONTROL_RADIUS, accent.linear_multiply(0.16));
         painter.rect_stroke(
             rect,
-            3.0,
+            CONTROL_RADIUS,
             Stroke::new(1.0_f32, accent),
             egui::StrokeKind::Inside,
         );
@@ -148,8 +148,288 @@ impl StatusBadge<'_> {
 
 /// Horizontal padding of a segmented-toggle cell.
 const SEGMENT_PADDING: f32 = 10.0;
-/// Corner radius shared by segmented groups and the search field.
-pub const CONTROL_RADIUS: f32 = 4.0;
+/// Corner radius shared by every control.
+pub const CONTROL_RADIUS: f32 = crate::theme::RADIUS;
+
+/// Paint a button's plate and return the ink for its label or icon. The one
+/// look for toolbar, table and deck buttons: `active` fills it with `accent`,
+/// hover lights the outline, keyboard focus draws the 2 px ring.
+pub fn button_plate(
+    painter: &egui::Painter,
+    response: &egui::Response,
+    active: bool,
+    enabled: bool,
+    accent: Color32,
+    tokens: ColorTokens,
+) -> Color32 {
+    let rect = response.rect;
+    let (fill, ink) = if active {
+        (accent, crate::theme::ink_on(accent))
+    } else if !enabled {
+        (tokens.background, tokens.muted_text)
+    } else if response.hovered() {
+        (tokens.surface, tokens.text)
+    } else {
+        (tokens.background, tokens.text)
+    };
+    painter.rect_filled(rect, CONTROL_RADIUS, fill);
+    let outline = if response.has_focus() {
+        Stroke::new(2.0_f32, tokens.focus)
+    } else if response.hovered() && enabled {
+        Stroke::new(1.0_f32, tokens.focus)
+    } else if enabled {
+        Stroke::new(1.0_f32, tokens.border)
+    } else {
+        Stroke::new(1.0_f32, crate::theme::hairline(tokens))
+    };
+    painter.rect_stroke(rect, CONTROL_RADIUS, outline, egui::StrokeKind::Inside);
+    ink
+}
+
+/// A toolbar action: icon, plus `label` when there is room for it. `name` is
+/// its tooltip and accessible name either way.
+pub fn tool_button(
+    ui: &mut egui::Ui,
+    tokens: ColorTokens,
+    icon: crate::icons::Icon,
+    label: Option<&str>,
+    name: &str,
+    enabled: bool,
+) -> egui::Response {
+    let height = crate::theme::CONTROL_HEIGHT;
+    let galley = label.map(|label| {
+        egui::WidgetText::from(RichText::new(label).color(if enabled {
+            tokens.text
+        } else {
+            tokens.muted_text
+        }))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Button,
+        )
+    });
+    let width = galley
+        .as_ref()
+        .map_or(height + 4.0, |g| (height + g.size().x + 8.0).ceil());
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    let painter = ui.painter();
+    let ink = button_plate(painter, &response, false, enabled, tokens.primary, tokens);
+    let slot = if galley.is_some() {
+        egui::Rect::from_min_size(rect.min, egui::vec2(height, height))
+    } else {
+        rect
+    };
+    crate::icons::paint(
+        painter,
+        icon,
+        egui::Rect::from_center_size(
+            slot.center(),
+            egui::Vec2::splat(crate::theme::ICON_SIZE - 2.0),
+        ),
+        ink,
+    );
+    if let Some(galley) = galley {
+        let pos = egui::pos2(slot.right(), rect.center().y - galley.size().y / 2.0);
+        painter.galley(pos, galley, ink);
+    }
+    response.on_hover_text(name)
+}
+
+/// Paint a selectable row: selected = selection tint plus a 3 px rail,
+/// hovered = surface, else a faint stripe; keyboard focus a 2 px ring.
+pub fn row_plate(
+    painter: &egui::Painter,
+    response: &egui::Response,
+    selected: bool,
+    striped: bool,
+    tokens: ColorTokens,
+) {
+    let rect = response.rect;
+    if selected {
+        painter.rect_filled(rect, 0.0, crate::theme::selection_fill(tokens));
+        let rail = egui::Rect::from_x_y_ranges(rect.left()..=rect.left() + 3.0, rect.y_range());
+        painter.rect_filled(rail, 0.0, tokens.primary);
+    } else if response.hovered() {
+        painter.rect_filled(rect, 0.0, tokens.surface);
+    } else if striped {
+        painter.rect_filled(rect, 0.0, crate::theme::zebra(tokens));
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(2.0_f32, tokens.focus),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// A full-width row of the side bar or a list: optional icon, label (cut to
+/// fit, full text on hover) and a right-aligned count.
+pub struct NavRow<'a> {
+    pub icon: Option<crate::icons::Icon>,
+    pub label: &'a str,
+    /// Accessible name.
+    pub name: &'a str,
+    pub count: Option<usize>,
+    pub depth: usize,
+    pub selected: bool,
+}
+
+impl NavRow<'_> {
+    pub fn show(self, ui: &mut egui::Ui, tokens: ColorTokens) -> egui::Response {
+        const INSET: f32 = 8.0;
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), crate::theme::ROW_HEIGHT),
+            egui::Sense::click(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, self.selected, self.name)
+        });
+        row_plate(ui.painter(), &response, self.selected, false, tokens);
+        let quiet = if self.selected {
+            tokens.text
+        } else {
+            tokens.muted_text
+        };
+        let text = |ui: &egui::Ui, text: String, color, width: f32| {
+            egui::WidgetText::from(RichText::new(text).color(color)).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Truncate),
+                width.max(0.0),
+                egui::TextStyle::Body,
+            )
+        };
+        // Deep trees stop indenting before the label runs out of room.
+        let mut left = rect.left() + INSET + (self.depth.min(4) as f32) * 12.0;
+        let mut right = rect.right() - INSET;
+        let y = |g: &egui::Galley| rect.center().y - g.size().y / 2.0;
+        if let Some(count) = self.count {
+            let count = text(ui, count.to_string(), quiet, rect.width());
+            right -= count.size().x;
+            ui.painter()
+                .galley(egui::pos2(right, y(&count)), count, quiet);
+            right -= INSET;
+        }
+        if let Some(icon) = self.icon {
+            let size = crate::theme::ICON_SIZE - 2.0;
+            let slot = egui::Rect::from_center_size(
+                egui::pos2(left + size / 2.0, rect.center().y),
+                egui::Vec2::splat(size),
+            );
+            crate::icons::paint(ui.painter(), icon, slot, quiet);
+            left += size + 6.0;
+        }
+        let label = text(ui, self.label.to_owned(), tokens.text, right - left);
+        let cut = label.elided;
+        ui.painter()
+            .galley(egui::pos2(left, y(&label)), label, tokens.text);
+        if cut {
+            response.on_hover_text(self.label)
+        } else {
+            response
+        }
+    }
+}
+
+/// One option of a list in a dialog.
+pub fn choice_row(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: &str,
+    tokens: ColorTokens,
+) -> egui::Response {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    NavRow {
+        icon: None,
+        label,
+        name: label,
+        count: None,
+        depth: 0,
+        selected,
+    }
+    .show(ui, tokens)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogChoice {
+    Confirm,
+    Cancel,
+}
+
+pub struct DialogResult<R> {
+    pub inner: R,
+    /// Esc was pressed while this dialog was on top.
+    pub cancelled: bool,
+}
+
+/// The one dialog frame: centred over a dimmed window, title, content, Esc.
+/// A click beside it does nothing, so typed text is not lost.
+pub fn dialog<R>(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    width: f32,
+    tokens: ColorTokens,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> DialogResult<R> {
+    const MARGIN: f32 = 16.0;
+    let frame = egui::Frame::window(&ctx.global_style()).inner_margin(MARGIN);
+    let width = width.min(ctx.content_rect().width() - 16.0) - 2.0 * MARGIN - 2.0;
+    let modal = egui::Modal::new(egui::Id::unique(id))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.add(egui::Label::new(RichText::new(title).heading().color(tokens.text)).truncate());
+            add(ui)
+        });
+    DialogResult {
+        cancelled: modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)),
+        inner: modal.inner,
+    }
+}
+
+/// Cancel and the confirming button, at the right edge of a dialog. `submit`:
+/// Enter was pressed in the dialog's text field.
+pub fn dialog_buttons(
+    ui: &mut egui::Ui,
+    tokens: ColorTokens,
+    confirm: &str,
+    enabled: bool,
+    submit: bool,
+) -> Option<DialogChoice> {
+    let mut choice = (submit && enabled).then_some(DialogChoice::Confirm);
+    ui.add_space(4.0);
+    let row = egui::vec2(ui.available_width(), crate::theme::CONTROL_HEIGHT);
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    ui.allocate_ui_with_layout(row, layout, |ui| {
+        let button = ui.add_enabled_ui(enabled, |ui| {
+            PrimaryActionButton { label: confirm }.show(ui, tokens)
+        });
+        if button.inner.clicked() {
+            choice = Some(DialogChoice::Confirm);
+        }
+        // With no text field, Enter confirms right away.
+        if enabled && ui.memory(|m| m.focused()).is_none() {
+            button.inner.request_focus();
+        }
+        if ui.button("Cancel").clicked() {
+            choice = Some(DialogChoice::Cancel);
+        }
+    });
+    choice
+}
 
 /// A segmented toggle group (W11): adjacent cells inside one outline, a
 /// hairline between cells, the "on" cells filled with the selection tint

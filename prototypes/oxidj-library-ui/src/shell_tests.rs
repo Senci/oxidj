@@ -69,6 +69,41 @@ mod library_interaction_tests;
 #[path = "pdb_import_tests.rs"]
 mod pdb_import_tests;
 
+/// The file columns the library showed before v28, in their old order. They
+/// are optional now; the gestures under test are the same for every column.
+const FILE_COLUMNS: [u8; 12] = [10, 11, 9, 8, 5, 7, 0, 1, 2, 3, 4, 6];
+fn show_file_columns(shell: &mut Shell) {
+    let columns = &mut shell.app.settings.catalog_columns;
+    columns.order = FILE_COLUMNS;
+    columns.visible = std::array::from_fn(|i| FILE_COLUMNS[..6].contains(&(i as u8)));
+    shell.settle();
+}
+
+/// Add music through the real dialog, then wait for the scan.
+fn import_folder(shell: &mut Shell, dir: &Path) {
+    shell.app.import_root = dir.display().to_string();
+    let out = shell.click(shell.app.shell.add_music.unwrap().center());
+    let out2 = shell.settle();
+    drop(out);
+    shell.click(find(&nodes(&out2), "Add this folder").2.center());
+    wait_import(shell);
+}
+
+fn wait_import(shell: &mut Shell) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while shell.app.import_job.is_some() {
+        assert!(std::time::Instant::now() < deadline, "import finishes");
+        shell.settle();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// The export dialog, opened from the menu; a finished export closes it.
+fn open_export(shell: &mut Shell) -> egui::FullOutput {
+    let menu = shell.click(shell.app.shell.more.unwrap().center());
+    shell.click(find(&nodes(&menu), "Export catalog XML…").2.center())
+}
+
 struct Shell {
     ctx: egui::Context,
     app: LibraryApp,
@@ -307,7 +342,7 @@ fn defaults_one_row_toolbar_status_bar_and_full_width_table() {
             app.show_nav && app.show_details && app.show_decks,
             "defaults: navigation, details, and decks on"
         );
-        let layout = app.shell;
+        let layout = app.shell.clone();
         let nav = layout.nav.expect("navigation shown by default");
         let details = layout.details.expect("details shown by default");
         let decks = layout.decks.expect("decks shown by default");
@@ -364,7 +399,7 @@ fn defaults_one_row_toolbar_status_bar_and_full_width_table() {
         );
         // Sortable header cells are clickable sort targets: >= 24 px tall,
         // inside the table, unclipped (review W8 round 1).
-        for title in ["ID", "Filename", "Duration"] {
+        for title in ["Title", "Artist", "Duration"] {
             let header = tree
                 .iter()
                 .find(|n| {
@@ -486,7 +521,7 @@ fn each_panel_toggles_by_click_and_shortcut_and_resizes_the_table() {
             shell.shortcut(key);
         }
         let out = shell.settle();
-        let layout = shell.app.shell;
+        let layout = shell.app.shell.clone();
         for rect in [layout.nav, layout.details, layout.decks, layout.table]
             .into_iter()
             .flatten()
@@ -613,8 +648,7 @@ fn catalog_export_ui_action_writes_imported_library() {
     let mut shell = Shell::new(&db, 1440.0);
     let before = std::fs::read(&db).unwrap();
     let output = root.join("new.xml");
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     shell.app.catalog_export_path = output.display().to_string();
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
     assert!(
@@ -658,7 +692,7 @@ assert tree(actual) != want
     let drive_output = root.join("drive.xml");
     shell.app.catalog_export_path = drive_output.display().to_string();
     shell.app.catalog_export_drive = "d".into();
-    let frame = shell.settle();
+    let frame = open_export(&mut shell);
     shell.click(find(&nodes(&frame), "Export catalog XML").2.center());
     assert!(
         shell.app.notice.starts_with("Catalog exported"),
@@ -710,8 +744,7 @@ fn catalog_export_ui_action_refuses_existing_output_and_cancel_writes_nothing() 
     std::fs::write(&output, b"sentinel").unwrap();
     let mut shell = Shell::new(&db, 1440.0);
     let before = std::fs::read(&db).unwrap();
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     assert!(shell.app.catalog_export_open);
     shell.app.catalog_export_path = output.display().to_string();
     let button = find(&nodes(&out), "Export catalog XML").2;
@@ -738,8 +771,7 @@ fn catalog_export_ui_action_refuses_existing_output_and_cancel_writes_nothing() 
 fn catalog_export_ui_refuses_bad_catalogs_and_invalid_drive() {
     let (root, db) = catalog_root("catalog-export-bad-input");
     let mut shell = Shell::new(&db, 1440.0);
-    let menu = shell.click(shell.app.shell.more.unwrap().center());
-    let out = shell.click(find(&nodes(&menu), "Export catalog XML…").2.center());
+    let out = open_export(&mut shell);
     let button = find(&nodes(&out), "Export catalog XML").2.center();
     let output = root.join("never.xml");
     shell.app.catalog_export_path = output.display().to_string();
@@ -777,20 +809,14 @@ fn more_menu_reaches_catalog_import_and_xml_controls() {
     let xml = root.join("missing.xml");
     for width in [1440.0, 900.0] {
         let mut shell = Shell::new(&db, width);
-        let out = shell.settle();
-        assert!(
-            nodes(&out)
-                .iter()
-                .all(|n| n.1.as_deref() != Some("Preview XML")),
-            "fields live in the menu"
-        );
-        let out = shell.click(shell.app.shell.more.unwrap().center());
-        let popup = shell.app.shell.more_popup.expect("… menu open");
+        let open = |shell: &mut Shell| shell.click(shell.app.shell.more.unwrap().center());
+        let out = open(&mut shell);
+        let popup = shell.app.shell.more_popup.expect("menu open");
         assert!(
             shell.screen.contains_rect(popup),
             "{width}: menu clipped {popup:?}"
         );
-        // Right-aligned under "…" from its fixed width (not a stale size).
+        // Right-aligned under its button from its fixed width (not a stale size).
         let more = shell.app.shell.more.unwrap();
         assert!(
             close(popup.right(), more.right()) && popup.top() >= more.bottom(),
@@ -798,11 +824,14 @@ fn more_menu_reaches_catalog_import_and_xml_controls() {
         );
         let tree = nodes(&out);
         for label in [
-            "Reload",
-            "Import references",
-            "Preview XML",
-            "Control concepts…",
-            "Waveform view…",
+            "Add music… Ctrl+O",
+            "Analyze tracks without BPM (3)",
+            "Reload library F5",
+            "Import Rekordbox PDB…",
+            "Export catalog XML…",
+            "Open and edit an XML file…",
+            "Settings… Ctrl+,",
+            "Keyboard shortcuts F1",
         ] {
             let node = find(&tree, label);
             assert!(
@@ -811,27 +840,33 @@ fn more_menu_reaches_catalog_import_and_xml_controls() {
                 node.2
             );
         }
-        let fields: Vec<_> = tree
-            .iter()
-            .filter(|n| n.0 == Role::TextInput && popup.contains_rect(n.2))
-            .collect();
-        assert_eq!(
-            fields.len(),
-            2,
-            "{width}: import + XML fields in the menu: {fields:?}"
-        );
-        // The menu's XML action runs the existing preview workflow and closes.
-        shell.app.xml_path = xml.display().to_string();
-        let preview = find(&tree, "Preview XML").2;
-        shell.click(preview.center());
+        // Paths are chosen in dialogs, not typed into the menu.
         assert!(
-            shell.app.show_xml_preview,
-            "{width}: Preview XML opened the XML window"
+            !tree
+                .iter()
+                .any(|n| n.0 == Role::TextInput && popup.contains_rect(n.2))
         );
+        shell.click(find(&tree, "Open and edit an XML file…").2.center());
         assert!(
             shell.app.shell.more_popup.is_none(),
             "{width}: menu closed after the action"
         );
+        // An unreadable file reports the reason in the XML window.
+        let picker = shell.app.picker.as_mut().expect("file picker open");
+        picker.open(root.clone());
+        picker.name = "missing.xml".into();
+        let out = shell.settle();
+        shell.click(find(&nodes(&out), "Open").2.center());
+        assert_eq!(shell.app.xml_path, xml.display().to_string());
+        assert!(shell.app.show_xml_preview && shell.app.picker.is_none());
+        shell.app.show_xml_preview = false;
+        shell.settle();
+        // The design previews stay reachable.
+        let out = open(&mut shell);
+        let out = shell.click(find(&nodes(&out), "Design previews").2.center());
+        for label in ["Control concepts…", "Waveform view…"] {
+            assert!(find(&nodes(&out), label).2.height() >= 24.0, "{label}");
+        }
     }
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -906,8 +941,8 @@ fn selected_tempo_action_analyzes_only_selected_audio_and_refuses_missing() {
     shell.app.selected = Some(id.as_u64());
     let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
     shell.app.tempo_gate = Some(gate.clone());
-    let out = shell.click(shell.app.shell.more.unwrap().center());
-    let action = find(&nodes(&out), "Analyze selected track BPM, grid and key")
+    let out = shell.settle();
+    let action = find(&nodes(&out), "Analyze selected tracks: BPM, grid and key")
         .2
         .center();
     shell.click(action);
@@ -949,9 +984,9 @@ fn selected_tempo_action_analyzes_only_selected_audio_and_refuses_missing() {
     std::fs::remove_file(&source).unwrap();
     shell.app.selected = Some(id.as_u64());
     shell.settle();
-    let out = shell.click(shell.app.shell.more.unwrap().center());
+    let out = shell.settle();
     shell.click(
-        find(&nodes(&out), "Analyze selected track BPM, grid and key")
+        find(&nodes(&out), "Analyze selected tracks: BPM, grid and key")
             .2
             .center(),
     );
@@ -984,11 +1019,11 @@ fn selected_local_track_has_explicit_tempo_analysis_action() {
     let mut shell = Shell::new(&db, 1200.0);
     shell.app.selected = Some(shell.app.tracks[0].track.id.as_u64());
     shell.settle();
-    let out = shell.click(shell.app.shell.more.unwrap().center());
+    let out = shell.settle();
     assert!(
         nodes(&out)
             .iter()
-            .any(|node| node.1.as_deref() == Some("Analyze selected track BPM, grid and key")),
+            .any(|node| node.1.as_deref() == Some("Analyze selected tracks: BPM, grid and key")),
         "selected local track must expose an explicit analysis action"
     );
     std::fs::remove_dir_all(root).unwrap();
@@ -1074,7 +1109,7 @@ fn waveform_job_failure_is_reported_as_failed_by_production_ui() {
     let _ = shell.settle();
 
     assert!(
-        shell.app.notice.contains("0 succeeded, 1 failed (of 1)"),
+        shell.app.notice.contains("0 ready, 1 failed"),
         "failed track must not be reported as successful: {}",
         shell.app.notice
     );
@@ -1103,12 +1138,7 @@ fn import_references_queues_new_tracks_and_reloads_waveforms_on_completion() {
     let mut shell = Shell::new(&db, 1200.0);
     let worker_gate = std::sync::Arc::new(std::sync::Barrier::new(2));
     shell.app.waveform_gate = Some(worker_gate.clone());
-    shell.app.import_root = audio.display().to_string();
-    shell.settle();
-    let more = shell.app.shell.more.unwrap().center();
-    let out = shell.click(more);
-    let import = find(&nodes(&out), "Import references").2.center();
-    shell.click(import);
+    import_folder(&mut shell, &audio);
     assert!(
         shell.app.waveform_job.is_some(),
         "newly imported tracks start background analysis"
@@ -1119,10 +1149,12 @@ fn import_references_queues_new_tracks_and_reloads_waveforms_on_completion() {
         shell.app.waveform_job.is_some(),
         "job remains in flight while gated"
     );
+    let out = shell.settle();
     assert!(
-        shell.app.notice.contains("0/1"),
-        "progress while gated: {}",
-        shell.app.notice
+        texts(&out)
+            .iter()
+            .any(|(s, _)| s == "Drawing waveforms · 0/1"),
+        "progress while gated"
     );
     let id = shell
         .app
@@ -1142,12 +1174,9 @@ fn import_references_queues_new_tracks_and_reloads_waveforms_on_completion() {
         "cache the not-yet-analysed state before completion"
     );
     assert!(shell.app.track_waveform.layout.view.is_none());
-    // Reopening the production menu must not discard the held job, even when
-    // importing the same (now unchanged) directory again.
-    let more = shell.app.shell.more.unwrap().center();
-    let out = shell.click(more);
-    let import = find(&nodes(&out), "Import references").2.center();
-    shell.click(import);
+    // A second import must not discard the held job.
+    shell.click(shell.app.shell.add_music.unwrap().center());
+    assert!(shell.app.picker.is_none(), "Add music waits for the job");
     let retained_after_click = shell.app.waveform_job.is_some();
     // Also protect the command boundary, not only the disabled widget.
     shell.app.import();
@@ -1171,7 +1200,7 @@ fn import_references_queues_new_tracks_and_reloads_waveforms_on_completion() {
         std::thread::yield_now();
     }
     assert!(
-        shell.app.notice.contains("1 succeeded, 0 failed"),
+        shell.app.notice.contains("1 waveform ready"),
         "truthful summary: {}",
         shell.app.notice
     );
@@ -1203,6 +1232,7 @@ fn import_references_queues_new_tracks_and_reloads_waveforms_on_completion() {
     );
     // A second production import reports the same file as unchanged and queues nothing.
     shell.app.import();
+    wait_import(&mut shell);
     assert!(
         shell.app.waveform_job.is_none(),
         "unchanged imports are not re-analysed"
@@ -1212,6 +1242,7 @@ fn import_references_queues_new_tracks_and_reloads_waveforms_on_completion() {
     changed[44] ^= 1;
     std::fs::write(&source, changed).unwrap();
     shell.app.import();
+    wait_import(&mut shell);
     assert!(
         shell.app.waveform_job.is_none(),
         "conflicted imports are not queued"
@@ -1370,6 +1401,7 @@ fn texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
 fn numeric_columns_right_align_with_their_headers() {
     let (root, db) = catalog_root("align");
     let mut shell = Shell::new(&db, 1440.0);
+    show_file_columns(&mut shell);
     let out = shell.settle();
     let table = shell.table();
     let painted: Vec<_> = texts(&out)
@@ -1548,6 +1580,8 @@ fn details_sha256_is_truncated_with_full_hover_and_copy() {
     assert!(short.starts_with(&hash[..12]) && short.ends_with(&hash[52..]));
     shell.app.selected = Some(item.track.id.as_u64());
     shell.app.show_details = true;
+    // The file section is the last one in the panel.
+    shell.screen.max.y = 1400.0;
     let out = shell.settle();
     let painted = texts(&out);
     assert!(
@@ -1573,8 +1607,8 @@ fn details_sha256_is_truncated_with_full_hover_and_copy() {
     };
     let pitch = top("Size") - top("Bit depth");
     for (a, b) in [
-        ("Size", "Imported key"),
-        ("Imported key", "Availability"),
+        ("Size", "ID"),
+        ("ID", "Availability"),
         ("Availability", "SHA-256"),
     ] {
         assert!(
@@ -1678,7 +1712,7 @@ fn production_ui_uses_cached_navigation_until_explicit_reload() {
     for _ in 0..4 {
         let output = shell.frame(vec![], Default::default());
         let shown = texts(&output);
-        assert!(shown.iter().any(|(text, _)| text == "♫ Initial set"));
+        assert!(shown.iter().any(|(text, _)| text == "Initial set"));
         assert!(shown.iter().any(|(text, _)| text == "1 · Cached title"));
         assert!(shown.iter().any(|(text, _)| text == "2 · Cached title"));
     }
@@ -1689,14 +1723,14 @@ fn production_ui_uses_cached_navigation_until_explicit_reload() {
         .unwrap();
     let output = shell.settle();
     assert!(
-        !texts(&output).iter().any(|(text, _)| text == "♫ Added set"),
+        !texts(&output).iter().any(|(text, _)| text == "Added set"),
         "frames must not reread the catalog"
     );
 
     shell.app.reload();
     let output = shell.settle();
     assert!(
-        texts(&output).iter().any(|(text, _)| text == "♫ Added set"),
+        texts(&output).iter().any(|(text, _)| text == "Added set"),
         "explicit reload refreshes navigation"
     );
     std::fs::remove_dir_all(root).unwrap();
@@ -1813,11 +1847,11 @@ fn details_show_imported_cues_read_only_and_follow_selection() {
             .any(|(text, rect)| text == "—" && (rect.center().y - key_label_y).abs() < 1.0),
         "absent imported key should be displayed distinctly: {painted:?}"
     );
+    // The table shows the key of every track; the panel only the selected one.
+    let panel = shell.app.shell.details.unwrap();
     assert!(
-        !painted.iter().any(|(text, _)| text == " raw-Key "
-            || text == "Drop"
-            || text == "Loop"
-            || text == "Hot cue 1"),
+        !painted.iter().any(|(text, rect)| panel.contains_rect(*rect)
+            && (text == " raw-Key " || text == "Drop" || text == "Loop" || text == "Hot cue 1")),
         "stale details: {painted:?}"
     );
 
@@ -1866,7 +1900,7 @@ fn imported_playlist_opens_members_in_main_table() {
     let out = shell.settle();
     let playlist = texts(&out)
         .into_iter()
-        .find(|(s, _)| s == "♫ Main table set")
+        .find(|(s, _)| s == "Main table set")
         .unwrap()
         .1;
     shell.click(playlist.center());
@@ -1936,7 +1970,7 @@ fn device_relative_playlist_action_resolves_and_refuses_ambiguous_or_missing() {
     let out = shell.settle();
     let playlist = texts(&out)
         .into_iter()
-        .find(|(s, _)| s.contains("♫ Device set"))
+        .find(|(s, _)| s.contains("Device set"))
         .unwrap()
         .1;
     shell.click(playlist.center());
@@ -2043,7 +2077,7 @@ fn imported_nested_playlist_loads_ordered_members_to_both_decks_and_refuses_miss
         shell.right_click(rect.center());
         click_text(shell, &format!("Load to deck {deck}"));
     };
-    click_text(&mut shell, "♫ Set");
+    click_text(&mut shell, "Set");
     let shown = shell.settle();
     let member_texts: Vec<_> = texts(&shown)
         .into_iter()
@@ -2142,7 +2176,7 @@ fn imported_playlist_members_scroll_to_last_member_and_load_it() {
     let out = shell.settle();
     let rect = texts(&out)
         .into_iter()
-        .find(|(s, _)| s == "♫ Long")
+        .find(|(s, _)| s == "Long")
         .unwrap()
         .1;
     shell.click(rect.center());
@@ -2223,7 +2257,7 @@ fn imported_same_named_folders_collapse_independently() {
     let out = shell.settle();
     let rect = texts(&out)
         .into_iter()
-        .find(|(s, _)| s == "📁 Same")
+        .find(|(s, _)| s == "Same")
         .unwrap()
         .1;
     shell.click(rect.center());
@@ -2241,14 +2275,14 @@ fn imported_same_named_folders_collapse_independently() {
     }
     let out = shell.settle();
     let labels: Vec<_> = texts(&out).into_iter().map(|(s, _)| s).collect();
-    assert!(!labels.iter().any(|s| s == "♫ First"));
+    assert!(!labels.iter().any(|s| s == "First"));
     assert!(
-        labels.iter().any(|s| s == "♫ Second"),
+        labels.iter().any(|s| s == "Second"),
         "collapsing first folder must not collapse its same-named sibling"
     );
     let rect = texts(&out)
         .into_iter()
-        .find(|(s, _)| s == "♫ Second")
+        .find(|(s, _)| s == "Second")
         .unwrap()
         .1;
     shell.click(rect.center());
@@ -2271,7 +2305,7 @@ fn imported_playlist_read_failure_is_not_reported_as_empty() {
     assert!(
         labels
             .iter()
-            .any(|(s, _)| s.starts_with("Imported playlists unavailable:"))
+            .any(|(s, _)| s.starts_with("Playlists unavailable:"))
     );
     assert!(!labels.iter().any(|(s, _)| s == "No imported playlists"));
     std::fs::remove_dir_all(root).unwrap();

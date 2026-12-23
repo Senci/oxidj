@@ -36,13 +36,14 @@ fn seed_v28_capture_catalog() {
             let seconds = 150 + (i as u32 * 37) % 90;
             let beat = 60_000.0 / f64::from(*bpm);
             let bar = |n: f64| (n * 4.0 * beat) as u32;
-            let cue = |n: Option<u32>, bars: f64, end: Option<f64>, name: &str, colour| LibraryCue {
-                hot_cue: n,
-                start_ms: bar(bars),
-                end_ms: end.map(bar),
-                name: name.into(),
-                colour,
-            };
+            let cue =
+                |n: Option<u32>, bars: f64, end: Option<f64>, name: &str, colour| LibraryCue {
+                    hot_cue: n,
+                    start_ms: bar(bars),
+                    end_ms: end.map(bar),
+                    name: name.into(),
+                    colour,
+                };
             LibraryTrack {
                 title: (*title).into(),
                 artist: Some((*artist).into()),

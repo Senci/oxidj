@@ -50,8 +50,54 @@ pub const BAR_MARGIN: egui::Margin = egui::Margin::symmetric(8, 4);
 pub const STATUS_MARGIN: egui::Margin = egui::Margin::symmetric(8, 0);
 /// Inner margin of the side panels (8 px grid, W11).
 pub const PANEL_MARGIN: egui::Margin = egui::Margin::symmetric(8, 8);
-/// Smallest text size used for captions and badges (egui's default is 9 px).
+/// Corner radius of every control: buttons, fields, badges, chips, rows.
+pub const RADIUS: f32 = 4.0;
+/// Corner radius of windows and menus.
+pub const WINDOW_RADIUS: f32 = 8.0;
+/// Icon size inside a control.
+pub const ICON_SIZE: f32 = 16.0;
+/// Type scale: small (captions, badges, deck labels), body, heading, and the
+/// deck BPM readout.
 pub const SMALL_TEXT: f32 = 11.5;
+pub const BODY_TEXT: f32 = 13.0;
+pub const HEADING_TEXT: f32 = 15.0;
+pub const DISPLAY_TEXT: f32 = 24.0;
+
+/// Small proportional text, for painters.
+pub fn small_font() -> egui::FontId {
+    egui::FontId::proportional(SMALL_TEXT)
+}
+
+/// Small monospace text (clocks, tempo values), for painters.
+pub fn small_mono() -> egui::FontId {
+    egui::FontId::monospace(SMALL_TEXT)
+}
+
+/// Near-black or white, whichever reads better on `fill`.
+pub fn ink_on(fill: Color32) -> Color32 {
+    let contrast = |c| crate::decks::contrast(c, fill);
+    let dark = Color32::from_rgb(0x10, 0x10, 0x18);
+    if contrast(dark) >= contrast(Color32::WHITE) {
+        dark
+    } else {
+        Color32::WHITE
+    }
+}
+
+/// `color` as text: moved towards the theme's text colour until it reads at
+/// 4.5:1 on both panel fills. Status colours are tuned as accents, and some
+/// palettes put them near 3.8:1.
+pub fn ink(color: Color32, t: ColorTokens) -> Color32 {
+    let reads = |c: Color32| {
+        [t.background, t.surface]
+            .iter()
+            .all(|fill| crate::decks::contrast(c, *fill) >= 4.5)
+    };
+    (0..=20)
+        .map(|step| color.lerp_to_gamma(t.text, step as f32 / 20.0))
+        .find(|c| reads(*c))
+        .unwrap_or(t.text)
+}
 /// Opacity of the primary tint behind selected rows; kept low so text stays >= 4.5:1.
 const SELECTION_TINT: f32 = 0.20;
 /// Opacity of the surface tint on odd table rows (W11 zebra, subtler than
@@ -270,7 +316,10 @@ impl ThemeMode {
             widget.weak_bg_fill = t.surface;
             widget.bg_stroke.color = t.border;
             widget.fg_stroke.color = t.text;
+            widget.corner_radius = egui::CornerRadius::same(RADIUS as u8);
         }
+        visuals.window_corner_radius = egui::CornerRadius::same(WINDOW_RADIUS as u8);
+        visuals.menu_corner_radius = visuals.window_corner_radius;
         // Controls need a visible outline (WCAG 1.4.11, >= 3:1): egui's
         // default inactive stroke is 0 px, which made buttons and text fields
         // indistinguishable from labels.
@@ -305,10 +354,10 @@ pub fn apply_metrics(ctx: &egui::Context) {
         use egui::{FontId, TextStyle};
         for (text_style, size) in [
             (TextStyle::Small, SMALL_TEXT),
-            (TextStyle::Body, 13.0),
-            (TextStyle::Button, 13.0),
+            (TextStyle::Body, BODY_TEXT),
+            (TextStyle::Button, BODY_TEXT),
             (TextStyle::Monospace, 12.0),
-            (TextStyle::Heading, 15.0),
+            (TextStyle::Heading, HEADING_TEXT),
         ] {
             if let Some(font) = style.text_styles.get_mut(&text_style) {
                 *font = FontId::new(size, font.family.clone());
@@ -501,6 +550,22 @@ mod tests {
                         name,
                         fill
                     );
+                }
+            }
+        }
+    }
+
+    /// Status colours used as text read at 4.5:1 on both fills in every theme.
+    #[test]
+    fn status_ink_reads_on_both_fills_and_keeps_colours_that_already_do() {
+        for mode in ThemeMode::ALL {
+            let t = mode.tokens();
+            for color in [t.success, t.warning, t.error, t.primary, t.muted_text] {
+                let ink = ink(color, t);
+                let worst = |c| contrast_ratio(c, t.background).min(contrast_ratio(c, t.surface));
+                assert!(worst(ink) >= 4.5, "{} {color:?} {ink:?}", mode.label());
+                if worst(color) >= 4.5 {
+                    assert_eq!(ink, color, "{}", mode.label());
                 }
             }
         }

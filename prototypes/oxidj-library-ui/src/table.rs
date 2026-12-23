@@ -1,0 +1,862 @@
+//! The track table: one table for the library and for playlists, with its
+//! filters, selection, keyboard control and row menu.
+
+use super::*;
+use crate::app::TrackSource;
+use crate::library_rows::Row;
+use crate::settings::{COLUMNS, TableColumns};
+use std::collections::BTreeSet;
+
+/// Column titles by column ID (see [`TableColumns`]).
+pub(crate) const LABELS: [&str; COLUMNS] = [
+    "Title",
+    "Artist",
+    "Album",
+    "BPM",
+    "Key",
+    "Duration",
+    "Genre",
+    "Format",
+    "Folder",
+    "Filename",
+    "Availability",
+    "ID",
+];
+/// Columns whose cells and header are right-aligned (numbers).
+const RIGHT_ALIGNED: [usize; 3] = [3, 5, 11];
+/// Horizontal text inset of every table cell.
+const CELL_INSET: f32 = 6.0;
+
+#[path = "table_columns.rs"]
+mod table_columns;
+use table_columns::{column_dropdown, column_header, fit_column_values};
+
+/// Everything the visible order depends on.
+#[derive(Clone, PartialEq, Default)]
+struct ViewKey {
+    generation: u64,
+    tracks: usize,
+    playlist: Option<Vec<usize>>,
+    query: String,
+    filters: [String; 4],
+    filter_availability: u8,
+    availability: Option<TrackAvailability>,
+    sort: Option<(usize, bool)>,
+}
+
+#[derive(Default)]
+pub(crate) struct TableState {
+    /// Selected rows by key: file ID in the library, position in a playlist.
+    marked: BTreeSet<u64>,
+    marked_in: Option<Vec<usize>>,
+    /// Start of a Shift selection.
+    anchor: Option<u64>,
+    cache: Option<(ViewKey, Vec<usize>)>,
+    /// Rows area of the last frame: scroll offset and height.
+    offset: f32,
+    height: f32,
+    scroll_to: Option<usize>,
+    /// Row holding keyboard focus in the last frame.
+    focused: Option<(egui::Id, u64)>,
+}
+
+/// What a click or key press on the table asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    Load(usize),
+    LoadFree,
+    Analyze,
+    Add,
+    Create,
+    Remove,
+    Move(isize),
+    Rename,
+    CopyPath,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Only,
+    Toggle,
+    Range,
+}
+
+fn row_id(playlist: bool, key: u64) -> egui::Id {
+    egui::Id::unique(("track-row", playlist, key))
+}
+
+impl LibraryApp {
+    fn row_key(&self, index: usize, members: Option<&[usize]>) -> u64 {
+        match members {
+            Some(_) => index as u64,
+            None => self.rows.catalog[index].id.unwrap_or_default(),
+        }
+    }
+
+    fn row_at<'a>(&'a self, index: usize, members: Option<&[usize]>) -> Option<&'a Row> {
+        match members {
+            Some(members) => self.rows.imported.get(*members.get(index)?),
+            None => self.rows.catalog.get(index),
+        }
+    }
+
+    /// Key of the row the details panel describes.
+    pub(crate) fn primary(&self) -> Option<u64> {
+        if self.imported_playlist.is_some() {
+            self.imported_member.map(|m| m as u64)
+        } else {
+            self.selected
+        }
+    }
+
+    /// Selected row keys, always including the primary one.
+    pub(crate) fn selection(&self) -> BTreeSet<u64> {
+        let Some(primary) = self.primary() else {
+            return BTreeSet::new();
+        };
+        if self.table.marked_in == self.imported_playlist && self.table.marked.contains(&primary) {
+            self.table.marked.clone()
+        } else {
+            BTreeSet::from([primary])
+        }
+    }
+
+    /// Imported-library positions of the selected rows, in table order.
+    pub(crate) fn selected_members(&self) -> Vec<usize> {
+        let selection = self.selection();
+        match self.open_playlist() {
+            Some((_, members)) => selection
+                .iter()
+                .filter_map(|&at| members.get(at as usize).copied())
+                .collect(),
+            None => self
+                .rows
+                .catalog
+                .iter()
+                .filter(|row| row.id.is_some_and(|id| selection.contains(&id)))
+                .filter_map(|row| row.imported)
+                .collect(),
+        }
+    }
+
+    /// File IDs of the selected rows.
+    pub(crate) fn selected_files(&self) -> Vec<u64> {
+        let selection = self.selection();
+        match self.open_playlist() {
+            Some((_, members)) => {
+                let mut ids: Vec<u64> = selection
+                    .iter()
+                    .filter_map(|&at| self.rows.imported.get(*members.get(at as usize)?)?.id)
+                    .collect();
+                ids.sort_unstable();
+                ids.dedup();
+                ids
+            }
+            None => selection.into_iter().collect(),
+        }
+    }
+
+    /// Make one row primary, keeping the marks.
+    fn select_primary(&mut self, key: u64, members: Option<&[usize]>) {
+        let Some(members) = members else {
+            self.selected = Some(key);
+            self.selected_imported = None;
+            return;
+        };
+        let Some(&member) = members.get(key as usize) else {
+            return;
+        };
+        self.imported_member = Some(key as usize);
+        self.selected_imported = Some(member);
+        self.selected_imported_guard = self.track_guard(member);
+        self.selected = None;
+    }
+
+    fn pick(&mut self, key: u64, how: Pick, order: &[u64], members: Option<&[usize]>) {
+        let mut marked = self.selection();
+        match how {
+            Pick::Only => marked = BTreeSet::from([key]),
+            Pick::Toggle => {
+                if !marked.remove(&key) || marked.is_empty() {
+                    marked.insert(key);
+                }
+            }
+            Pick::Range => {
+                let anchor = self.table.anchor.or(self.primary()).unwrap_or(key);
+                let at = |key| order.iter().position(|k| *k == key);
+                marked = match (at(anchor), at(key)) {
+                    (Some(a), Some(b)) => order[a.min(b)..=a.max(b)].iter().copied().collect(),
+                    _ => BTreeSet::from([key]),
+                };
+            }
+        }
+        if how != Pick::Range {
+            self.table.anchor = Some(key);
+        }
+        // After un-marking a row, the primary one stays inside the selection.
+        let primary = if marked.contains(&key) {
+            key
+        } else {
+            marked.last().copied().unwrap_or(key)
+        };
+        self.table.marked = marked;
+        self.table.marked_in = self.imported_playlist.clone();
+        self.select_primary(primary, members);
+    }
+
+    /// The deck a double-click or Enter loads: an empty one, else one that is
+    /// not playing (never interrupting a mix).
+    fn free_deck(&self) -> Option<usize> {
+        let decks = &self.decks.decks;
+        let active = self.decks.active;
+        (0..2).find(|&d| decks[d].track.is_none()).or_else(|| {
+            [active, 1 - active]
+                .into_iter()
+                .find(|&d| !decks[d].playing)
+        })
+    }
+
+    /// Filters are set (the availability filter of the side bar included).
+    pub(crate) fn filtered(&self) -> bool {
+        self.filter_availability != 0
+            || self.availability_filter.is_some()
+            || [
+                &self.filter_min_bpm,
+                &self.filter_max_bpm,
+                &self.filter_key,
+                &self.filter_genre,
+            ]
+            .iter()
+            .any(|f| !f.trim().is_empty())
+    }
+
+    pub(crate) fn clear_filters(&mut self) {
+        self.filter_min_bpm.clear();
+        self.filter_max_bpm.clear();
+        self.filter_key.clear();
+        self.filter_genre.clear();
+        self.filter_availability = 0;
+        self.availability_filter = None;
+    }
+
+    /// Indices (into the library or the playlist) of the rows to show.
+    fn visible_rows(&mut self, members: Option<&[usize]>) -> Vec<usize> {
+        let key = ViewKey {
+            generation: self.rows.generation,
+            tracks: members.map_or(self.rows.catalog.len(), <[usize]>::len),
+            playlist: members.and(self.imported_playlist.clone()),
+            query: self.search.trim().to_lowercase(),
+            filters: [
+                self.filter_min_bpm.clone(),
+                self.filter_max_bpm.clone(),
+                self.filter_key.clone(),
+                self.filter_genre.clone(),
+            ],
+            filter_availability: self.filter_availability,
+            availability: self.availability_filter.filter(|_| members.is_none()),
+            sort: match members {
+                Some(_) => self.imported_sort,
+                None => Some((self.sort as usize, self.descending)),
+            },
+        };
+        if let Some((cached, rows)) = &self.table.cache
+            && *cached == key
+        {
+            return rows.clone();
+        }
+        let shown = |row: &Row| {
+            row.matches(&key.query)
+                && filter_matches(row, &key.filters)
+                && match key.filter_availability {
+                    0 => true,
+                    1 => row.availability == Some(TrackAvailability::Available),
+                    2 => row.availability == Some(TrackAvailability::Missing),
+                    _ => row.availability.is_none(),
+                }
+                && key
+                    .availability
+                    .is_none_or(|wanted| row.availability == Some(wanted))
+        };
+        let mut rows: Vec<(usize, &Row)> = (0..key.tracks)
+            .filter_map(|index| Some((index, self.row_at(index, members)?)))
+            .filter(|(_, row)| shown(row))
+            .collect();
+        if let Some((column, descending)) = key.sort {
+            rows.sort_by(|a, b| a.1.compare(b.1, column, descending));
+        }
+        let rows: Vec<usize> = rows.into_iter().map(|(index, _)| index).collect();
+        self.table.cache = Some((key, rows.clone()));
+        rows
+    }
+
+    /// Arrows, Home/End, Page keys, Enter, Ctrl+A, Delete, F2 and Alt+arrows.
+    /// They act while nothing else owns the keyboard, or while a row does.
+    fn table_keys(
+        &mut self,
+        ctx: &egui::Context,
+        order: &[u64],
+        members: Option<&[usize]>,
+    ) -> Option<Action> {
+        use egui::{Key, Modifiers};
+        let focus = ctx.memory(|m| m.focused());
+        let row_focus = self.table.focused.filter(|(id, _)| focus == Some(*id));
+        if self.capture_preset.is_some()
+            || self.settings_ui.open
+            || self.dialog_open()
+            || egui::Popup::is_any_open(ctx)
+            || (focus.is_some() && row_focus.is_none())
+        {
+            return None;
+        }
+        let page = ((self.table.height / theme::ROW_HEIGHT) as isize - 1).max(1);
+        let current = row_focus.map(|(_, key)| key).or(self.primary());
+        let at = current.and_then(|key| order.iter().position(|k| *k == key));
+        let (step, extend, action) = ctx.input_mut(|i| {
+            if members.is_some() {
+                for (key, step) in [(Key::ArrowUp, -1), (Key::ArrowDown, 1)] {
+                    if i.consume_key(Modifiers::ALT, key) {
+                        return (None, false, Some(Action::Move(step)));
+                    }
+                }
+                if i.consume_key(Modifiers::NONE, Key::Delete) {
+                    return (None, false, Some(Action::Remove));
+                }
+                if i.consume_key(Modifiers::NONE, Key::F2) {
+                    return (None, false, Some(Action::Rename));
+                }
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::A) {
+                return (Some(0), true, None);
+            }
+            for (key, step) in [
+                (Key::ArrowUp, -1),
+                (Key::ArrowDown, 1),
+                (Key::PageUp, -page),
+                (Key::PageDown, page),
+                (Key::Home, -(order.len() as isize)),
+                (Key::End, order.len() as isize),
+            ] {
+                if i.consume_key(Modifiers::SHIFT, key) {
+                    return (Some(step), true, None);
+                }
+                if i.consume_key(Modifiers::NONE, key) {
+                    return (Some(step), false, None);
+                }
+            }
+            let enter = i.consume_key(Modifiers::NONE, Key::Enter);
+            (None, false, enter.then_some(Action::LoadFree))
+        });
+        if order.is_empty() {
+            return None;
+        }
+        match step {
+            Some(0) => {
+                self.table.anchor = order.first().copied();
+                self.pick(order[order.len() - 1], Pick::Range, order, members);
+            }
+            Some(step) => {
+                let next = match at {
+                    Some(at) => at.saturating_add_signed(step).min(order.len() - 1),
+                    None if step < 0 => order.len() - 1,
+                    None => 0,
+                };
+                let how = if extend { Pick::Range } else { Pick::Only };
+                self.pick(order[next], how, order, members);
+                self.table.scroll_to = Some(next);
+                if row_focus.is_some() {
+                    let id = row_id(members.is_some(), order[next]);
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+            }
+            None if action == Some(Action::LoadFree) => {
+                let key = order[at?];
+                if !self.selection().contains(&key) {
+                    self.pick(key, Pick::Only, order, members);
+                }
+            }
+            None => {}
+        }
+        action.filter(|_| self.primary().is_some() || action == Some(Action::Rename))
+    }
+
+    /// From the search field: select the first result and leave the field.
+    pub(crate) fn select_first_result(&mut self) {
+        let members = self.open_playlist().map(|p| p.1);
+        let members = members.as_deref();
+        let Some(&first) = self.visible_rows(members).first() else {
+            return;
+        };
+        let key = self.row_key(first, members);
+        self.pick(key, Pick::Only, &[key], members);
+        self.table.scroll_to = Some(0);
+    }
+
+    pub(crate) fn track_table(&mut self, ui: &mut egui::Ui, tokens: theme::ColorTokens) {
+        if let Some(error) = &self.load_error {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(CELL_INSET);
+                StatusBadge {
+                    label: &format!("Catalog error: {error}"),
+                    kind: StatusKind::Error,
+                }
+                .show(ui, tokens);
+            });
+            return;
+        }
+        let playlist = self.open_playlist();
+        let members = playlist.as_ref().map(|p| p.1.as_slice());
+        let visible = self.visible_rows(members);
+        let order: Vec<u64> = visible.iter().map(|&i| self.row_key(i, members)).collect();
+        let mut action = self.table_keys(ui.ctx(), &order, members);
+        let total = members.map_or(self.rows.catalog.len(), <[usize]>::len);
+        let title = playlist.as_ref().map_or("All tracks", |p| p.0.as_str());
+        if let Some(pressed) = self.action_bar(ui, tokens, title, members, visible.len(), total) {
+            action = Some(pressed);
+        }
+
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        let table = ui.available_rect_before_wrap();
+        self.shell.table = Some(table);
+        let is_playlist = members.is_some();
+        let (mut columns, rows, sort) = if is_playlist {
+            let s = &self.settings;
+            (s.playlist_columns, &self.rows.imported, self.imported_sort)
+        } else {
+            let sort = Some((self.sort as usize, self.descending));
+            (self.settings.catalog_columns, &self.rows.catalog, sort)
+        };
+        // Column fitting measures every row; it only runs when asked for.
+        let fit = |ui: &egui::Ui| fit_column_values(ui, rows);
+        let width = columns
+            .order
+            .iter()
+            .filter(|&&i| columns.visible[i as usize])
+            .map(|&i| f32::from(columns.widths[i as usize]))
+            .sum::<f32>();
+        // 100 px keep the last column clear of the Columns button.
+        let width = (width + 100.0).max(ui.available_width());
+        let mut sort_by = None;
+        let mut clicked = None;
+        let mut focused = None;
+        let mut rows_view = (self.table.offset, self.table.height);
+        let selection = self.selection();
+        let loaded = self.decks.loaded();
+        let palette = self.settings.deck_palette;
+        let badges = [0, 1].map(|d| crate::decks::deck_colours(palette, d, tokens));
+        let empty = visible.is_empty();
+        egui::ScrollArea::horizontal()
+            .id_salt(("track-columns", is_playlist))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let (header, _) = ui.allocate_exact_size(
+                    egui::vec2(width, theme::HEADER_HEIGHT),
+                    egui::Sense::hover(),
+                );
+                sort_by = column_header(ui, header, &mut columns, tokens, sort, &fit);
+                if empty {
+                    return;
+                }
+                // With few rows the zebra continues faintly below the last
+                // row instead of leaving a dead block.
+                let body = ui.available_rect_before_wrap();
+                let filled = (body.height() / theme::ROW_HEIGHT).ceil() as usize;
+                for index in (visible.len()..filled).filter(|i| i % 2 == 1) {
+                    let stripe = egui::Rect::from_min_size(
+                        body.min + egui::vec2(0.0, index as f32 * theme::ROW_HEIGHT),
+                        egui::vec2(width, theme::ROW_HEIGHT),
+                    );
+                    ui.painter()
+                        .rect_filled(stripe.intersect(body), 0.0, theme::zebra(tokens));
+                }
+                let mut scroll = egui::ScrollArea::vertical()
+                    .id_salt(("track-rows", &self.imported_playlist))
+                    .auto_shrink([false, false]);
+                if let Some(index) = self.table.scroll_to {
+                    let top = index as f32 * theme::ROW_HEIGHT;
+                    let end = top + theme::ROW_HEIGHT - body.height();
+                    if top < self.table.offset {
+                        scroll = scroll.vertical_scroll_offset(top);
+                    } else if end > self.table.offset {
+                        scroll = scroll.vertical_scroll_offset(end);
+                    }
+                }
+                let out = scroll.show_rows(ui, theme::ROW_HEIGHT, visible.len(), |ui, range| {
+                    for index in range {
+                        let key = order[index];
+                        let Some(row) = self.row_at(visible[index], members) else {
+                            continue;
+                        };
+                        let look = RowLook {
+                            position: is_playlist.then_some(visible[index] + 1),
+                            striped: index % 2 == 1,
+                            selected: selection.contains(&key),
+                            on_decks: row
+                                .id
+                                .map_or([false; 2], |id| crate::decks::badges(loaded, id)),
+                            badges,
+                        };
+                        let id = row_id(is_playlist, key);
+                        let response = track_row(ui, id, row, width, &columns, tokens, &look);
+                        if response.has_focus() {
+                            focused = Some((id, key));
+                        }
+                        if response.clicked()
+                            || response.drag_started()
+                            || response.secondary_clicked()
+                        {
+                            clicked = Some((key, response.clone()));
+                        }
+                        if response.double_clicked() {
+                            action = Some(Action::LoadFree);
+                        }
+                        let count = if look.selected { selection.len() } else { 1 };
+                        response.context_menu(|ui| {
+                            if let Some(chosen) = row_menu(ui, row, count, is_playlist) {
+                                action = Some(chosen);
+                                ui.close();
+                            }
+                        });
+                    }
+                });
+                rows_view = (out.state.clamped_offset().y, out.inner_rect.height());
+            });
+        column_dropdown(ui, &mut columns, &fit, table);
+        self.table.scroll_to = None;
+        (self.table.offset, self.table.height) = rows_view;
+        self.table.focused = focused;
+        if let Some((id, _)) = focused {
+            // The table moves the focus itself: egui cannot reach rows that
+            // are scrolled out of view.
+            let filter = egui::EventFilter {
+                vertical_arrows: true,
+                ..Default::default()
+            };
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+        }
+        if is_playlist {
+            self.settings.playlist_columns = columns;
+            if let Some(index) = sort_by {
+                // Third click: back to the playlist's own order.
+                self.imported_sort = match self.imported_sort {
+                    Some((old, true)) if old == index => None,
+                    Some((old, false)) if old == index => Some((index, true)),
+                    _ => Some((index, false)),
+                };
+            }
+        } else {
+            self.settings.catalog_columns = columns;
+            if let Some(index) = sort_by {
+                let sort = Sort::ALL[index];
+                self.descending = self.sort == sort && !self.descending;
+                self.sort = sort;
+            }
+        }
+        if let Some((key, response)) = clicked {
+            if response.clicked() {
+                let modifiers = ui.input(|i| i.modifiers);
+                let how = if modifiers.shift {
+                    Pick::Range
+                } else if modifiers.command {
+                    Pick::Toggle
+                } else {
+                    Pick::Only
+                };
+                self.pick(key, how, &order, members);
+            } else if selection.contains(&key) {
+                // Dragging or right-clicking inside a selection keeps it.
+                self.table.marked = selection;
+                self.table.marked_in = self.imported_playlist.clone();
+                self.select_primary(key, members);
+            } else {
+                self.pick(key, Pick::Only, &order, members);
+            }
+            if response.drag_started() {
+                self.dragging_track = Some(match members {
+                    Some(members) => TrackSource::Imported(members[key as usize]),
+                    None => TrackSource::Catalog(key),
+                });
+            }
+        }
+        if empty {
+            self.empty_table(ui, tokens, total);
+        }
+        if let Some(action) = action {
+            self.table_action(ui.ctx(), action);
+        }
+    }
+
+    fn table_action(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+            Action::Load(deck) => self.load_selected(deck),
+            Action::LoadFree => match self.free_deck() {
+                Some(deck) => self.load_selected(deck),
+                None => {
+                    self.notice =
+                        "Not loaded: both decks are playing. Press A or B to replace one.".into()
+                }
+            },
+            Action::Analyze => self.start_selected_tempo(),
+            Action::Add => self.open_add_dialog(),
+            Action::Create => self.open_create_dialog(),
+            Action::Remove => self.open_remove_dialog(),
+            Action::Move(step) => self.move_selected(step),
+            Action::Rename => self.open_rename_dialog(),
+            Action::CopyPath => {
+                let row = match (self.selected, self.selected_imported) {
+                    (Some(id), _) => self.row_of(id),
+                    (_, Some(member)) => self.rows.imported.get(member),
+                    _ => None,
+                };
+                if let Some(row) = row {
+                    ctx.copy_text(row.path.clone());
+                    self.notice = "File path copied".into();
+                }
+            }
+        }
+    }
+
+    /// Load the primary row on a deck.
+    pub(crate) fn load_selected(&mut self, deck: usize) {
+        if let Some(member) = self.selected_imported {
+            self.load_imported_member(member, deck);
+        } else if let Some(id) = self.selected {
+            self.load_deck(deck, id);
+        }
+    }
+
+    /// What to do when there is nothing to list.
+    fn empty_table(&mut self, ui: &mut egui::Ui, tokens: theme::ColorTokens, total: usize) {
+        let table = self.shell.table.unwrap_or(ui.max_rect());
+        let area = egui::Rect::from_min_max(
+            table.min + egui::vec2(8.0, theme::HEADER_HEIGHT + 16.0),
+            table.max - egui::vec2(8.0, 0.0),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .layout(egui::Layout::top_down(egui::Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                let muted = |text: &str| egui::RichText::new(text).color(tokens.muted_text);
+                if total > 0 {
+                    ui.label(egui::RichText::new("No tracks match").strong());
+                    ui.label(muted("Nothing here fits the search and filters."));
+                    if ui.button("Clear search and filters").clicked() {
+                        self.search.clear();
+                        self.clear_filters();
+                    }
+                } else if self.imported_playlist.is_some() {
+                    ui.label(egui::RichText::new("This playlist is empty.").strong());
+                    ui.label(muted("Open All tracks and drag tracks onto its name."));
+                } else {
+                    ui.label(egui::RichText::new("Your library is empty").strong());
+                    ui.label(muted(
+                        "Add a folder of music. Files stay where they are and are never changed.",
+                    ));
+                    let add = ui.add_enabled_ui(!self.busy(), |ui| {
+                        (PrimaryActionButton {
+                            label: "Choose a music folder…",
+                        })
+                        .show(ui, tokens)
+                    });
+                    if add.inner.clicked() {
+                        self.open_import_dialog();
+                    }
+                    if ui.button("Import a Rekordbox library…").clicked() {
+                        self.pdb_import_open = true;
+                    }
+                }
+            },
+        );
+    }
+}
+
+/// Right-click menu of a row; `count` tracks are selected.
+fn row_menu(ui: &mut egui::Ui, row: &Row, count: usize, playlist: bool) -> Option<Action> {
+    let mut action = None;
+    let mut item = |ui: &mut egui::Ui, on: bool, label: String, does| {
+        let button = egui::Button::new(label).min_size(egui::vec2(0.0, theme::CONTROL_HEIGHT));
+        let response = ui.add_enabled(on, button);
+        if response.clicked() {
+            action = Some(does);
+        }
+        response
+    };
+    for (deck, letter) in crate::decks::DECKS.iter().enumerate() {
+        item(
+            ui,
+            true,
+            format!("Load to deck {letter}"),
+            Action::Load(deck),
+        );
+    }
+    ui.separator();
+    let tracks = if count == 1 {
+        String::new()
+    } else {
+        format!(" ({count} tracks)")
+    };
+    item(
+        ui,
+        row.id.is_some(),
+        format!("Analyze BPM, grid and key{tracks}"),
+        Action::Analyze,
+    );
+    let why = "Playlists hold tracks of an imported Rekordbox library. This file is not in it.";
+    for (label, does) in [
+        ("Add to playlist…", Action::Add),
+        ("New playlist…", Action::Create),
+    ] {
+        item(ui, row.imported.is_some(), format!("{label}{tracks}"), does)
+            .on_disabled_hover_text(why);
+    }
+    if playlist {
+        item(
+            ui,
+            true,
+            format!("Remove from playlist…{tracks}"),
+            Action::Remove,
+        );
+    }
+    ui.separator();
+    item(ui, true, "Copy file path".into(), Action::CopyPath);
+    action
+}
+
+fn filter_matches(row: &Row, [min, max, key, genre]: &[String; 4]) -> bool {
+    let bound = |s: &str, lower: bool| {
+        if s.trim().is_empty() {
+            return true;
+        }
+        s.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .zip(row.bpm)
+            .is_some_and(|(v, bpm)| if lower { bpm >= v } else { bpm <= v })
+    };
+    let text = |value: &Option<String>, query: &str| {
+        let query = query.trim().to_lowercase();
+        query.is_empty()
+            || value
+                .as_ref()
+                .is_some_and(|v| v.to_lowercase().contains(&query))
+    };
+    bound(min, true) && bound(max, false) && text(&row.key, key) && text(&row.genre, genre)
+}
+
+struct RowLook {
+    /// 1-based playlist position.
+    position: Option<usize>,
+    striped: bool,
+    selected: bool,
+    on_decks: [bool; 2],
+    badges: [crate::decks::DeckColours; 2],
+}
+
+/// One full-width row: odd rows a faint zebra, hover the full surface,
+/// selected the selection tint plus a 3 px rail with every cell in text
+/// colour (muted text on the tint would be below 4.5:1), keyboard focus a
+/// 2 px ring. Missing files are dimmed and say so.
+fn track_row(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    row: &Row,
+    width: f32,
+    columns: &TableColumns,
+    tokens: theme::ColorTokens,
+    look: &RowLook,
+) -> egui::Response {
+    let (_, rect) = ui.allocate_space(egui::vec2(width, theme::ROW_HEIGHT));
+    let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+    let selected = look.selected;
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &row.title));
+    crate::components::row_plate(ui.painter(), &response, selected, look.striped, tokens);
+    let missing = row.availability == Some(TrackAvailability::Missing);
+    let mut x = rect.left();
+    for column in columns.order.map(usize::from) {
+        if !columns.visible[column] {
+            continue;
+        }
+        let cell = egui::Rect::from_min_size(
+            egui::pos2(x, rect.top()),
+            egui::vec2(f32::from(columns.widths[column]), rect.height()),
+        );
+        x = cell.right();
+        let painter = ui.painter().with_clip_rect(cell.intersect(ui.clip_rect()));
+        let main = matches!(column, 0 | 4 | 5 | 9) || (column == 3 && !row.computed);
+        let color = if selected || (main && !missing) {
+            tokens.text
+        } else {
+            tokens.muted_text
+        };
+        let mut left = cell.left() + CELL_INSET;
+        let mut right = cell.right() - CELL_INSET;
+        if column == 0 {
+            for d in (0..2).rev().filter(|&d| look.on_decks[d]) {
+                let chip = egui::Rect::from_min_size(
+                    egui::pos2(right - 18.0, cell.center().y - 8.0),
+                    egui::vec2(18.0, 16.0),
+                );
+                crate::decks::chip(&painter, chip, crate::decks::DECKS[d], look.badges[d]);
+                right = chip.left() - 2.0;
+            }
+            if missing {
+                let ink = if selected {
+                    tokens.text
+                } else {
+                    theme::ink(tokens.warning, tokens)
+                };
+                let word = painter.layout_no_wrap("Missing".into(), theme::small_font(), ink);
+                right -= word.size().x;
+                let pos = egui::pos2(right, cell.center().y - word.size().y / 2.0);
+                painter.galley(pos, word, ink);
+                right -= CELL_INSET;
+            }
+        }
+        if column == 10 {
+            let kind = row
+                .availability
+                .map_or(StatusKind::Muted, |a| view::availability_status(a).1);
+            painter.circle_filled(
+                egui::pos2(left + 4.0, cell.center().y),
+                3.5,
+                kind.color(tokens),
+            );
+            left += 14.0;
+        }
+        let mut text = row.cell(column);
+        if let Some(position) = look.position.filter(|_| column == 0) {
+            text = format!("{position} · {text}");
+        }
+        let mut rich = egui::RichText::new(text).color(color);
+        if column == 0 && selected {
+            rich = rich.strong();
+        }
+        let galley = egui::WidgetText::from(rich).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            (right - left).max(0.0),
+            egui::TextStyle::Body,
+        );
+        if RIGHT_ALIGNED.contains(&column) {
+            left = right - galley.size().x;
+        }
+        let pos = egui::pos2(left, cell.center().y - galley.size().y / 2.0);
+        painter.galley(pos, galley, color);
+    }
+    let decks: Vec<&str> = (0..2)
+        .filter(|&d| look.on_decks[d])
+        .map(|d| crate::decks::DECKS[d])
+        .collect();
+    let mut tip = row.cell(10);
+    if !decks.is_empty() {
+        tip += &format!(" · on deck {}", decks.join(" and "));
+    }
+    if row.computed {
+        tip += " · ~ BPM estimated by OxiDJ";
+    }
+    response.on_hover_text(format!("{tip} · {}", row.path))
+}

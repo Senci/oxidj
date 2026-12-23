@@ -273,7 +273,7 @@ fn paint_vinyl(painter: &egui::Painter, rect: Rect, colours: DeckColours, tokens
         return;
     }
     let rect = Rect::from_min_size(rect.min, egui::vec2(side, side));
-    painter.rect_filled(rect, 4.0, alpha(colours.outer, 70));
+    painter.rect_filled(rect, crate::theme::RADIUS, alpha(colours.outer, 70));
     painter.rect_stroke(
         rect,
         4.0,
