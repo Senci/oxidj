@@ -871,6 +871,41 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_or_newer_catalog_is_refused_without_mutation() {
+        for version in [10, 12] {
+            let path = db();
+            {
+                let c = rusqlite::Connection::open(&path).unwrap();
+                c.execute_batch(&format!("CREATE TABLE sentinel(value TEXT); INSERT INTO sentinel VALUES('untouched'); PRAGMA user_version={version};")).unwrap();
+            }
+            assert!(Catalog::open(&path).is_err());
+            let c = rusqlite::Connection::open(&path).unwrap();
+            let actual: i64 = c
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+            assert_eq!(actual, version);
+            let value: String = c
+                .query_row("SELECT value FROM sentinel", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(value, "untouched");
+            let tables: Vec<String> = c
+                .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(tables, ["sentinel"]);
+            let mode: String = c
+                .pragma_query_value(None, "journal_mode", |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "delete");
+            drop(c);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
     fn correction_table_preserves_fractional_anchor_and_source_binding() {
         let path = db();
         let mut catalog = Catalog::open(&path).unwrap();

@@ -426,6 +426,37 @@ impl Catalog {
     /// Open or create a catalog, applying known migrations without resetting data.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CatalogError> {
         let mut connection = Connection::open(path)?;
+        // Check before setting WAL or migrating: a coincidentally numbered,
+        // unrelated database must not be modified by opening it as a catalog.
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(CatalogError::UnsupportedSchema(version));
+        }
+        if version == 0 {
+            let tables: i64 = connection.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+                [], |row| row.get(0),
+            )?;
+            if tables != 0 {
+                return Err(CatalogError::InvalidRecord(
+                    "not an empty or recognized catalog",
+                ));
+            }
+        } else {
+            connection.prepare("SELECT id,path,sha256,byte_length FROM tracks LIMIT 0")?;
+            connection.prepare(
+                "SELECT operation_id,track_id,path,sha256,byte_length FROM operations LIMIT 0",
+            )?;
+            if version >= 7 {
+                connection.prepare(
+                    "SELECT track_id,source_sha256,beats FROM track_tempo_grids LIMIT 0",
+                )?;
+            }
+            if version >= 10 {
+                connection
+                    .prepare("SELECT track_position,token FROM library_track_identity LIMIT 0")?;
+            }
+        }
         connection.pragma_update(None, "journal_mode", "WAL")?;
         let journal_mode: String =
             connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
@@ -439,10 +470,6 @@ impl Catalog {
             return Err(CatalogError::Sqlite(rusqlite::Error::InvalidQuery));
         }
 
-        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > SCHEMA_VERSION {
-            return Err(CatalogError::UnsupportedSchema(version));
-        }
         MIGRATIONS.to_latest(&mut connection)?;
         Ok(Self {
             connection,
@@ -1980,7 +2007,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_open_failed_migration_rolls_back_and_retries() {
+    fn catalog_open_refuses_unrecognized_database_and_retries_when_empty() {
         let path = database_path();
         let connection = Connection::open(&path).unwrap();
         connection
@@ -2018,7 +2045,9 @@ mod tests {
 
         assert!(matches!(
             Catalog::open(&path),
-            Err(CatalogError::Migration(_))
+            Err(CatalogError::InvalidRecord(
+                "not an empty or recognized catalog"
+            ))
         ));
 
         let connection = Connection::open(&path).unwrap();
@@ -2059,9 +2088,7 @@ mod tests {
         drop(connection);
 
         let connection = Connection::open(&path).unwrap();
-        connection
-            .execute_batch("ALTER TABLE operations RENAME TO fixture_operations;")
-            .unwrap();
+        connection.execute_batch("DROP TABLE operations;").unwrap();
         drop(connection);
 
         let catalog = Catalog::open(&path).unwrap();
@@ -2073,15 +2100,8 @@ mod tests {
             .connection
             .query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))
             .unwrap();
-        let sentinel: String = catalog
-            .connection
-            .query_row("SELECT marker FROM fixture_operations", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(track_count, 0);
-        assert_eq!(sentinel, "sentinel");
         drop(catalog);
         remove_database(&path);
     }
