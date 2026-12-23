@@ -235,31 +235,9 @@ impl ComputedGridDecision {
     }
 }
 
-/// Fit long, near-constant tracked beats; otherwise retain the detector BPM.
-/// The 10 ms residual allows one analyser onset frame, as in computed-grid SYNC.
+#[cfg(test)]
 fn export_computed_bpm(grid: &oxidj_core::tempo::TempoGrid) -> f64 {
-    let beats = grid.beats_ms();
-    if beats.len() < 3 || beats.last().unwrap() - beats[0] < 60_000 {
-        return grid.bpm();
-    }
-    let n = beats.len() as f64;
-    let (mut si, mut st, mut sii, mut sit) = (0.0, 0.0, 0.0, 0.0);
-    for (i, t) in beats.iter().enumerate() {
-        let (i, t) = (i as f64, f64::from(*t));
-        (si, st, sii, sit) = (si + i, st + t, sii + i * i, sit + i * t);
-    }
-    let period = (n * sit - si * st) / (n * sii - si * si);
-    let anchor = (st - period * si) / n;
-    let residual = beats
-        .iter()
-        .enumerate()
-        .map(|(i, t)| (f64::from(*t) - (anchor + i as f64 * period)).abs())
-        .fold(0.0, f64::max);
-    if period.is_finite() && period > 0.0 && residual <= 10.0 {
-        60_000.0 / period
-    } else {
-        grid.bpm()
-    }
+    oxidj_core::tempo::steady_grid(grid).map_or(grid.bpm(), |fit| 60_000.0 / fit.period_ms)
 }
 
 /// Fill the empty beat grids of `snapshot` from computed grids (M7 slice 5):
@@ -291,13 +269,24 @@ fn add_computed_grids(
                     ComputedGridDecision::LowConfidence
                 }
                 Lookup::Found(stored) => {
-                    let true_bpm = export_computed_bpm(&stored.grid);
+                    let fit = oxidj_core::tempo::steady_grid(&stored.grid);
+                    let true_bpm = fit.map_or(stored.grid.bpm(), |fit| 60_000.0 / fit.period_ms);
                     let bpm = (true_bpm * 100.0).round();
                     let first = stored.grid.beats_ms().first().copied();
-                    let (Some(time_ms), true) = (first, (1.0..=f64::from(u32::MAX)).contains(&bpm))
+                    let (Some(first), true) = (first, (1.0..=f64::from(u32::MAX)).contains(&bpm))
                     else {
                         return Err(fail("stored computed grid is invalid"));
                     };
+                    let anchor = fit.map_or(f64::from(first), |fit| {
+                        fit.anchor_ms
+                            + ((f64::from(first) - fit.anchor_ms) / fit.period_ms).round()
+                                * fit.period_ms
+                    });
+                    let time_ms = anchor.round().max(0.0) as u32;
+                    let count = fit.map_or(stored.grid.beats_ms().len(), |fit| {
+                        let last = f64::from(*stored.grid.beats_ms().last().unwrap());
+                        (((last - anchor) / fit.period_ms).round() as usize).saturating_add(1)
+                    });
                     let tempo_hundredths_bpm = bpm as u32;
                     track.beat_grid = vec![LibraryBeat {
                         time_ms,
@@ -306,12 +295,11 @@ fn add_computed_grids(
                     }];
                     let period_error = 6_000_000.0 / bpm - 60_000.0 / true_bpm;
                     let mut anchor_index = 0;
-                    for i in 1..stored.grid.beats_ms().len() {
+                    for i in 1..count {
                         // Leave half a millisecond for rounding the fitted anchor.
                         if (period_error * (i - anchor_index) as f64).abs() > 0.5 {
                             track.beat_grid.push(LibraryBeat {
-                                time_ms: (f64::from(time_ms) + i as f64 * 60_000.0 / true_bpm)
-                                    .round() as u32,
+                                time_ms: (anchor + i as f64 * 60_000.0 / true_bpm).round() as u32,
                                 tempo_hundredths_bpm,
                                 beat_in_bar: (i % 4 + 1) as u8,
                             });
@@ -1682,6 +1670,66 @@ mod tests {
         std::fs::write(dir.join("bad.pdb"), b"not a pdb").unwrap();
         assert!(import_library_with(&dir.join("bad.pdb"), &catalog, |_| Ok(None)).is_err());
         assert!(!catalog.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn computed_export_handles_missing_and_stray_beats_on_fitted_line() {
+        use oxidj_core::tempo::TempoGrid;
+        use oxidj_library::TempoBasis;
+        let dir = std::env::temp_dir().join(format!("oxidj-steady-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut catalog = Catalog::open(dir.join("catalog.sqlite")).unwrap();
+        let id = catalog
+            .insert_track("synthetic", "/m/Contents/grid.wav", [1; 32], 1)
+            .unwrap()
+            .id;
+        let mut beats: Vec<u32> = (0..700)
+            .filter(|i| *i != 40)
+            .map(|i| (123.0 + f64::from(i) * 60_000.0 / 123.456).round() as u32)
+            .collect();
+        beats.push(73_123);
+        beats.sort_unstable();
+        let grid = TempoGrid::new(123.456, beats, 0.9, "test").unwrap();
+        catalog
+            .store_computed_beat_grid(
+                id,
+                [1; 32],
+                TempoBasis {
+                    sample_rate: 44_100,
+                    duration_ms: 350_000,
+                    range_min_bpm: 70,
+                    range_max_bpm: 180,
+                },
+                &grid,
+            )
+            .unwrap();
+        let mut snapshot = LibrarySnapshot {
+            tracks: vec![LibraryTrack {
+                location: "file://localhost/Contents/grid.wav".into(),
+                ..LibraryTrack::default()
+            }],
+            roots: vec![],
+        };
+        assert_eq!(
+            add_computed_grids(&catalog, &mut snapshot).unwrap(),
+            vec![ComputedGridDecision::Written]
+        );
+        let lines = &snapshot.tracks[0].beat_grid;
+        assert!(!lines.is_empty());
+        let last = lines.last().unwrap();
+        let start = f64::from(last.time_ms);
+        let count = ((339_000.0 - start) / (60_000.0 / 123.456)).floor();
+        let projected = start + count * 6_000_000.0 / f64::from(last.tempo_hundredths_bpm);
+        let nearest =
+            123.0 + ((projected - 123.0) / (60_000.0 / 123.456)).round() * (60_000.0 / 123.456);
+        assert!((projected - nearest).abs() < 3.0);
+        for beat in lines {
+            let time = f64::from(beat.time_ms);
+            let index = ((time - 123.0) / (60_000.0 / 123.456)).round();
+            assert!((time - (123.0 + index * 60_000.0 / 123.456)).abs() < 3.0);
+        }
+        drop(catalog);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
