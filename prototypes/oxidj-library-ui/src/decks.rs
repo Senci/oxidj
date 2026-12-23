@@ -1056,6 +1056,25 @@ impl DeckArea {
         }
     }
 
+    /// Re-send phase after an edit, for a follower or its edited master.
+    /// All queueing stays on the UI thread; the callback is unchanged.
+    pub(crate) fn realign_sync(&mut self) {
+        for d in 0..2 {
+            if self.decks[d].sync {
+                match sync_plan(&self.decks, d, self.range) {
+                    Ok(plan) => {
+                        self.decks[d].sync_speed = Some(plan.speed);
+                        self.decks[d].queue(Op::Sync(plan));
+                    }
+                    Err(reason) => {
+                        self.decks[d].sync_off(self.range);
+                        self.decks[d].sync_note = Some(reason);
+                    }
+                }
+            }
+        }
+    }
+
     /// What the mixer knobs ask of the engine.
     pub(crate) fn mixer_params(&self) -> MixerParams {
         MixerParams {

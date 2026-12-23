@@ -29,6 +29,7 @@ impl LibraryApp {
                 self.decks.decks[deck].grid_note = None;
                 self.track_waveform.invalidate();
                 self.refresh_decks();
+                self.decks.realign_sync();
             }
             Err(error) => self.decks.decks[deck].grid_note = Some(error),
         }

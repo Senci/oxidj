@@ -194,6 +194,38 @@ fn grid_correction_disabled_reasons_and_tab_traversal() {
 }
 
 #[test]
+fn grid_correction_realigns_running_sync_when_follower_or_master_is_edited() {
+    let (root, mut h) = correction_harness();
+    for d in 0..2 {
+        h.click(h.layout().grid_toggle[d].unwrap().center());
+    }
+    h.seek(0, 10_000.0);
+    h.seek(1, 15_000.0);
+    h.app.decks.decks[0].toggle_play();
+    h.app.decks.decks[1].toggle_play();
+    h.settle();
+    h.click(h.layout().sync[1].unwrap().center());
+    assert!(engine_phase_error_ms(&h) < 1.0);
+    for edited in [1, 0] {
+        let before = h.app.decks.engine.deck(1).applied;
+        h.click(h.layout().grid_buttons[edited].unwrap()[2].center());
+        assert!(h.deck(1).sync && h.deck(0).playing && h.deck(1).playing);
+        assert!(h.app.decks.engine.deck(1).applied > before);
+        assert!(engine_phase_error_ms(&h) < 1.0, "edited deck {edited}");
+        let out = h.settle();
+        assert!(
+            texts(&out)
+                .iter()
+                .any(|(s, _)| s.starts_with("Δ +0 ms") || s.starts_with("Δ -0 ms"))
+        );
+    }
+    h.click(h.layout().grid_buttons[0].unwrap()[4].center());
+    assert!(engine_phase_error_ms(&h) < 1.0);
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn synthetic_124_bpm_analysis_and_deck_grid_diagnostic() {
     let root = temp_root("tempo-124-diagnostic");
     let path = root.join("audio/click-124.wav");
@@ -477,7 +509,7 @@ fn sync_accepts_analyzed_constant_tempos_in_both_directions() {
     for bpm in [124, 128] {
         write_loop_wav(
             &root.join(format!("audio/click-{bpm}.wav")),
-            60.0,
+            90.0,
             bpm as f32,
             0.9,
         );
@@ -496,6 +528,11 @@ fn sync_accepts_analyzed_constant_tempos_in_both_directions() {
             oxidj_application::DEFAULT_TEMPO_RANGE,
         )
         .unwrap();
+        let stored = catalog.computed_beat_grid(item.track.id).unwrap().unwrap();
+        assert!(
+            oxidj_core::tempo::steady_grid(&stored.grid).is_some(),
+            "90 s analyzer output must reach steady fit"
+        );
         decks[d].track = Some(decks::DeckTrack::read(Some(&catalog), &item));
         decks[d].audio = DeckAudio::Ready { rate: 44_100 };
     }
