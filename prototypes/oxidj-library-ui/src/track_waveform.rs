@@ -28,7 +28,8 @@ pub const DETAIL_SECONDS: f64 = 8.0;
 pub const GRID_SOURCE_LABEL: &str = "beat grid: library import (vendor-derived)";
 /// B2c: a computed grid has no downbeat, so bars are counted in fours from
 /// the first detected beat (bar lines every 4th beat); this caption says so.
-pub const COMPUTED_GRID_NOTE: &str = "beats counted from first detected beat";
+pub const COMPUTED_GRID_NOTE: &str =
+    "beats counted from first detected beat · check the beat by ear";
 /// Below this analyser confidence the computed BPM carries a muted "low"
 /// badge. Confidence is taktus `sure` clamped to 0..=1, not a calibrated
 /// probability, so the badge is only a hint.
@@ -93,12 +94,31 @@ pub(crate) struct ComputedTempo {
     pub(crate) confidence: f32,
     pub(crate) algorithm: String,
     pub(crate) beats_ms: Vec<u32>,
+    pub(crate) steady: Option<oxidj_core::tempo::SteadyGrid>,
 }
 
 impl ComputedTempo {
     /// The computed beats as a 4/4 grid counted from the first detected beat
     /// (its downbeat is unknown), so [`BeatGrid`] draws them like W6.
     fn beats(&self) -> Vec<oxidj_library::LibraryBeat> {
+        if let Some(fit) = self.steady {
+            let first = f64::from(self.beats_ms[0]);
+            let mut anchor =
+                fit.anchor_ms + ((first - fit.anchor_ms) / fit.period_ms).round() * fit.period_ms;
+            if anchor < 0.0 {
+                anchor += fit.period_ms;
+            }
+            let last = f64::from(*self.beats_ms.last().unwrap());
+            let count = (((last - anchor) / fit.period_ms).round() as usize).saturating_add(1);
+            let tempo = (60_000.0 / fit.period_ms * 100.0).round() as u32;
+            return (0..count)
+                .map(|i| oxidj_library::LibraryBeat {
+                    time_ms: (anchor + i as f64 * fit.period_ms).round() as u32,
+                    tempo_hundredths_bpm: tempo,
+                    beat_in_bar: (i % 4 + 1) as u8,
+                })
+                .collect();
+        }
         let tempo = (self.bpm * 100.0).round() as u32;
         self.beats_ms
             .iter()
@@ -185,6 +205,7 @@ impl Loaded {
                         confidence: stored.grid.confidence(),
                         algorithm: stored.grid.algorithm().to_owned(),
                         beats_ms: stored.grid.beats_ms().to_vec(),
+                        steady: oxidj_core::tempo::steady_grid(&stored.grid),
                     }))
                 }
                 Ok(Some(_)) => Err("stored grid is out of date (source changed)".into()),
@@ -641,6 +662,30 @@ fn vendor_strip(ui: &mut Ui, waveform: &VendorWaveform, tokens: ColorTokens) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn computed_lines_follow_steady_fit_despite_missing_and_extra_beats() {
+        let period = 60_000.0 / 123.47;
+        let mut beats: Vec<u32> = (0..750)
+            .filter(|i| *i != 200)
+            .map(|i| (91.0 + f64::from(i) * period).round() as u32)
+            .collect();
+        beats.push(73_123);
+        beats.sort_unstable();
+        let grid = oxidj_core::tempo::TempoGrid::new(123.47, beats.clone(), 0.9, "test").unwrap();
+        let tempo = super::ComputedTempo {
+            bpm: 123.47,
+            confidence: 0.9,
+            algorithm: "test".into(),
+            beats_ms: beats,
+            steady: oxidj_core::tempo::steady_grid(&grid),
+        };
+        let lines = tempo.beats();
+        assert_eq!(lines.len(), 750);
+        for (i, beat) in lines.iter().enumerate() {
+            let truth = 91.0 + i as f64 * period;
+            assert!((f64::from(beat.time_ms) - truth).abs() < 3.0);
+        }
+    }
     use crate::LibraryApp;
     use crate::theme::ThemeMode;
     use crate::waveform_view::Style;

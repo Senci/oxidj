@@ -59,6 +59,15 @@ in these pairs met 10 ms (best 11.21 ms), even though 1,145 scored at least
 admission counts: the UI prefers imported grids. BPM agreement alone does
 not establish usable phase. No threshold or source precedence changed.
 
+### Steady computed grid comparison
+
+A read-only comparison through the Rust fit against imported grids (comparison,
+not ground truth) paired 1,310 sequences; 1,296 imported grids were constant
+within 3 ms. The fit accepted 571: 494 stayed within 35 ms at every imported
+beat, and 46 were approximately half a beat away. The held-out half accepted
+300: 258 within 35 ms (0.860 precision) and 26 half-beat away. Check computed
+beats by ear; these aggregates do not establish musical correctness.
+
 ### Installed XML grid projection — aggregate only
 
 `1d761a8` passed clean-archive `cargo xtask ci-full` (ci, test, ui-test, deny).
@@ -143,6 +152,6 @@ Revised local M1–M3 acceptance is complete; the named `local-catalog-alpha-v1`
 ## Next actions
 
 1. Computed XML tempo re-anchors bound centi-BPM quantization drift; analyser phase accuracy on real tracks remains NOT RUN and Rekordbox replaced the imported grid with its own analysis in the 2026-12-21 check (next action 2). Qualify real-track phase separately: none of the five [Windows playback targets](../docs/virtual-usb-lab.md#windows-collection-playback) met the 10 ms constant-fit guard. The [synthetic re-measurement](../docs/virtual-usb-lab.md#computed-grid-re-measurement-after-re-anchors) at 140, 127.37 and 123.456 BPM found 1, 1 and 20 TEMPO entries, final errors −2.000, −2.000 and −2.257 ms, and maximum absolute errors 2.000, 2.000 and 2.858 ms. Rekordbox 7.2.19.0342 played the first two earlier synthetic tempos and recalled hot cue A, loop C and the memory cue; this did not test multi-anchor playback. [Collection re-export](../docs/virtual-usb-lab.md#rekordbox-collection-re-export) preserved tested playlist order, computed grids and marker times, but changed marker colors, WAV duration and bitrate fields and omitted a redundant beat.
-2. The [same-audio metadata experiment](../docs/virtual-usb-lab.md#same-audio-metadata-isolation) isolated `TotalTime` in this synthetic setup: 120 retained the shifted grid, while zero or omitted was replaced; omission of Kind and the other tested technical fields did not force replacement. H5 matches healthy exporter metadata and retained the grid within 0.177 ms over 259 projected beats. Later identical-audio tracks might reuse analysis; H1 was exported before their import. Test auto-analysis off and broader audio separately; prior 20-anchor replacement remains a failure in its setup. Windows USB enumeration passed for both synthetic images and Rekordbox listed the lab XML, showed `Top` as B, A, A and played Lab A from the exFAT image as `D:`; native device-database recognition and physical-stick behavior remain NOT DEMONSTRATED. Start the VM only via `omarchy-windows-vm`; attach images read-only to the running guest.
+2. The [same-audio metadata experiment](../docs/virtual-usb-lab.md#same-audio-metadata-isolation) found zero or omitted `TotalTime` caused replacement in its synthetic setup; H2 is the pre-fix control. On 2026-12-22 the installed CLI's zero-duration fix wrote `TotalTime=120` for a decoded synthetic track, and Rekordbox kept its computed grid over 274 projected beats (maximum difference 0.000 s). Auto-analysis off and real-track qualification remain NOT RUN; the earlier 20-anchor replacement remains a failure in its setup. Windows USB enumeration passed for both synthetic images and Rekordbox listed the lab XML, showed `Top` as B, A, A and played Lab A from the exFAT image as `D:`; native device-database recognition and physical-stick behavior remain NOT DEMONSTRATED. Start the VM only via `omarchy-windows-vm`; attach images read-only to the running guest.
 3. Qualify CDJ/XDJ and physical hardware — NOT DEMONSTRATED.
 4. A3 — NOT DEMONSTRATED: obtain applicable public source URL/revision or native container/format/version metadata with a verified read-only view; independent agreement and lawful extraction/preservation remain required.

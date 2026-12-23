@@ -424,6 +424,18 @@ off, different audio and real-track qualification remain NOT RUN. Synthetic
 input, extracted re-export track blocks and screenshots are retained privately
 in the `windows-usb-20261221` backup; no private collection XML is committed.
 
+**2026-12-22 — installed CLI zero-duration fix, synthetic Song C.** The
+installed CLI exported the previously zero-duration track with decoded
+`TotalTime=120` and one computed TEMPO; its report included
+`ComputedGridWritten: 1` and `TotalTime 0: 0`. Rekordbox 7.2.19 imported it
+to Collection without a deck load and re-exported one TEMPO, first
+`Inizio=0.308` s. All 274 projected beats matched, maximum difference
+0.000 s, with bar phase 1/1: **KEPT**. The pre-fix zero-duration H2 control
+above was replaced. This is one synthetic 137 BPM click track with
+auto-analysis as found; auto-analysis off and real tracks remain NOT RUN.
+The saved input and re-export are in the private `windows-usb-20261221/fe31`
+backup. Rekordbox re-exported the track duration as 119 s.
+
 ### Rekordbox collection re-export
 
 On the same guest, **File → Export Collection in xml format** produced a
