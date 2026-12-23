@@ -871,6 +871,45 @@ mod tests {
     }
 
     #[test]
+    fn failed_schema_eleven_migration_rolls_back_and_retries() {
+        let path = db();
+        {
+            let mut connection = rusqlite::Connection::open(&path).unwrap();
+            rusqlite_migration::Migrations::from_slice(&crate::MIGRATION_LIST[..10])
+                .to_latest(&mut connection)
+                .unwrap();
+            connection.execute_batch("CREATE TABLE track_grid_corrections(marker TEXT); INSERT INTO track_grid_corrections VALUES('keep');").unwrap();
+        }
+        assert!(matches!(
+            Catalog::open(&path),
+            Err(CatalogError::Migration(_))
+        ));
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        let version: i64 = connection
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 10);
+        let marker: String = connection
+            .query_row("SELECT marker FROM track_grid_corrections", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(marker, "keep");
+        connection
+            .execute_batch("DROP TABLE track_grid_corrections;")
+            .unwrap();
+        drop(connection);
+        let catalog = Catalog::open(&path).unwrap();
+        let version: i64 = catalog
+            .connection
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 11);
+        drop(catalog);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn unrelated_or_newer_catalog_is_refused_without_mutation() {
         for version in [10, 12] {
             let path = db();
