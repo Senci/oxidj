@@ -111,6 +111,21 @@ pub struct SteadyGrid {
     pub support: f64,
 }
 
+impl SteadyGrid {
+    /// Start beat near the first detected beat, or the user's absolute beat-1 time.
+    pub fn start_beat_ms(&self, first_ms: f64, correction_ms: Option<f64>) -> f64 {
+        correction_ms.unwrap_or_else(|| {
+            let anchor = self.anchor_ms
+                + ((first_ms - self.anchor_ms) / self.period_ms).round() * self.period_ms;
+            if anchor < 0.0 {
+                anchor + self.period_ms
+            } else {
+                anchor
+            }
+        })
+    }
+}
+
 /// Fit a steady grid near the detector tempo, ignoring isolated stray beats.
 pub fn steady_grid(grid: &TempoGrid) -> Option<SteadyGrid> {
     let beats = grid.beats_ms();
@@ -186,6 +201,18 @@ pub fn steady_grid(grid: &TempoGrid) -> Option<SteadyGrid> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steady_start_uses_nearest_nonnegative_beat_or_absolute_correction() {
+        let fit = SteadyGrid {
+            period_ms: 500.0,
+            anchor_ms: 450.0,
+            support: 1.0,
+        };
+        assert_eq!(fit.start_beat_ms(10.0, None), 450.0);
+        assert_eq!(fit.start_beat_ms(980.0, None), 950.0);
+        assert_eq!(fit.start_beat_ms(980.0, Some(1225.0)), 1225.0);
+    }
 
     #[test]
     fn steady_fit_recovers_quantized_grid_with_missing_and_extra_beats() {
