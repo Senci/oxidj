@@ -235,9 +235,35 @@ impl ComputedGridDecision {
     }
 }
 
+fn legacy_computed_bpm(grid: &oxidj_core::tempo::TempoGrid) -> f64 {
+    let beats = grid.beats_ms();
+    if beats.len() < 3 || beats.last().unwrap() - beats[0] < 60_000 {
+        return grid.bpm();
+    }
+    let n = beats.len() as f64;
+    let (mut si, mut st, mut sii, mut sit) = (0.0, 0.0, 0.0, 0.0);
+    for (i, t) in beats.iter().enumerate() {
+        let (i, t) = (i as f64, f64::from(*t));
+        (si, st, sii, sit) = (si + i, st + t, sii + i * i, sit + i * t);
+    }
+    let period = (n * sit - si * st) / (n * sii - si * si);
+    let anchor = (st - period * si) / n;
+    let residual = beats
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (f64::from(*t) - (anchor + i as f64 * period)).abs())
+        .fold(0.0, f64::max);
+    if period.is_finite() && period > 0.0 && residual <= 10.0 {
+        60_000.0 / period
+    } else {
+        grid.bpm()
+    }
+}
+
 #[cfg(test)]
 fn export_computed_bpm(grid: &oxidj_core::tempo::TempoGrid) -> f64 {
-    oxidj_core::tempo::steady_grid(grid).map_or(grid.bpm(), |fit| 60_000.0 / fit.period_ms)
+    oxidj_core::tempo::steady_grid(grid)
+        .map_or_else(|| legacy_computed_bpm(grid), |fit| 60_000.0 / fit.period_ms)
 }
 
 /// Fill the empty beat grids of `snapshot` from computed grids (M7 slice 5):
@@ -270,7 +296,10 @@ fn add_computed_grids(
                 }
                 Lookup::Found(stored) => {
                     let fit = oxidj_core::tempo::steady_grid(&stored.grid);
-                    let true_bpm = fit.map_or(stored.grid.bpm(), |fit| 60_000.0 / fit.period_ms);
+                    let true_bpm = fit.map_or_else(
+                        || legacy_computed_bpm(&stored.grid),
+                        |fit| 60_000.0 / fit.period_ms,
+                    );
                     let bpm = (true_bpm * 100.0).round();
                     let first = stored.grid.beats_ms().first().copied();
                     let (Some(first), true) = (first, (1.0..=f64::from(u32::MAX)).contains(&bpm))
@@ -1735,6 +1764,98 @@ mod tests {
             assert!((time - (123.0 + index * 60_000.0 / 123.456)).abs() < 3.0);
         }
         drop(catalog);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn computed_export_preserves_legacy_fit_when_steady_fit_rejects() {
+        use oxidj_core::tempo::{TempoGrid, steady_grid};
+        use oxidj_library::TempoBasis;
+        let dir = std::env::temp_dir().join(format!("oxidj-legacy-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("catalog.sqlite");
+        let mut catalog = Catalog::open(&path).unwrap();
+        let id = catalog
+            .insert_track("legacy", "/m/Contents/legacy.wav", [1; 32], 1)
+            .unwrap()
+            .id;
+        let grid = TempoGrid::new(
+            125.0,
+            (0..300).map(|i| 300 + i * 500).collect(),
+            0.9,
+            "synthetic",
+        )
+        .unwrap();
+        assert!(steady_grid(&grid).is_none());
+        catalog
+            .store_computed_beat_grid(
+                id,
+                [1; 32],
+                TempoBasis {
+                    sample_rate: 44_100,
+                    duration_ms: 150_000,
+                    range_min_bpm: 70,
+                    range_max_bpm: 180,
+                },
+                &grid,
+            )
+            .unwrap();
+        catalog
+            .import_library(&LibrarySnapshot {
+                tracks: vec![LibraryTrack {
+                    title: "Legacy".into(),
+                    duration_seconds: 150,
+                    location: "file://localhost/Contents/legacy.wav".into(),
+                    ..LibraryTrack::default()
+                }],
+                roots: vec![],
+            })
+            .unwrap();
+        drop(catalog);
+        let output = dir.join("out.xml");
+        let report = export_library_xml(&path, &output, None, true).unwrap();
+        assert_eq!(report.computed_grids, vec![ComputedGridDecision::Written]);
+        let preview = oxidj_rekordbox::parse(&std::fs::read(output).unwrap()).unwrap();
+        let tempos = &preview.tracks[0].tempos;
+        assert_eq!(tempos.len(), 1);
+        assert_eq!(tempos[0].bpm, "120.00");
+        assert_eq!(tempos[0].start_seconds, "0.300");
+        assert_eq!(tempos[0].beat, "1");
+        // A non-hundredth legacy fit must re-anchor from the original first beat.
+        let bpm = 120.123;
+        let beats: Vec<u32> = (0..600)
+            .map(|i| (317.0 + f64::from(i) * 60_000.0 / bpm).round() as u32)
+            .collect();
+        let grid = TempoGrid::new(125.0, beats, 0.9, "synthetic").unwrap();
+        assert!(steady_grid(&grid).is_none());
+        let mut catalog = Catalog::open(&path).unwrap();
+        catalog
+            .store_computed_beat_grid(
+                id,
+                [1; 32],
+                TempoBasis {
+                    sample_rate: 44_100,
+                    duration_ms: 300_000,
+                    range_min_bpm: 70,
+                    range_max_bpm: 180,
+                },
+                &grid,
+            )
+            .unwrap();
+        drop(catalog);
+        let output = dir.join("fractional.xml");
+        export_library_xml(&path, &output, None, true).unwrap();
+        let preview = oxidj_rekordbox::parse(&std::fs::read(output).unwrap()).unwrap();
+        let tempos = &preview.tracks[0].tempos;
+        assert!(tempos.len() > 1);
+        assert_eq!(tempos[0].start_seconds, "0.317");
+        for tempo in tempos {
+            assert_eq!(tempo.bpm, "120.12");
+            let time = tempo.start_seconds.parse::<f64>().unwrap() * 1000.0;
+            let index = ((time - 317.0) / (60_000.0 / bpm)).round();
+            assert!((time - (317.0 + index * 60_000.0 / bpm)).abs() < 1.0);
+            assert_eq!(tempo.beat.parse::<usize>().unwrap(), index as usize % 4 + 1);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

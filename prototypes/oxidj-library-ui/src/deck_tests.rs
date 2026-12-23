@@ -297,6 +297,45 @@ fn tempo_only_playable_decks_sync_without_waveforms() {
 
 #[test]
 fn sync_accepts_analyzed_constant_tempos_in_both_directions() {
+    let root = temp_root("sync-analyzed");
+    for bpm in [124, 128] {
+        write_loop_wav(
+            &root.join(format!("audio/click-{bpm}.wav")),
+            60.0,
+            bpm as f32,
+            0.9,
+        );
+    }
+    let mut catalog = Catalog::open(root.join("catalog.sqlite")).unwrap();
+    catalog
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    let mut decks = [decks::Deck::default(), decks::Deck::default()];
+    for (d, bpm) in [124, 128].into_iter().enumerate() {
+        let item = track_of(&catalog, &format!("click-{bpm}.wav"));
+        oxidj_application::analyze_track_waveform(&mut catalog, item.track.id, false).unwrap();
+        oxidj_application::analyze_track_tempo(
+            &mut catalog,
+            item.track.id,
+            oxidj_application::DEFAULT_TEMPO_RANGE,
+        )
+        .unwrap();
+        decks[d].track = Some(decks::DeckTrack::read(Some(&catalog), &item));
+        decks[d].audio = DeckAudio::Ready { rate: 44_100 };
+    }
+    for (d, expected) in [(0, 128.0 / 124.0), (1, 124.0 / 128.0)] {
+        let plan = decks::sync_plan(&decks, d, 16.0).expect("analyzed constant grid must sync");
+        assert!(
+            (plan.speed / expected - 1.0).abs() < 0.001,
+            "{} vs {expected}",
+            plan.speed
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn sync_accepts_computed_grid_with_missed_and_stray_beats() {
     let root = temp_root("sync-computed");
     for bpm in [124, 128] {
         write_loop_wav(
