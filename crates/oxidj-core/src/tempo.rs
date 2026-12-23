@@ -206,6 +206,25 @@ mod tests {
     }
 
     #[test]
+    fn steady_fit_tracks_fractional_tempo_over_five_minutes_with_jitter() {
+        let period = 60_000.0 / 123.47;
+        let beats: Vec<u32> = (0..750)
+            .map(|i| {
+                let jitter = f64::from((i * 17 % 21) - 10);
+                ((91.0 + f64::from(i) * period + jitter) / 10.0).round() as u32 * 10
+            })
+            .collect();
+        let grid = TempoGrid::new(123.47, beats, 0.9, "test").unwrap();
+        let fit = steady_grid(&grid).expect("jittered constant grid");
+        for i in [0, 300, 749] {
+            let truth = 91.0 + f64::from(i) * period;
+            let nearest =
+                fit.anchor_ms + ((truth - fit.anchor_ms) / fit.period_ms).round() * fit.period_ms;
+            assert!((nearest - truth).abs() < 3.0);
+        }
+    }
+
+    #[test]
     fn steady_fit_rejects_short_random_and_changing_tempo() {
         let short = TempoGrid::new(120.0, vec![0, 500, 1000], 0.9, "test").unwrap();
         assert_eq!(steady_grid(&short), None);

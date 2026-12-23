@@ -249,7 +249,27 @@ impl DeckTrack {
             }
             _ => (None, None),
         };
-        let fit = grid.as_ref().and_then(|(g, _)| GridFit::of(g));
+        let fit = match (&grid, &loaded.tempo) {
+            (Some((_, GridSource::Computed)), Ok(Some(tempo))) if tempo.steady.is_some() => {
+                tempo.steady.map(|fit| {
+                    let first = f64::from(tempo.beats_ms[0]);
+                    GridFit {
+                        beat_ms: fit.period_ms,
+                        anchor_ms: fit.anchor_ms
+                            + ((first - fit.anchor_ms) / fit.period_ms).round() * fit.period_ms,
+                        residual_ms: 0.0,
+                    }
+                })
+            }
+            _ => grid.as_ref().and_then(|(g, _)| GridFit::of(g)),
+        };
+        let computed_bpm = match (&grid, &loaded.tempo) {
+            (Some((_, GridSource::Computed)), Ok(Some(tempo))) => tempo
+                .steady
+                .map(|fit| 60_000.0 / fit.period_ms)
+                .or(computed_bpm),
+            _ => computed_bpm,
+        };
         let (uri, _) = oxidj_application::location_uri(&item.track.path);
         let cues = catalog
             .and_then(|db| db.cues_for_locations(&[&item.track.path, &uri]).ok())

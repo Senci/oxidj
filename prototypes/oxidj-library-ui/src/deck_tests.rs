@@ -301,7 +301,7 @@ fn sync_accepts_analyzed_constant_tempos_in_both_directions() {
     for bpm in [124, 128] {
         write_loop_wav(
             &root.join(format!("audio/click-{bpm}.wav")),
-            60.0,
+            90.0,
             bpm as f32,
             0.9,
         );
@@ -320,6 +320,23 @@ fn sync_accepts_analyzed_constant_tempos_in_both_directions() {
             oxidj_application::DEFAULT_TEMPO_RANGE,
         )
         .unwrap();
+        let stored = catalog.computed_beat_grid(item.track.id).unwrap().unwrap();
+        let mut beats: Vec<u32> = (0..160)
+            .filter(|i| *i != 40)
+            .map(|i| (100.0 + f64::from(i) * 60_000.0 / f64::from(bpm)).round() as u32)
+            .collect();
+        beats.push(31_234);
+        beats.sort_unstable();
+        let synthetic =
+            oxidj_core::tempo::TempoGrid::new(f64::from(bpm), beats, 0.9, "test").unwrap();
+        catalog
+            .store_computed_beat_grid(
+                item.track.id,
+                stored.source_sha256,
+                stored.basis,
+                &synthetic,
+            )
+            .unwrap();
         decks[d].track = Some(decks::DeckTrack::read(Some(&catalog), &item));
         decks[d].audio = DeckAudio::Ready { rate: 44_100 };
     }
