@@ -226,6 +226,63 @@ fn grid_correction_realigns_running_sync_when_follower_or_master_is_edited() {
 }
 
 #[test]
+fn grid_correction_exports_through_real_app_button() {
+    let (root, mut h) = correction_harness();
+    let track = h
+        .app
+        .tracks
+        .iter()
+        .find(|t| t.track.id.as_u64() == h.id_of("a.wav"))
+        .unwrap();
+    let location = oxidj_application::location_uri(&track.track.path).0;
+    h.app
+        .catalog
+        .as_mut()
+        .unwrap()
+        .import_library(&LibrarySnapshot {
+            tracks: vec![LibraryTrack {
+                title: "Synthetic clicks".into(),
+                location,
+                duration_seconds: 90,
+                ..Default::default()
+            }],
+            roots: vec![],
+        })
+        .unwrap();
+    h.click(h.layout().grid_toggle[0].unwrap().center());
+    h.click(h.layout().grid_buttons[0].unwrap()[2].center());
+    assert_eq!(correction(&h, 0), Some(253.0));
+    h.seek(0, 60_300.0);
+    h.click(h.layout().grid_buttons[0].unwrap()[3].center());
+    let output = root.join("app-corrected.xml");
+    h.app.catalog_export_open = true;
+    h.app.catalog_export_path = output.display().to_string();
+    let out = h.settle();
+    let center = |out: &Frame, name: &str| {
+        let b = node(out, name).bounds().unwrap();
+        egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
+    };
+    h.click(center(&out, "Include OxiDJ computed beat grids"));
+    let out = h.settle();
+    h.click(center(&out, "Export catalog XML"));
+    assert!(
+        h.app.notice.contains("1 computed beat grid"),
+        "{}",
+        h.app.notice
+    );
+    // Independent XML decode checks the exact artifact produced by the UI,
+    // not separately prepared adapter output. Late beat one remains phase 253.
+    let check = std::process::Command::new("python3").args(["-c", "import sys,xml.etree.ElementTree as E; t=E.parse(sys.argv[1]).find('./COLLECTION/TRACK/TEMPO'); assert t.attrib == {'Inizio':'0.253','Bpm':'120.00','Metro':'4/4','Battito':'1'}, t.attrib"]).arg(output).output().unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn synthetic_124_bpm_analysis_and_deck_grid_diagnostic() {
     let root = temp_root("tempo-124-diagnostic");
     let path = root.join("audio/click-124.wav");

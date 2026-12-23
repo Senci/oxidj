@@ -38,6 +38,8 @@ pub struct TempoBasis {
 /// A stored computed grid with its provenance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredBeatGrid {
+    /// Owner of the grid (may differ from a borrowed library audio reference).
+    pub track_id: TrackId,
     /// SHA-256 of the source bytes the grid was computed from.
     pub source_sha256: [u8; 32],
     pub basis: TempoBasis,
@@ -471,6 +473,7 @@ impl Catalog {
         let grid = TempoGrid::new(bpm as f64 / 100.0, beats, confidence as f32, algorithm)
             .map_err(|_| bad())?;
         Ok(Some(StoredBeatGrid {
+            track_id: id,
             source_sha256: digest.try_into().map_err(|_| bad())?,
             basis: TempoBasis {
                 sample_rate: u32::try_from(rate).map_err(|_| bad())?,
@@ -553,6 +556,7 @@ mod tests {
         assert_eq!(
             stored,
             StoredBeatGrid {
+                track_id: track.id,
                 source_sha256: [7; 32],
                 basis: BASIS,
                 grid: grid(128.0)

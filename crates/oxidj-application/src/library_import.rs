@@ -306,8 +306,11 @@ fn add_computed_grids(
                     else {
                         return Err(fail("stored computed grid is invalid"));
                     };
-                    let anchor = fit.map_or(f64::from(first), |fit| {
-                        fit.start_beat(f64::from(first), None).0
+                    let correction = catalog
+                        .grid_correction(stored.track_id, stored.source_sha256)
+                        .map_err(|e| LibraryWorkflowError(e.to_string()))?;
+                    let (anchor, number) = fit.map_or((f64::from(first), 1), |fit| {
+                        fit.start_beat(f64::from(first), correction)
                     });
                     let time_ms = anchor.round().max(0.0) as u32;
                     let count = fit.map_or(stored.grid.beats_ms().len(), |fit| {
@@ -318,7 +321,7 @@ fn add_computed_grids(
                     track.beat_grid = vec![LibraryBeat {
                         time_ms,
                         tempo_hundredths_bpm,
-                        beat_in_bar: 1,
+                        beat_in_bar: number,
                     }];
                     let period_error = 6_000_000.0 / bpm - 60_000.0 / true_bpm;
                     let mut anchor_index = 0;
@@ -328,7 +331,7 @@ fn add_computed_grids(
                             track.beat_grid.push(LibraryBeat {
                                 time_ms: (anchor + i as f64 * 60_000.0 / true_bpm).round() as u32,
                                 tempo_hundredths_bpm,
-                                beat_in_bar: (i % 4 + 1) as u8,
+                                beat_in_bar: ((usize::from(number) - 1 + i) % 4 + 1) as u8,
                             });
                             anchor_index = i;
                         }
