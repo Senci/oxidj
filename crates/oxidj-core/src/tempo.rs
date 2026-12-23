@@ -112,17 +112,19 @@ pub struct SteadyGrid {
 }
 
 impl SteadyGrid {
-    /// Start beat near the first detected beat, or the user's absolute beat-1 time.
-    pub fn start_beat_ms(&self, first_ms: f64, correction_ms: Option<f64>) -> f64 {
-        correction_ms.unwrap_or_else(|| {
-            let anchor = self.anchor_ms
-                + ((first_ms - self.anchor_ms) / self.period_ms).round() * self.period_ms;
-            if anchor < 0.0 {
-                anchor + self.period_ms
-            } else {
-                anchor
-            }
-        })
+    /// First nonnegative beat near the detected start and its one-based bar number.
+    /// A correction specifies the phase and an absolute beat-one position, not
+    /// the beginning of the track.
+    pub fn start_beat(&self, first_ms: f64, correction_ms: Option<f64>) -> (f64, u8) {
+        let phase = correction_ms.unwrap_or(self.anchor_ms);
+        let mut start = phase + ((first_ms - phase) / self.period_ms).round() * self.period_ms;
+        if start < 0.0 {
+            start += self.period_ms;
+        }
+        let number = correction_ms.map_or(1, |t| {
+            (((start - t) / self.period_ms).round().rem_euclid(4.0) as u8) + 1
+        });
+        (start, number)
     }
 }
 
@@ -209,9 +211,12 @@ mod tests {
             anchor_ms: 450.0,
             support: 1.0,
         };
-        assert_eq!(fit.start_beat_ms(10.0, None), 450.0);
-        assert_eq!(fit.start_beat_ms(980.0, None), 950.0);
-        assert_eq!(fit.start_beat_ms(980.0, Some(1225.0)), 1225.0);
+        assert_eq!(fit.start_beat(10.0, None), (450.0, 1));
+        assert_eq!(fit.start_beat(980.0, None), (950.0, 1));
+        assert_eq!(fit.start_beat(10.0, Some(1225.0)), (225.0, 3));
+        assert_eq!(fit.start_beat(10.0, Some(120_225.0)), (225.0, 1));
+        assert_eq!(fit.start_beat(980.0, Some(225.0)), (1225.0, 3));
+        assert_eq!(fit.start_beat(10.0, Some(240_225.0)), (225.0, 1));
     }
 
     #[test]

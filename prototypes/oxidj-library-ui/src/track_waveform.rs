@@ -103,7 +103,7 @@ impl ComputedTempo {
     fn beats(&self) -> Vec<oxidj_library::LibraryBeat> {
         if let Some(fit) = self.steady {
             let first = f64::from(self.beats_ms[0]);
-            let anchor = fit.start_beat_ms(first, None);
+            let (anchor, number) = fit.start_beat(first, None);
             let last = f64::from(*self.beats_ms.last().unwrap());
             let count = (((last - anchor) / fit.period_ms).round() as usize).saturating_add(1);
             let tempo = (60_000.0 / fit.period_ms * 100.0).round() as u32;
@@ -111,7 +111,7 @@ impl ComputedTempo {
                 .map(|i| oxidj_library::LibraryBeat {
                     time_ms: (anchor + i as f64 * fit.period_ms).round() as u32,
                     tempo_hundredths_bpm: tempo,
-                    beat_in_bar: (i % 4 + 1) as u8,
+                    beat_in_bar: ((usize::from(number) - 1 + i) % 4 + 1) as u8,
                 })
                 .collect();
         }
