@@ -1,0 +1,75 @@
+//! Source-bound, non-destructive computed-grid edits. All work is on the UI
+//! thread; the realtime callback receives only its existing SYNC command.
+use crate::LibraryApp;
+use crate::decks::DeckTrack;
+use crate::track_waveform::GridSource;
+
+pub(crate) fn disabled_reason(track: Option<&DeckTrack>) -> Option<&str> {
+    let Some(track) = track else {
+        return Some("no grid");
+    };
+    if matches!(track.grid, Some((_, GridSource::Library))) {
+        return Some("imported grid (read-only)");
+    }
+    match &track.computed {
+        Err(error) if error.contains("out of date") => Some("stale source"),
+        Err(error) => Some(error),
+        Ok(None) => Some("no grid"),
+        Ok(Some(tempo)) if tempo.steady.is_none() => Some("no steady fit"),
+        _ if track.grid.is_none() => Some("no grid"),
+        _ => None,
+    }
+}
+
+impl LibraryApp {
+    pub(crate) fn edit_deck_grid(&mut self, deck: usize, action: usize) {
+        let result = self.save_deck_grid(deck, action);
+        match result {
+            Ok(()) => {
+                self.decks.decks[deck].grid_note = None;
+                self.track_waveform.invalidate();
+                self.refresh_decks();
+            }
+            Err(error) => self.decks.decks[deck].grid_note = Some(error),
+        }
+    }
+
+    fn save_deck_grid(&mut self, deck: usize, action: usize) -> Result<(), String> {
+        let d = &self.decks.decks[deck];
+        if let Some(reason) = disabled_reason(d.track.as_ref()) {
+            return Err(reason.into());
+        }
+        let track = d.track.as_ref().unwrap();
+        let tempo = track.computed.as_ref().unwrap().as_ref().unwrap();
+        let fit = tempo.steady.unwrap();
+        let (start, _) = fit.start_beat(f64::from(tempo.beats_ms[0]), tempo.correction_ms);
+        let anchor = tempo.correction_ms.unwrap_or(start);
+        let time = match action {
+            0 => anchor - 5.0,
+            1 => anchor + 5.0,
+            2 => anchor + fit.period_ms / 2.0,
+            3 => start + ((d.position_ms - start) / fit.period_ms).round() * fit.period_ms,
+            4 => anchor,
+            _ => return Err("unknown grid edit".into()),
+        };
+        // Negative equivalent anchors wrap by whole bars, not beats: preserve
+        // both phase and beat-one identity, including a nudge near time zero.
+        let bar = 4.0 * fit.period_ms;
+        let time = if time < 0.0 {
+            time + (-time / bar).ceil() * bar
+        } else {
+            time
+        };
+        let id = oxidj_core::TrackId::new(track.id).map_err(|e| e.to_string())?;
+        let source = track.source_sha256;
+        let db = self.catalog.as_mut().map_err(|e| e.clone())?;
+        if action == 4 {
+            db.reset_grid_correction(id, source)
+                .map_err(|e| e.to_string())?;
+        } else {
+            db.set_grid_correction(id, source, time)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
