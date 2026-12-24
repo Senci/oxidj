@@ -214,7 +214,7 @@ fn master_limiter_toggle_persists_through_the_settings_ui() {
     let mut h = Harness::new(root.join("catalog.sqlite"));
     assert!(h.app.settings.limiter);
     h.ctrl_comma();
-    h.click(h.layout().tabs.unwrap()[1].center());
+    h.click(h.layout().tabs.unwrap()[4].center());
     h.click(h.layout().limiter.unwrap().center());
     assert!(!h.app.settings.limiter);
     let mut storage = MemoryStorage::default();
@@ -246,7 +246,7 @@ fn master_limiter_toggle_changes_rendered_audio() {
         assert!(h.app.decks.engine.send(Command::TogglePlay { deck }));
     }
     h.ctrl_comma();
-    h.click(h.layout().tabs.unwrap()[1].center());
+    h.click(h.layout().tabs.unwrap()[4].center());
     h.click(h.layout().limiter.unwrap().center());
     let off = h.app.decks.render(9_600);
     h.click(h.layout().limiter.unwrap().center());

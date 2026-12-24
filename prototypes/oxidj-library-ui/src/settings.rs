@@ -10,10 +10,10 @@
 //! Wired today: theme, waveform style, smooth, beat/bar lines, default zoom.
 //! Auto-gain and the Decks group are stored for the D1+ deck view only.
 
+use crate::LibraryApp;
 use crate::components::{segmented_row, toggle_row};
 use crate::theme::{self, ThemeMode};
 use crate::waveform_view::Style;
-use crate::{LibraryApp, SectionHeading};
 use eframe::egui;
 use oxidj_audio::Curve;
 
@@ -279,8 +279,23 @@ pub struct WindowGeom {
 
 /// Smallest Settings window; content scrolls below its natural size.
 pub(crate) const WINDOW_MIN_SIZE: egui::Vec2 = egui::vec2(360.0, 240.0);
-/// Default Settings window width.
-const WINDOW_DEFAULT_WIDTH: f32 = 480.0;
+/// Settings tabs, in [`SettingsUi::tab`] order.
+const TAB_NAMES: [&str; 5] = ["Appearance", "Layout", "Waveform", "Keyboard", "Audio"];
+/// Room the five tabs need side by side.
+const TAB_ROW_WIDTH: f32 = 380.0;
+/// Output buffer choices: environment, host default, or a fixed size.
+const BUFFERS: [(&str, Option<Option<u32>>); 8] = [
+    ("Environment", None),
+    ("Host default", Some(None)),
+    ("64 frames", Some(Some(64))),
+    ("128 frames", Some(Some(128))),
+    ("256 frames", Some(Some(256))),
+    ("512 frames", Some(Some(512))),
+    ("1024 frames", Some(Some(1024))),
+    ("2048 frames", Some(Some(2048))),
+];
+/// Default Settings window width (fits the widest row, so tabs keep it).
+const WINDOW_DEFAULT_WIDTH: f32 = 520.0;
 /// Gap kept between the window and the screen edge.
 const WINDOW_MARGIN: f32 = 8.0;
 
@@ -999,29 +1014,29 @@ impl LibraryApp {
         tokens: theme::ColorTokens,
         layout: &mut SettingsLayout,
     ) {
-        let mut tabs = [egui::Rect::NOTHING; 5];
-        ui.horizontal_wrapped(|ui| {
-            for (i, name) in ["Appearance", "Layout", "Waveform", "Keyboard", "Audio"]
+        // The narrowest window has room for three tabs in a row.
+        let per_row = if ui.available_width() < TAB_ROW_WIDTH {
+            3
+        } else {
+            TAB_NAMES.len()
+        };
+        let mut responses = Vec::with_capacity(TAB_NAMES.len());
+        for names in TAB_NAMES.chunks(per_row) {
+            let first = responses.len();
+            let cells: Vec<_> = names
                 .iter()
                 .enumerate()
-            {
-                let response = ui.selectable_label(self.settings_ui.tab == i, *name);
-                tabs[i] = response.rect;
-                if response.clicked() {
-                    self.settings_ui.tab = i;
-                }
-                if i == 0 {
-                    layout.first_control = Some(response.id);
-                }
-            }
-        });
-        layout.tabs = Some(tabs);
+                .map(|(i, name)| (*name, self.settings_ui.tab == first + i))
+                .collect();
+            responses.extend(crate::components::segmented_toggles(ui, tokens, &cells));
+        }
+        if let Some(i) = responses.iter().position(egui::Response::clicked) {
+            self.settings_ui.tab = i;
+        }
+        layout.first_control = responses.first().map(|r| r.id);
+        layout.tabs = Some(rects(&responses));
         ui.separator();
         if self.settings_ui.tab == 0 {
-            SectionHeading {
-                title: "Appearance",
-            }
-            .show(ui, tokens);
             ui.label("Theme");
             let mut cells = [egui::Rect::NOTHING; 12];
             for (row, modes) in ThemeMode::ALL.chunks(3).enumerate() {
@@ -1051,7 +1066,6 @@ impl LibraryApp {
         }
 
         if self.settings_ui.tab == 2 {
-            SectionHeading { title: "Waveform" }.show(ui, tokens);
             let s = &mut self.settings;
             let mut index = Style::ALL
                 .iter()
@@ -1081,8 +1095,8 @@ impl LibraryApp {
         }
 
         if self.settings_ui.tab == 4 {
-            SectionHeading { title: "Audio" }.show(ui, tokens);
             let s = &mut self.settings;
+            layout.limiter = Some(toggle_row(ui, tokens, "Master limiter", &mut s.limiter).rect);
             ui.label(
                 "Output device (takes effect after restart; list may include input-only devices)",
             );
@@ -1143,31 +1157,20 @@ impl LibraryApp {
                 }
             }
             ui.label("Output buffer (takes effect after restart)");
-            ui.horizontal_wrapped(|ui| {
-                for (label, choice) in [
-                    ("Environment", None),
-                    ("Host default", Some(None)),
-                    ("64 frames", Some(Some(64))),
-                    ("128 frames", Some(Some(128))),
-                    ("256 frames", Some(Some(256))),
-                    ("512 frames", Some(Some(512))),
-                    ("1024 frames", Some(Some(1024))),
-                    ("2048 frames", Some(Some(2048))),
-                ] {
-                    if ui
-                        .selectable_label(s.audio_buffer == choice, label)
-                        .clicked()
-                    {
-                        s.audio_buffer = choice;
-                    }
+            for row in BUFFERS.chunks(4) {
+                let cells: Vec<_> = row
+                    .iter()
+                    .map(|(label, choice)| (*label, s.audio_buffer == *choice))
+                    .collect();
+                let responses = crate::components::segmented_toggles(ui, tokens, &cells);
+                if let Some(i) = responses.iter().position(egui::Response::clicked) {
+                    s.audio_buffer = row[i].1;
                 }
-            });
+            }
         }
 
         if self.settings_ui.tab == 1 {
-            SectionHeading { title: "Layout" }.show(ui, tokens);
             let s = &mut self.settings;
-            layout.limiter = Some(toggle_row(ui, tokens, "Master limiter", &mut s.limiter).rect);
             macro_rules! pick {
                 ($label:expr, $cells:expr, $index:expr $(,)?) => {
                     segmented_row(ui, tokens, $label, $cells, $index)
@@ -1255,28 +1258,32 @@ impl LibraryApp {
             toggle_row(ui, tokens, "Mixer input selectors", &mut s.mixer.inputs);
             layout.artwork =
                 Some(toggle_row(ui, tokens, "Deck album artwork", &mut s.show_artwork).rect);
-            ui.horizontal(|ui| {
-                ui.label("Artwork cache (MiB)");
+            crate::components::setting_row(ui, tokens, "Artwork cache (MiB)", |ui| {
                 layout.artwork_budget = Some(ui.add(egui::DragValue::new(&mut s.artwork_cache_mib)
                     .range(1..=1024)).on_hover_text("Default 100 MiB. Shared LRU plus bounded deck textures and decoder pixel scratch; not total process RAM. Oversized images use the placeholder.").rect);
             });
         }
 
         if self.settings_ui.tab == 3 {
-            SectionHeading { title: "Keyboard" }.show(ui, tokens);
             let s = &mut self.settings;
             toggle_row(ui, tokens, "Simple DJ keys (Rekordbox-inspired)", &mut s.simple_dj_keys)
                 .on_hover_text("Z / X: cue / play A; N / M: cue / play B. A / B loads the selected track. Esc cancels a track drag. Not a complete Rekordbox mapping.");
             crate::actions::shortcut_grid(ui, tokens);
         }
         ui.add_space(8.0);
-        let reset = ui
-            .button("Reset to defaults")
-            .on_hover_text("Restore every setting and the Tokyo Night theme");
-        layout.reset = Some(reset.rect);
-        if reset.clicked() {
-            self.reset_settings();
-        }
+        ui.horizontal(|ui| {
+            let reset = ui
+                .button("Reset to defaults")
+                .on_hover_text("Restore every setting and the Tokyo Night theme");
+            layout.reset = Some(reset.rect);
+            if reset.clicked() {
+                self.reset_settings();
+            }
+            // Full-size twin of the 14 px cross egui draws in the title bar.
+            if ui.button("Close").on_hover_text("Esc").clicked() {
+                self.set_settings_open(ui.ctx(), false);
+            }
+        });
     }
 }
 

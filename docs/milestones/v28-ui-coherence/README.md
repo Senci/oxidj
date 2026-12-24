@@ -14,6 +14,8 @@ Task `t_857234ea`, branch `ui/coherence-v28`. Findings and decisions: [AUDIT.md]
 - **Import and analysis:** folder dialog, background work, progress and Stop.
 - **Decks:** GRID replaces that deck's pads, so the row no longer grows. Buttons
   and mixer controls are at least 24 px. Track title and imported key are shown.
+- **Settings:** tabs look like every other choice, the limiter is under Audio, and
+  the window keeps its width between tabs.
 - **Everywhere:** shared sizes, radii, icons and dialogs; refusals are no longer
   green; F1 lists the shortcuts.
 
@@ -27,11 +29,11 @@ Frames of 1440×900 windows are stored at 1356×848.
 |---|---|---|
 | Empty library, Night | [before](before-empty-1440-night.png) | [after](after-empty-1440-night.png) |
 | Playlist, Night | [before](before-playlist-night.png) | [after](after-playlist-night.png) |
-| Decks with GRID open, Night | [before](before-decks-grid-1440-night.png) | [after, deck A beside the Settings window](after-settings-night.png) |
+| Decks with GRID open, Night | [before](before-decks-grid-1440-night.png) | [after](after-decks-grid-1440-night.png) |
 | Main menu | [before](before-menu-night.png) | [after](after-menu-night.png) |
 | 800×600, Day (after: decks loaded) | [before](before-first-800-day.png) | [after](after-decks-800-day.png) |
 | 1000×900, Day (after: mixer open) | [before](before-decks-1000-day.png) | [after](after-mixer-1000-day.png) |
-| Settings | [before](before-settings-night.png) | [after](after-settings-night.png) |
+| Settings | [before](before-settings-night.png) | [after](after-settings-night.png), [800×600 Day](after-settings-800-day.png) |
 | Add music | none | [after](after-add-music-night.png) |
 | Mixer, 1000×900 Night | none | [after](after-mixer-1000-night.png) |
 
@@ -43,16 +45,20 @@ the column titles beside the Columns button, and the cover in the tall deck row.
 `ux_tests.rs` drives the production UI with synthetic pointer and key events. One
 test sweeps 800×600, 1000×900, 1280×720, 1440×900 and 1920×1080 in Night and Day
 through the decks, mixer, library, menu and three dialogs. It checks clipping,
-overlap and 24 px targets in the toolbar, action bar, status bar and decks, and
-4.5:1 for painted text. Short windows may scroll the deck area. Settings, the XML
-editor and the side panels are not part of the overlap and size check.
+overlap and 24 px targets in the toolbar, action bar, status bar, decks and side
+panels, and 4.5:1 for painted text. A second test does the same for all five
+Settings tabs. In short windows the decks, side panels and Settings scroll. The
+XML editor is not part of the overlap and size check. egui draws the cross in the
+Settings title bar at 14 px; the Close button is its full-size equivalent.
+
+Export ran on the live app: 10 synthetic tracks, 1 folder and 3 playlists, and the
+written XML parses with the same counts.
 
 A private density check on a disposable copy of a real library (about 4,000
 tracks) showed no layout problem. Its capture stays out of the repository.
 
-Not checked: a screen reader, a real audio device, export on the live app, and a
-double-click on the live app (the input tool could not send one). Widget tests
-cover export and double-click.
+Not checked: a screen reader, a real audio device, and a double-click on the live
+app (the input tool could not send one). A widget test covers double-click.
 
 ## Changed assertions
 
@@ -62,6 +68,7 @@ cover export and double-click.
 - The mixer is never narrower than 160 px, room for six 24 px buttons.
 - Knob tests aim at the knob inside a hit area that now includes its label.
 - Below 1000 px the details panel is 264 px wide instead of 320 px.
+- The limiter tests open the Audio tab instead of Layout.
 - Three technical notes in the export dialog became one plain one.
 
 The catalog seed is the ignored test `seed_v28_capture_catalog`; the generated

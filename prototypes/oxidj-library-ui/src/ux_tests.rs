@@ -685,19 +685,31 @@ fn whole_app_fits_reads_and_can_be_hit_at_five_sizes_in_both_themes() {
                     ("actions", s.actions),
                     ("status", s.status),
                     ("decks", s.decks),
+                    ("nav", s.nav),
+                    ("details", s.details),
                 ] {
                     let Some(bounds) = bounds else { continue };
+                    let scrolls = matches!(area, "decks" | "nav" | "details");
                     let inside: Vec<_> = all
                         .iter()
                         .filter(|t| bounds.contains(t.1.center()))
                         // Side-bar rows scrolled out of view under the bar.
-                        .filter(|t| !t.0.starts_with("Playlist ") && !t.0.starts_with("Folder "))
+                        .filter(|t| {
+                            area == "nav"
+                                || !t.0.starts_with("Playlist ") && !t.0.starts_with("Folder ")
+                        })
+                        // Table columns scrolled sideways under the details panel.
+                        .filter(|t| {
+                            area != "details"
+                                || !t.0.starts_with("Song ")
+                                    && !crate::table::LABELS.contains(&t.0.as_str())
+                        })
                         // Deck controls scrolled under the table's bar.
                         .filter(|t| area == "decks" || !t.0.starts_with("Deck "))
                         .collect();
                     for (i, (name, rect, _)) in inside.iter().enumerate() {
-                        // The deck area scrolls vertically in short windows.
-                        let fits = if area == "decks" {
+                        // Decks and side panels scroll vertically in short windows.
+                        let fits = if scrolls {
                             rect.left() >= bounds.left() && rect.right() <= bounds.right()
                         } else {
                             bounds.contains_rect(*rect)
@@ -732,5 +744,113 @@ fn whole_app_fits_reads_and_can_be_hit_at_five_sizes_in_both_themes() {
         problems.len(),
         problems.join("\n")
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn settings_tabs_share_the_segmented_look_and_fit_small_windows() {
+    let (root, db) = library("v28-settings");
+    let mut problems = vec![];
+    for (w, h) in [
+        (800.0, 600.0),
+        (1000.0, 900.0),
+        (1280.0, 720.0),
+        (1440.0, 900.0),
+        (1920.0, 1080.0),
+    ] {
+        for mode in [ThemeMode::TokyoNight, ThemeMode::TokyoDay] {
+            let mut shell = Shell::new(&db, w);
+            shell.screen.max.y = h;
+            shell.app.theme = mode;
+            shell.app.settings_ui.outputs = vec![oxidj_audio::OutputChoice {
+                host: "ALSA".into(),
+                device: "Synthetic USB interface with a long product name".into(),
+                id: "hw:CARD=Synthetic,DEV=0".into(),
+            }];
+            let ctx = shell.ctx.clone();
+            shell.app.set_settings_open(&ctx, true);
+            for tab in 0..5 {
+                shell.app.settings_ui.tab = tab;
+                for _ in 0..15 {
+                    shell.settle();
+                }
+                let tag = format!("{w}x{h} {mode:?} tab {tab}");
+                let layout = shell.app.settings_ui.layout;
+                let window = layout.window.unwrap();
+                if !shell.screen.contains_rect(window) {
+                    problems.push(format!("{tag}: window {window:?}"));
+                }
+                // The limiter is an audio option, found only there.
+                assert_eq!(layout.limiter.is_some(), tab == 4, "{tag}");
+                for (i, rect) in layout.tabs.unwrap().into_iter().enumerate() {
+                    if rect.height() < 23.9 || !window.contains_rect(rect) {
+                        problems.push(format!("{tag}: tab button {i} {rect:?}"));
+                    }
+                }
+                let out = shell.settle();
+                problems.extend(faint_texts(&out).into_iter().map(|f| format!("{tag}: {f}")));
+                // Long tabs scroll vertically; nothing may leave the sides.
+                // Labels are click-selectable but not controls. The 14 px
+                // title-bar cross has a full-size Close button as its twin.
+                let layer =
+                    egui::LayerId::new(egui::Order::Middle, egui::Id::unique("oxidj-settings"));
+                let inside: Vec<_> = ctx.viewport(|v| {
+                    v.prev_pass
+                        .widgets
+                        .get_layer(layer)
+                        .filter(|r| r.sense.senses_click() && r.sense.is_focusable())
+                        .filter(|r| r.rect.top() >= layout.tabs.unwrap()[0].top())
+                        .filter(|r| r.rect.height() < 200.0)
+                        .map(|r| r.rect)
+                        .collect()
+                });
+                assert!(inside.len() > 6, "{tag}: {} controls", inside.len());
+                for (i, rect) in inside.iter().enumerate() {
+                    if rect.left() < window.left() || rect.right() > window.right() {
+                        problems.push(format!("{tag}: clipped {rect:?} in {window:?}"));
+                    }
+                    if rect.width() < 23.9 || rect.height() < 23.9 {
+                        problems.push(format!("{tag}: small {rect:?}"));
+                    }
+                    for other in &inside[i + 1..] {
+                        let both = rect.intersect(*other);
+                        if both.width() > 0.6
+                            && both.height() > 0.6
+                            && !rect.contains_rect(*other)
+                            && !other.contains_rect(*rect)
+                        {
+                            problems.push(format!("{tag}: overlap {rect:?} {other:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn settings_tabs_work_from_the_keyboard() {
+    let (root, db) = library("v28-settings-keys");
+    let mut shell = Shell::new(&db, 1000.0);
+    let ctx = shell.ctx.clone();
+    shell.app.set_settings_open(&ctx, true);
+    shell.settle();
+    for tab in 1..5 {
+        plain(&mut shell, egui::Key::Tab);
+        plain(&mut shell, egui::Key::Space);
+        assert_eq!(shell.app.settings_ui.tab, tab);
+    }
+    // The next stop is the limiter.
+    assert!(shell.app.settings.limiter);
+    plain(&mut shell, egui::Key::Tab);
+    plain(&mut shell, egui::Key::Space);
+    assert!(!shell.app.settings.limiter);
+    press_named(&mut shell, "Close");
+    assert!(!shell.app.settings_ui.open);
+    drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }

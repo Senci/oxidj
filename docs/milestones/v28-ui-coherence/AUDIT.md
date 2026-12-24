@@ -41,11 +41,9 @@ Source references are to `prototypes/oxidj-library-ui/src` at that commit.
 ## Outcome
 
 - High impact 1–12: fixed.
-- Medium 13–17 and 19–22: fixed, with limits. The XML editor, custom palette and
+- Medium 13–22: fixed, with limits. The XML editor, custom palette and
   design previews keep their own windows. A few fixed text sizes remain where
   space is fixed, such as chip letters and 10 px mixer knob labels.
-- **18 (Settings tabs, limiter placement): not done.** It blocks no task, so it
-  came after the library, playlist and mixer work.
 - Found while building and fixed: mixer knobs, faders and assign buttons were
   14–22 px, and muted deck text on Tokyo Day read at 4.0:1.
 

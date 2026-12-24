@@ -6,8 +6,7 @@ Branch `ui/coherence-v28`, task `t_857234ea`; not merged or installed. One table
 for library and playlists with title, artist, BPM and key; multi-select, undo,
 folder dialog, background import and analysis with Stop, shortcut overview and
 shared control styles. No schema, file-format, dependency or audio-callback
-change. Open: Settings tabs (audit finding 18), playlists of folder tracks,
-deleting playlists. [Audit](../docs/milestones/v28-ui-coherence/AUDIT.md),
+change. Open: playlists of folder tracks, deleting playlists. [Audit](../docs/milestones/v28-ui-coherence/AUDIT.md),
 [evidence](../docs/milestones/v28-ui-coherence/README.md).
 
 ## Local release candidate — 2026-12-13
