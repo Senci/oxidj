@@ -1,11 +1,11 @@
 //! Lucide icons (<https://lucide.dev>, ISC licence; Feather-derived parts MIT)
-//! for the deck panel, drawn in-house: each icon is a handful of polylines on
+//! for the whole app, drawn in-house: each icon is a handful of polylines on
 //! Lucide's 24 x 24 grid, scaled into a rect and stroked in the caller's
 //! colour. No SVG parser, no asset files, no dependency.
 
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
-/// The icons the deck panel uses.
+/// The icons the app uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Icon {
     CircleDot,
@@ -13,11 +13,27 @@ pub(crate) enum Icon {
     Pause,
     LogIn,
     LogOut,
-    Repeat,
     Lock,
-    Timer,
     Headphones,
     Settings,
+    Plus,
+    X,
+    Search,
+    Folder,
+    FileAudio,
+    ListMusic,
+    ListPlus,
+    Pencil,
+    Trash,
+    ChevronUp,
+    ChevronDown,
+    ChevronLeft,
+    ChevronRight,
+    Funnel,
+    Activity,
+    Undo,
+    Menu,
+    Keyboard,
 }
 
 /// One drawable path on the 24 x 24 grid.
@@ -63,6 +79,19 @@ fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
     }
 }
 
+fn folder() -> Path {
+    let mut points = Vec::new();
+    arc(&mut points, 20.0, 18.0, 2.0, 0.0, 90.0);
+    arc(&mut points, 4.0, 18.0, 2.0, 90.0, 180.0);
+    arc(&mut points, 4.0, 5.0, 2.0, 180.0, 270.0);
+    points.extend([pos2(8.0, 3.0), pos2(11.0, 6.0)]);
+    arc(&mut points, 20.0, 8.0, 2.0, -90.0, 0.0);
+    Path {
+        points,
+        closed: true,
+    }
+}
+
 impl Icon {
     /// The icon's paths on Lucide's 24 x 24 grid.
     pub(crate) fn paths(self) -> Vec<Path> {
@@ -102,26 +131,6 @@ impl Icon {
                     },
                     line(&[(16.0, 17.0), (21.0, 12.0), (16.0, 7.0)]),
                     line(&[(21.0, 12.0), (9.0, 12.0)]),
-                ]
-            }
-            Icon::Repeat => {
-                let mut upper = vec![pos2(3.0, 11.0)];
-                arc(&mut upper, 7.0, 10.0, 4.0, 180.0, 270.0);
-                upper.push(pos2(21.0, 6.0));
-                let mut lower = vec![pos2(21.0, 13.0)];
-                arc(&mut lower, 17.0, 14.0, 4.0, 0.0, 90.0);
-                lower.push(pos2(3.0, 18.0));
-                vec![
-                    line(&[(17.0, 2.0), (21.0, 6.0), (17.0, 10.0)]),
-                    Path {
-                        points: upper,
-                        closed: false,
-                    },
-                    line(&[(7.0, 22.0), (3.0, 18.0), (7.0, 14.0)]),
-                    Path {
-                        points: lower,
-                        closed: false,
-                    },
                 ]
             }
             Icon::Lock => {
@@ -174,10 +183,103 @@ impl Icon {
                     circle(12.0, 12.0, 3.0),
                 ]
             }
-            Icon::Timer => vec![
-                line(&[(10.0, 2.0), (14.0, 2.0)]),
-                line(&[(12.0, 14.0), (15.0, 11.0)]),
-                circle(12.0, 14.0, 8.0),
+            Icon::Plus => vec![
+                line(&[(5.0, 12.0), (19.0, 12.0)]),
+                line(&[(12.0, 5.0), (12.0, 19.0)]),
+            ],
+            Icon::X => vec![
+                line(&[(18.0, 6.0), (6.0, 18.0)]),
+                line(&[(6.0, 6.0), (18.0, 18.0)]),
+            ],
+            Icon::Search => vec![circle(11.0, 11.0, 8.0), line(&[(21.0, 21.0), (16.7, 16.7)])],
+            Icon::Folder => vec![folder()],
+            Icon::FileAudio => vec![
+                line(&[(9.0, 18.0), (9.0, 5.0), (21.0, 3.0), (21.0, 16.0)]),
+                circle(6.0, 18.0, 3.0),
+                circle(18.0, 16.0, 3.0),
+            ],
+            Icon::ListMusic => vec![
+                line(&[(3.0, 5.0), (14.0, 5.0)]),
+                line(&[(3.0, 12.0), (12.0, 12.0)]),
+                line(&[(3.0, 19.0), (10.0, 19.0)]),
+                line(&[(20.0, 17.0), (20.0, 5.0)]),
+                circle(17.0, 17.0, 3.0),
+            ],
+            Icon::ListPlus => vec![
+                line(&[(3.0, 5.0), (16.0, 5.0)]),
+                line(&[(3.0, 12.0), (12.0, 12.0)]),
+                line(&[(3.0, 19.0), (12.0, 19.0)]),
+                line(&[(18.0, 13.0), (18.0, 21.0)]),
+                line(&[(14.0, 17.0), (22.0, 17.0)]),
+            ],
+            Icon::Pencil => vec![
+                Path {
+                    points: [
+                        (17.0, 3.0),
+                        (21.0, 7.0),
+                        (7.5, 20.5),
+                        (2.0, 22.0),
+                        (3.5, 16.5),
+                    ]
+                    .map(|(x, y)| pos2(x, y))
+                    .to_vec(),
+                    closed: true,
+                },
+                line(&[(14.0, 6.0), (18.0, 10.0)]),
+            ],
+            Icon::Trash => vec![
+                line(&[(3.0, 6.0), (21.0, 6.0)]),
+                line(&[(5.0, 6.0), (6.0, 22.0), (18.0, 22.0), (19.0, 6.0)]),
+                line(&[(8.0, 6.0), (8.0, 2.0), (16.0, 2.0), (16.0, 6.0)]),
+                line(&[(10.0, 11.0), (10.0, 17.0)]),
+                line(&[(14.0, 11.0), (14.0, 17.0)]),
+            ],
+            Icon::ChevronUp => vec![line(&[(6.0, 15.0), (12.0, 9.0), (18.0, 15.0)])],
+            Icon::ChevronDown => vec![line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)])],
+            Icon::ChevronLeft => vec![line(&[(15.0, 6.0), (9.0, 12.0), (15.0, 18.0)])],
+            Icon::ChevronRight => vec![line(&[(9.0, 6.0), (15.0, 12.0), (9.0, 18.0)])],
+            Icon::Funnel => vec![Path {
+                points: [
+                    (3.0, 4.0),
+                    (21.0, 4.0),
+                    (14.0, 12.5),
+                    (14.0, 20.0),
+                    (10.0, 18.0),
+                    (10.0, 12.5),
+                ]
+                .map(|(x, y)| pos2(x, y))
+                .to_vec(),
+                closed: true,
+            }],
+            Icon::Activity => vec![line(&[
+                (2.0, 12.0),
+                (6.0, 12.0),
+                (9.0, 3.0),
+                (15.0, 21.0),
+                (18.0, 12.0),
+                (22.0, 12.0),
+            ])],
+            Icon::Undo => {
+                let mut sweep = vec![pos2(4.0, 9.0), pos2(14.5, 9.0)];
+                arc(&mut sweep, 14.5, 14.5, 5.5, -90.0, 90.0);
+                sweep.push(pos2(11.0, 20.0));
+                vec![
+                    line(&[(9.0, 14.0), (4.0, 9.0), (9.0, 4.0)]),
+                    Path {
+                        points: sweep,
+                        closed: false,
+                    },
+                ]
+            }
+            Icon::Keyboard => vec![
+                rounded_rect(2.0, 5.0, 20.0, 14.0, 2.0),
+                line(&[(6.0, 9.0), (18.0, 9.0)]),
+                line(&[(8.0, 15.0), (16.0, 15.0)]),
+            ],
+            Icon::Menu => vec![
+                line(&[(4.0, 6.0), (20.0, 6.0)]),
+                line(&[(4.0, 12.0), (20.0, 12.0)]),
+                line(&[(4.0, 18.0), (20.0, 18.0)]),
             ],
         }
     }
@@ -220,10 +322,27 @@ mod tests {
             Icon::Pause,
             Icon::LogIn,
             Icon::LogOut,
-            Icon::Repeat,
             Icon::Lock,
-            Icon::Timer,
+            Icon::Headphones,
             Icon::Settings,
+            Icon::Plus,
+            Icon::X,
+            Icon::Search,
+            Icon::Folder,
+            Icon::FileAudio,
+            Icon::ListMusic,
+            Icon::ListPlus,
+            Icon::Pencil,
+            Icon::Trash,
+            Icon::ChevronUp,
+            Icon::ChevronDown,
+            Icon::ChevronLeft,
+            Icon::ChevronRight,
+            Icon::Funnel,
+            Icon::Activity,
+            Icon::Undo,
+            Icon::Menu,
+            Icon::Keyboard,
         ] {
             let paths = icon.paths();
             assert!(!paths.is_empty(), "{icon:?}");

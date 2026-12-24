@@ -190,21 +190,21 @@ fn grid_correction_disabled_reasons_and_tab_traversal() {
     }
     assert_eq!(reached, [true; 5]);
     for reason in [
-        "imported grid (read-only)",
-        "no steady fit",
-        "no grid",
-        "stale source",
+        "Imported grid (read-only)",
+        "The tempo varies too much for one grid",
+        "No beat grid: analyze the track first",
+        "The file changed: analyze it again",
     ] {
         let track = h.app.decks.decks[0].track.as_mut().unwrap();
         match reason {
-            "imported grid (read-only)" => {
+            "Imported grid (read-only)" => {
                 track.grid.as_mut().unwrap().1 = crate::track_waveform::GridSource::Library
             }
-            "no steady fit" => {
+            "The tempo varies too much for one grid" => {
                 track.grid.as_mut().unwrap().1 = crate::track_waveform::GridSource::Computed;
                 track.computed.as_mut().unwrap().as_mut().unwrap().steady = None;
             }
-            "no grid" => track.computed = Ok(None),
+            "No beat grid: analyze the track first" => track.computed = Ok(None),
             _ => track.computed = Err("stored grid is out of date (source changed)".into()),
         }
         let out = h.settle();
@@ -1101,7 +1101,19 @@ fn node(out: &Frame, name: &str) -> accesskit::Node {
 fn rotary_drag(h: &mut Harness, name: &str, angles: &[f32]) {
     let out = h.settle();
     let b = node(&out, name).bounds().unwrap();
-    let center = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    // The hit area includes the label, above or below the knob itself.
+    let label = crate::mixer_view::KNOB_LABEL_H / 2.0;
+    let shift = if !name.starts_with("Deck") {
+        0.0 // master and cue knobs sit in the toolbar, label beside them
+    } else if h.app.settings.mixer.knobs_outside {
+        label
+    } else {
+        -label
+    };
+    let center = egui::pos2(
+        ((b.x0 + b.x1) / 2.0) as f32,
+        ((b.y0 + b.y1) / 2.0) as f32 + shift,
+    );
     let point = |degrees: f32| {
         let a = degrees.to_radians();
         center + egui::vec2(a.cos(), a.sin()) * 10.0
@@ -2270,7 +2282,7 @@ fn playhead_follows_the_engine_not_wall_clock() {
 
 /// Mixer volume reaches the engine only while the mixer is visible; a
 /// hidden mixer is exact unity (D4: bit-identical bypass). A decode failure is shown on its deck and
-/// leaves it inert; no device = a visible NO AUDIO status, decks still run.
+/// leaves it inert; no device = a visible status, decks still run.
 #[test]
 fn volume_unity_bypass_decode_failure_and_silent_fallback() {
     let (root, mut h) = fresh("vol", 20.0);
@@ -2360,7 +2372,7 @@ fn volume_unity_bypass_decode_failure_and_silent_fallback() {
     assert!(
         texts(&out)
             .iter()
-            .any(|(t, _)| t == "NO AUDIO · no audio output device · decks run silently")
+            .any(|(t, _)| t == "No audio output · decks run silently")
     );
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -2844,7 +2856,7 @@ fn key_lock_and_sync_buttons_match_tempo_and_phase() {
         "both decks read 120 × 1.02"
     );
     assert!(
-        t.iter().any(|(s, _)| s == "-1.3%"),
+        t.iter().any(|(s, _)| s == "−1.3%"),
         "B's fader shows the synced pitch"
     );
     let readout: Vec<&String> = t
@@ -3135,7 +3147,7 @@ fn mixer_eq_and_filter_paint_rotary_controls() {
 }
 
 #[test]
-fn mixer_trim_indicator_distinct_from_filter_across_presets() {
+fn mixer_channel_controls_use_their_deck_colour_and_trim_is_square() {
     let (root, mut h) = fresh("trim_colours", 1.0);
     h.app.settings.sections.mixer = true;
     for theme in ThemeMode::ALL {
@@ -3173,19 +3185,19 @@ fn mixer_trim_indicator_distinct_from_filter_across_presets() {
                     })
                     .expect("production trim square")
             };
+            // The deck's own colour for every knob; TRIM differs by shape.
             for d in 0..2 {
                 let trim = square_ink(layout.trim[d].unwrap());
                 let filter = indicator(layout.filter[d].unwrap());
-                assert_ne!(trim, filter, "{theme:?} {palette:?} deck {d}");
-                let tokens = theme.tokens();
-                assert_eq!(
-                    trim,
-                    if tokens.primary == filter {
-                        tokens.secondary
-                    } else {
-                        tokens.primary
-                    }
-                );
+                let own = decks::deck_colours(palette, d, theme.tokens()).outer;
+                assert_eq!((trim, filter), (own, own), "{theme:?} {palette:?} deck {d}");
+                // So does the active crossfader side.
+                let side = layout.assign[d].unwrap()[2 * d];
+                let fill = out.shapes.iter().find_map(|s| match &s.shape {
+                    Shape::Rect(r) if s.clip_rect == side && r.fill == own => Some(r.fill),
+                    _ => None,
+                });
+                assert_eq!(fill, Some(own), "{theme:?} {palette:?} assign {d}");
             }
         }
     }
@@ -4047,13 +4059,13 @@ fn mixer_keeps_usable_non_overlapping_controls_at_narrow_windows() {
             let out = h.settle();
             let c = at(&out, &format!("Deck {letter} volume"));
             // Vertical fader: drag up for unity, down for closed.
-            h.drag(c, c - egui::vec2(0.0, 200.0));
+            h.drag(c, c - egui::vec2(0.0, 260.0));
             assert_eq!(
                 h.deck(d).volume.0,
                 1.0,
                 "{w}x{ht}: deck {letter} fader dragged up = unity"
             );
-            h.drag(c, c + egui::vec2(0.0, 200.0));
+            h.drag(c, c + egui::vec2(0.0, 260.0));
             assert_eq!(
                 h.deck(d).volume.0,
                 0.0,
@@ -5180,7 +5192,11 @@ fn deck_panel_v2_pitch_column_contents_and_vertical_fader() {
         );
         assert!(t.iter().any(|s| s.0 == "±10%" && range.contains_rect(s.1)));
     }
-    assert!(!t.iter().any(|s| s.0.trim() == "BPM"), "no BPM label");
+    assert!(
+        !t.iter()
+            .any(|s| s.0.trim() == "BPM" && l.strip.unwrap().contains_rect(s.1)),
+        "no BPM label"
+    );
     // Fader drag runs the full band and changes the tempo.
     let fader = l.tempo[0].unwrap();
     let before = h.deck(0).tempo_pct;
@@ -5248,10 +5264,6 @@ fn deck_panel_v2_icons_use_the_button_colour_and_no_emoji() {
     let pause = stroke_colours_in(&out, play_r);
     assert_eq!(pause.len(), 2, "pause draws two bars");
     assert!(pause.iter().all(|c| *c != tokens.success));
-    // Timer icon beside the remaining time.
-    let time = h.layout().time[0].unwrap();
-    let timer = stroke_colours_in(&out, time.expand2(egui::vec2(16.0, 2.0)));
-    assert!(timer.len() >= 3, "timer icon painted");
     // No emoji or pictographs in the deck panel's painted text.
     let strip = h.layout().strip.unwrap();
     for (s, _) in texts(&out)
@@ -5380,13 +5392,14 @@ fn mixer_v2_default_outside_knobs_full_height_faders_and_crossfader_line() {
                 assert!(found >= 1, "{text} inside its cell at {size:?}");
             }
             assert_label(&out, "TRIM", trim, true);
-            // TRIM is a small purple (primary) square.
-            let purple = out.shapes.iter().any(|s| {
-                matches!(&s.shape, Shape::Rect(r) if r.fill == tokens.primary
+            // TRIM is a small square in the deck's own colour.
+            let own = decks::deck_colours(h.app.settings.deck_palette, d, tokens).outer;
+            let square = out.shapes.iter().any(|s| {
+                matches!(&s.shape, Shape::Rect(r) if r.fill == own
                     && trim.contains_rect(s.clip_rect)
                     && (r.rect.width() - r.rect.height()).abs() < 0.5)
             });
-            assert!(purple, "TRIM square in the primary ink");
+            assert!(square, "TRIM square in the deck colour");
         }
         // Optional selectors and A / B labels are absent by default.
         assert!(texts(&out).iter().all(|(t, _)| t != "LINE ▾"));
@@ -5414,8 +5427,11 @@ fn mixer_v2_default_outside_knobs_full_height_faders_and_crossfader_line() {
             "{size:?}: separator line above the crossfader"
         );
         let t = texts(&out);
-        let label = t.iter().find(|(s, _)| s == "CROSSFADER").expect("label").1;
-        assert!(label.top() > line.unwrap() && label.bottom() < xf.top());
+        // The show/hide toggle sits beside the rail (v28; it had its own row
+        // with a caption, and both were 14 px high).
+        let toggle = l.crossfader_toggle.unwrap();
+        assert!(toggle.top() > line.unwrap() && toggle.right() < xf.left());
+        assert!(toggle.width() >= 24.0 && toggle.height() >= 24.0);
         let end = |s: &str| {
             t.iter()
                 .find(|(x, r)| x == s && r.center().y > xf.top() && r.center().y < xf.bottom())
@@ -5520,7 +5536,7 @@ fn mixer_v2_width_is_a_share_of_the_screen() {
     use crate::settings::{MixerDensity, MixerPrefs};
     let (root, mut h) = fresh("mixv2w", 5.0);
     for (density, share) in [
-        (MixerDensity::Ultra, 0.095),
+        (MixerDensity::Ultra, 0.095_f32),
         (MixerDensity::Compact, 0.11),
         (MixerDensity::Roomy, 0.14),
     ] {
@@ -5534,6 +5550,8 @@ fn mixer_v2_width_is_a_share_of_the_screen() {
             let block = l.trim[1].unwrap().right() - l.trim[0].unwrap().left()
                 + 2.0 * crate::mixer_view::INSET;
             let got = block / width;
+            // v28: never narrower than six 24 px assign buttons.
+            let share = share.max(160.0 / width);
             assert!(
                 (got - share).abs() < 0.003,
                 "{density:?} at {width}: {got:.4} vs {share}"
@@ -6008,7 +6026,20 @@ fn deck_band_fills_the_row_with_square_cover_at_three_sizes() {
                 for d in 0..2 {
                     let cover = l.artwork[d].unwrap_or_else(|| panic!("{tag}: cover {d}"));
                     assert!(near(cover.width(), cover.height()), "{tag}: square");
-                    assert!(near(cover.top(), top) && near(cover.bottom(), top + band));
+                    assert!(near(cover.top(), top), "{tag}");
+                    if arr == Arr::D {
+                        // Thin row: the cover is as tall as the row.
+                        assert!(near(cover.bottom(), top + band), "{tag}");
+                    } else {
+                        // Beside the mixer the cover stands on the controls,
+                        // and nothing of the row is left empty.
+                        assert_eq!(band, strip.height(), "{tag}");
+                        let controls = l.loops[d].unwrap()[0]
+                            .top()
+                            .min(l.pads[d].unwrap()[0].top());
+                        let gap = controls - cover.bottom();
+                        assert!((0.0..=24.0).contains(&gap), "{tag}: gap {gap}");
+                    }
                     assert!(near(l.play[d].unwrap().bottom(), top + band), "{tag}");
                     assert!(near(l.tempo[d].unwrap().bottom(), top + band), "{tag}");
                     assert!(near(l.pads[d].unwrap()[7].bottom(), top + band), "{tag}");
@@ -6712,11 +6743,11 @@ fn capture_start_button_restores_normal_layout_while_playing() {
             .any(|(s, _)| s.contains("capture: RUNNING")),
         "status stays in existing status bar"
     );
-    let capture_shell = h.app.shell;
+    let capture_shell = h.app.shell.clone();
     let capture_decks = h.layout();
     let preset = h.app.capture_preset.take();
     h.settle();
-    let normal_shell = h.app.shell;
+    let normal_shell = h.app.shell.clone();
     let normal_decks = h.layout();
     assert_eq!(capture_shell.toolbar, normal_shell.toolbar);
     assert_eq!(capture_shell.decks, normal_shell.decks);

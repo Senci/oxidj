@@ -214,7 +214,7 @@ fn master_limiter_toggle_persists_through_the_settings_ui() {
     let mut h = Harness::new(root.join("catalog.sqlite"));
     assert!(h.app.settings.limiter);
     h.ctrl_comma();
-    h.click(h.layout().tabs.unwrap()[1].center());
+    h.click(h.layout().tabs.unwrap()[4].center());
     h.click(h.layout().limiter.unwrap().center());
     assert!(!h.app.settings.limiter);
     let mut storage = MemoryStorage::default();
@@ -246,7 +246,7 @@ fn master_limiter_toggle_changes_rendered_audio() {
         assert!(h.app.decks.engine.send(Command::TogglePlay { deck }));
     }
     h.ctrl_comma();
-    h.click(h.layout().tabs.unwrap()[1].center());
+    h.click(h.layout().tabs.unwrap()[4].center());
     h.click(h.layout().limiter.unwrap().center());
     let off = h.app.decks.render(9_600);
     h.click(h.layout().limiter.unwrap().center());
@@ -467,7 +467,11 @@ impl Harness {
     fn new(db: PathBuf) -> Self {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let app = LibraryApp::new(db, ThemeMode::TokyoNight, ThemeMode::TokyoNight.tokens());
+        let app = crate::settings::filename_app(
+            db,
+            ThemeMode::TokyoNight,
+            ThemeMode::TokyoNight.tokens(),
+        );
         let mut h = Self {
             ctx,
             app,
@@ -933,14 +937,14 @@ fn settings_window_corner_drag_resizes_and_respects_the_minimum() {
     h.ctrl_comma();
     let before = h.layout().window.unwrap();
     let corner = before.max - egui::vec2(2.0, 2.0);
-    h.drag(corner, corner + egui::vec2(-60.0, -80.0));
+    h.drag(corner, corner + egui::vec2(-60.0, -40.0));
     let smaller = h.layout().window.unwrap();
     assert!(
         (smaller.width() - (before.width() - 60.0)).abs() < 3.0,
         "{before:?} -> {smaller:?}"
     );
     assert!(
-        (smaller.height() - (before.height() - 80.0)).abs() < 3.0,
+        (smaller.height() - (before.height() - 40.0)).abs() < 3.0,
         "{before:?} -> {smaller:?}"
     );
     assert_eq!(smaller.min, before.min, "top-left corner stays put");
@@ -975,6 +979,8 @@ fn saved_settings_window_geometry_is_restored_and_clamped_on_a_smaller_screen() 
         w: 520,
         h: 400,
     });
+    // On a tab with more content than that; a short one takes less room.
+    h.app.settings_ui.tab = 1;
     h.ctrl_comma();
     let rect = h.layout().window.unwrap();
     assert_eq!((rect.min.x, rect.min.y), (100.0, 120.0));

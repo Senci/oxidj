@@ -3,14 +3,38 @@
 
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Library sort column; the discriminant is the column ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Sort {
+    Title,
+    Artist,
+    Album,
+    Bpm,
+    Key,
+    Duration,
+    Genre,
+    Format,
+    Folder,
+    Filename,
     Availability,
     Id,
-    Filename,
-    Folder,
-    Duration,
-    Format,
+}
+
+impl Sort {
+    pub(crate) const ALL: [Self; crate::settings::COLUMNS] = [
+        Self::Title,
+        Self::Artist,
+        Self::Album,
+        Self::Bpm,
+        Self::Key,
+        Self::Duration,
+        Self::Genre,
+        Self::Format,
+        Self::Folder,
+        Self::Filename,
+        Self::Availability,
+        Self::Id,
+    ];
 }
 
 pub(crate) struct LibraryApp {
@@ -31,7 +55,6 @@ pub(crate) struct LibraryApp {
     pub(crate) filter_key: String,
     pub(crate) filter_genre: String,
     pub(crate) filter_availability: u8,
-    pub(crate) show_filters: bool,
     pub(crate) notice: String,
     pub(crate) theme: ThemeMode,
     pub(crate) custom_tokens: theme::ColorTokens,
@@ -168,14 +191,23 @@ pub(crate) struct LibraryApp {
     pub(crate) navigation_playlist_guards: Vec<(Vec<usize>, oxidj_library::NestedRenameGuard)>,
     pub(crate) catalog_rename_open: bool,
     pub(crate) catalog_rename_name: String,
-    pub(crate) catalog_remove_pending: Option<(
-        Option<oxidj_library::RootPlaylistGuard>,
-        Option<oxidj_library::NestedRenameGuard>,
-        Option<oxidj_library::ImportedTrackGuard>,
-        Vec<usize>,
-        usize,
-        usize,
-    )>,
+    pub(crate) catalog_remove_pending: Option<crate::playlists::RemovePending>,
+    /// Further selected tracks of the add or create dialog.
+    pub(crate) playlist_extra: Vec<oxidj_library::ImportedTrackGuard>,
+    pub(crate) undo: Option<crate::playlists::Undo>,
+    /// The open dialog has not been painted yet.
+    pub(crate) dialog_fresh: bool,
+    pub(crate) dialog_error: Option<String>,
+    pub(crate) show_shortcuts: bool,
+    pub(crate) focus_search: bool,
+    pub(crate) picker: Option<crate::imports::Picker>,
+    pub(crate) import_job: Option<crate::imports::ImportJob>,
+    pub(crate) import_progress: std::sync::Arc<crate::imports::Progress>,
+    pub(crate) tempo_progress: std::sync::Arc<crate::imports::Progress>,
+    /// What the import that started the waveform job reported.
+    pub(crate) waveform_summary: String,
+    pub(crate) rows: crate::library_rows::Rows,
+    pub(crate) table: crate::table::TableState,
     pub(crate) selected_imported_guard: Option<oxidj_library::ImportedTrackGuard>,
     pub(crate) catalog_append_pending: Option<(
         usize,
@@ -191,6 +223,11 @@ pub(crate) struct LibraryApp {
     pub(crate) imported_member: Option<usize>,
     pub(crate) selected_imported: Option<usize>,
     pub(crate) dragging_track: Option<TrackSource>,
+    /// Deck asked for with A or B in this frame, see [`LibraryApp::finish_load_request`].
+    pub(crate) load_request: Option<usize>,
+    /// Nothing owned the keyboard when this frame began. A field or dialog that
+    /// closes on Enter has already used that key.
+    pub(crate) keys_free: bool,
     pub(crate) imported_navigation:
         Result<std::sync::Arc<oxidj_library::LibraryNavigation>, String>,
     /// M8/D1 deck area (silent transport until D2).
@@ -219,7 +256,7 @@ pub(crate) enum TrackSource {
 }
 
 /// Where the last frame placed each shell region; `None` when hidden.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ShellLayout {
     pub(crate) toolbar: Option<egui::Rect>,
     pub(crate) status: Option<egui::Rect>,
@@ -227,6 +264,12 @@ pub(crate) struct ShellLayout {
     pub(crate) details: Option<egui::Rect>,
     pub(crate) decks: Option<egui::Rect>,
     pub(crate) table: Option<egui::Rect>,
+    /// Bar above the table.
+    pub(crate) actions: Option<egui::Rect>,
+    /// Side-bar playlist rows, as drop targets.
+    pub(crate) playlists: Vec<(Vec<usize>, egui::Rect)>,
+    /// Toolbar button that adds music.
+    pub(crate) add_music: Option<egui::Rect>,
     /// Toolbar toggles: navigation, details, decks.
     pub(crate) toggles: Option<[egui::Rect; 3]>,
     pub(crate) more: Option<egui::Rect>,
@@ -287,7 +330,6 @@ impl LibraryApp {
             filter_key: String::new(),
             filter_genre: String::new(),
             filter_availability: 0,
-            show_filters: false,
             descending: false,
             notice: String::new(),
             theme,
@@ -427,6 +469,19 @@ impl LibraryApp {
             navigation_playlist_guards: Vec::new(),
             catalog_rename_name: String::new(),
             catalog_remove_pending: None,
+            playlist_extra: vec![],
+            undo: None,
+            dialog_fresh: false,
+            dialog_error: None,
+            show_shortcuts: false,
+            focus_search: false,
+            picker: None,
+            import_job: None,
+            import_progress: Default::default(),
+            tempo_progress: Default::default(),
+            waveform_summary: String::new(),
+            rows: Default::default(),
+            table: Default::default(),
             selected_imported_guard: None,
             catalog_append_pending: None,
             catalog_create_pending: None,
@@ -434,6 +489,8 @@ impl LibraryApp {
             imported_member: None,
             selected_imported: None,
             dragging_track: None,
+            load_request: None,
+            keys_free: true,
             imported_navigation: Err("Imported playlists have not been loaded".into()),
             decks: Default::default(),
             artwork_cache: if readonly {
@@ -543,6 +600,9 @@ impl LibraryApp {
     }
 
     pub(crate) fn handle_theme_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.keyboard_owner(ctx).is_some() {
+            return;
+        }
         let mode = ctx.input(|input| {
             if !input.modifiers.ctrl || !input.modifiers.alt {
                 return None;
@@ -565,6 +625,9 @@ impl LibraryApp {
     /// Ctrl+B navigation, Ctrl+I details, Ctrl+D decks (Ctrl+Alt is the
     /// theme chord, so it is left to [`Self::handle_theme_shortcuts`]).
     pub(crate) fn handle_panel_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.keyboard_owner(ctx).is_some() {
+            return;
+        }
         ctx.input_mut(|input| {
             if input.modifiers.alt {
                 return;
@@ -676,6 +739,8 @@ impl LibraryApp {
                 self.load_error = Some(e.clone());
             }
         }
+        self.check_undo();
+        self.rebuild_rows();
         self.refresh_decks();
     }
 
@@ -704,195 +769,6 @@ impl LibraryApp {
             Ok(id) => self.load_deck(deck, id),
             Err(error) => self.notice = format!("Playlist load refused: {error}"),
         }
-    }
-
-    pub(crate) fn import(&mut self) {
-        // Keep the active job's completion receiver and avoid overlapping writers.
-        if self.waveform_job.is_some() || self.tempo_job.is_some() || self.pdb_job.is_some() {
-            return;
-        }
-        match &mut self.catalog {
-            Ok(db) => match db.import_audio_directory(&self.import_root) {
-                Ok(report) => {
-                    let imported = waveform_analysis::imported_paths(&report);
-                    let ids = db.list_track_details().map(|tracks| {
-                        tracks
-                            .into_iter()
-                            .filter(|track| imported.contains(track.track.path.as_str()))
-                            .map(|track| track.track.id.as_u64())
-                            .collect::<Vec<_>>()
-                    });
-                    self.notice = format!(
-                        "Import: {} outcomes{}",
-                        report.outcomes.len(),
-                        if report.complete {
-                            ""
-                        } else {
-                            " (incomplete; missing states unchanged)"
-                        }
-                    );
-                    self.reload();
-                    match ids {
-                        Ok(ids) if !ids.is_empty() => {
-                            let count = ids.len();
-                            let start_result = {
-                                #[cfg(test)]
-                                {
-                                    waveform_analysis::Job::start_after_gate(
-                                        self.db_path.clone(),
-                                        ids,
-                                        self.waveform_gate.take(),
-                                    )
-                                }
-                                #[cfg(not(test))]
-                                {
-                                    waveform_analysis::Job::start(self.db_path.clone(), ids)
-                                }
-                            };
-                            self.waveform_job = match start_result {
-                                Ok(job) => {
-                                    self.notice = format!("{count} imported; analysing waveforms");
-                                    Some(job)
-                                }
-                                Err(error) => {
-                                    self.notice = format!(
-                                        "{count} imported; waveform analysis could not start: {error}"
-                                    );
-                                    None
-                                }
-                            };
-                        }
-                        Err(error) => {
-                            self.notice = format!(
-                                "Import complete; could not queue waveform analysis: {error}"
-                            )
-                        }
-                        _ => self.waveform_job = None,
-                    }
-                }
-                Err(e) => self.notice = format!("Import failed: {e}"),
-            },
-            Err(e) => self.notice = format!("Catalog unavailable: {e}"),
-        }
-    }
-
-    pub(crate) fn pump_waveform_job(&mut self, ctx: &egui::Context) {
-        let Some(job) = &self.waveform_job else {
-            return;
-        };
-        if let Some(result) = job.poll() {
-            let total = job.total();
-            self.waveform_job = None;
-            match result {
-                Ok(results) => {
-                    let succeeded = results.iter().filter(|(_, result)| result.is_ok()).count();
-                    let failed = results.len() - succeeded;
-                    self.notice = format!(
-                        "Waveform analysis complete: {succeeded} succeeded, {failed} failed (of {total})"
-                    );
-                    self.reload();
-                }
-                Err(()) => {
-                    self.notice = "Waveform analysis worker stopped; results unavailable".into()
-                }
-            }
-        } else {
-            let (done, total) = (job.completed(), job.total());
-            self.notice = format!("Waveform analysis: {done}/{total} tracks");
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        }
-    }
-
-    pub(crate) fn start_selected_tempo(&mut self) {
-        if self.tempo_job.is_some() || self.waveform_job.is_some() || self.pdb_job.is_some() {
-            return;
-        }
-        let Some(id) = self.selected.and_then(|id| {
-            self.tracks
-                .iter()
-                .find(|t| t.track.id.as_u64() == id)
-                .map(|t| t.track.id)
-        }) else {
-            self.notice = "Select a local audio reference to analyze".into();
-            return;
-        };
-        let path = self.db_path.clone();
-        let worker_path = path.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        #[cfg(test)]
-        let gate = self.tempo_gate.take();
-        match std::thread::Builder::new()
-            .name("oxidj-tempo-analysis".into())
-            .spawn(move || {
-                #[cfg(test)]
-                if let Some(gate) = gate {
-                    gate.wait();
-                }
-                let result = oxidj_application::analyze_catalog_tempo(
-                    worker_path,
-                    Some(id),
-                    oxidj_application::DEFAULT_TEMPO_RANGE,
-                )
-                .map_err(|e| e.to_string());
-                let _ = tx.send(result);
-            }) {
-            Ok(_) => {
-                self.tempo_job = Some((path, rx));
-                self.notice = "Analyzing selected track BPM, grid and key…".into();
-            }
-            Err(error) => self.notice = format!("Analysis could not start: {error}"),
-        }
-    }
-
-    pub(crate) fn pump_tempo_job(&mut self, ctx: &egui::Context) {
-        let Some((path, rx)) = &self.tempo_job else {
-            return;
-        };
-        let result = match rx.try_recv() {
-            Ok(result) => result,
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(std::time::Duration::from_millis(50));
-                return;
-            }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Err("analysis worker stopped".into())
-            }
-        };
-        let same_catalog = *path == self.db_path;
-        self.tempo_job = None;
-        if !same_catalog {
-            return;
-        }
-        self.notice = match result {
-            Err(error) => format!("Analysis failed: {error}"),
-            Ok(report) => {
-                let grid = match report.outcomes.first().map(|(_, r)| r) {
-                    Some(Ok(oxidj_application::TempoOutcome::Analyzed)) => {
-                        "Beat grid analyzed".to_owned()
-                    }
-                    Some(Ok(oxidj_application::TempoOutcome::Unchanged)) => {
-                        "Beat grid unchanged".to_owned()
-                    }
-                    Some(Ok(oxidj_application::TempoOutcome::NoGrid)) => {
-                        "No reliable beat grid".to_owned()
-                    }
-                    Some(Err(error)) => format!("Beat grid failed: {error}"),
-                    None => "Beat grid outcome unavailable".to_owned(),
-                };
-                let key = match report.keys.first().map(|(_, r)| r) {
-                    Some(Ok(Some(key))) => format!("Key suggestion: {key}"),
-                    Some(Ok(None)) => "No confident key suggestion".to_owned(),
-                    Some(Err(error)) => format!("Key analysis failed: {error}"),
-                    None => "Key outcome unavailable".to_owned(),
-                };
-                let id = report.outcomes.first().map(|(id, _)| id.as_u64());
-                format!(
-                    "Track {}: {grid}; {key}",
-                    id.map_or_else(|| "?".into(), |id| id.to_string())
-                )
-            }
-        };
-        self.reload();
     }
 
     pub(crate) fn select_xml_track(&mut self, track_id: &str, name: &str) {

@@ -10,10 +10,10 @@
 //! Wired today: theme, waveform style, smooth, beat/bar lines, default zoom.
 //! Auto-gain and the Decks group are stored for the D1+ deck view only.
 
+use crate::LibraryApp;
 use crate::components::{segmented_row, toggle_row};
 use crate::theme::{self, ThemeMode};
 use crate::waveform_view::Style;
-use crate::{LibraryApp, SectionHeading};
 use eframe::egui;
 use oxidj_audio::Curve;
 
@@ -23,27 +23,38 @@ pub const ZOOM_BARS: [usize; 4] = [1, 2, 4, 8];
 /// Window title (also its AccessKit name).
 pub const WINDOW_TITLE: &str = "Settings";
 /// Read-only shortcut list shown in the Keyboard group.
-pub const SHORTCUTS: [(&str, &str); 14] = [
-    ("Ctrl+,", "Open or close Settings"),
-    ("Esc", "Close Settings"),
-    ("Ctrl+B", "Show or hide Navigation"),
-    ("Ctrl+I", "Show or hide Details"),
-    ("Ctrl+D", "Show or hide Decks"),
+pub const SHORTCUTS: [(&str, &str); 28] = [
+    ("Ctrl+O", "Add music"),
+    ("Ctrl+F", "Search (Enter selects the first result)"),
+    ("↑ ↓ Home End", "Move through the tracks (Shift extends)"),
+    ("Ctrl+A", "Select all tracks shown"),
+    ("Enter", "Load the track on a free deck (or double-click)"),
     ("A / B", "Load the selected track to deck A / B"),
+    ("Alt+↑ ↓", "Move the track in its playlist"),
+    ("Delete", "Remove from the playlist"),
+    ("F2", "Rename the playlist"),
+    ("Ctrl+Z", "Undo the last playlist edit"),
     ("Space", "Play or pause the active deck"),
     (
         "Tab",
         "Switch the active deck (Shift+Tab enters the controls)",
     ),
     ("Q / P", "Cue deck A / deck B (standard mode)"),
+    ("Z X / N M", "Cue, play deck A / B (Simple DJ keys)"),
     ("1 – 8", "Hot-cue pads of the active deck"),
     ("+ / −, wheel", "Zoom the deck waveform (1–8 bars)"),
-    (
-        "Ctrl+Shift+1 – 5",
-        "Show or hide a deck section (5 = crossfader)",
-    ),
+    ("Ctrl+B", "Show or hide Library"),
+    ("Ctrl+I", "Show or hide Details"),
+    ("Ctrl+D", "Show or hide Decks"),
+    ("Ctrl+Shift+1 – 4", "Show or hide a deck section"),
+    ("Ctrl+Shift+5", "Show or hide the crossfader"),
     ("Ctrl+Alt+1 / 2", "Tokyo Night / Tokyo Day theme"),
     ("Ctrl+Alt+3", "Custom theme"),
+    ("Ctrl+,", "Open or close Settings"),
+    ("Esc", "Close a dialog, a menu or Settings"),
+    ("F1", "This overview"),
+    ("F5", "Reload the library"),
+    ("Tab, Space", "In dialogs and menus: next control, press it"),
 ];
 
 /// Deck colour palette preset (D1 reads it).
@@ -104,21 +115,26 @@ pub enum TempoRange {
     Sixteen,
 }
 
-/// Stable column IDs, visibility and widths in logical points, independently
-/// persisted for scanned catalog and imported-playlist tables.
+/// Number of track-table columns.
+pub const COLUMNS: usize = 12;
+
+/// Stable column IDs (see `table::LABELS`), visibility and widths in logical
+/// points, persisted separately for the library and for playlists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableColumns {
-    pub order: [u8; 6],
-    pub visible: [bool; 6],
-    pub widths: [u16; 6],
+    pub order: [u8; COLUMNS],
+    pub visible: [bool; COLUMNS],
+    pub widths: [u16; COLUMNS],
 }
 
 impl Default for TableColumns {
     fn default() -> Self {
+        // Title, artist, BPM, key and duration first: what a DJ picks by.
+        let shown = [0, 1, 3, 4, 5, 2, 6];
         Self {
-            order: [0, 1, 2, 3, 4, 5],
-            visible: [true; 6],
-            widths: [90, 52, 220, 160, 90, 172],
+            order: [0, 1, 3, 4, 5, 2, 6, 8, 7, 9, 10, 11],
+            visible: std::array::from_fn(|i| shown.contains(&i)),
+            widths: [210, 140, 150, 68, 56, 80, 100, 172, 160, 220, 104, 52],
         }
     }
 }
@@ -139,36 +155,65 @@ impl TableColumns {
             .join(",")
     }
 
+    fn entries(raw: &str, count: usize) -> Option<Vec<(usize, bool, u16)>> {
+        let mut seen = vec![false; count];
+        let entries = raw
+            .split(',')
+            .map(|entry| {
+                let mut values = entry.split(':');
+                let i = values.next()?.parse::<usize>().ok()?;
+                let visible = parse_bool(values.next()?)?;
+                let width = values.next()?.parse::<u16>().ok()?;
+                let fresh = !std::mem::replace(seen.get_mut(i)?, true);
+                (fresh && values.next().is_none() && (24..=2000).contains(&width))
+                    .then_some((i, visible, width))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (entries.len() == count && entries.iter().any(|e| e.1)).then_some(entries)
+    }
+
     fn decode(raw: &str) -> Option<Self> {
-        let mut result = Self::default();
-        let mut seen = [false; 6];
-        let entries: Vec<_> = raw.split(',').collect();
-        if entries.len() != 6 {
-            return None;
+        let entries = Self::entries(raw, COLUMNS)?;
+        Some(Self::default().with(&entries))
+    }
+
+    /// Put `entries` first, in their order, with their visibility and widths.
+    fn with(mut self, entries: &[(usize, bool, u16)]) -> Self {
+        let mut order: Vec<u8> = entries.iter().map(|e| e.0 as u8).collect();
+        order.extend(
+            self.order
+                .iter()
+                .filter(|i| !entries.iter().any(|e| e.0 as u8 == **i)),
+        );
+        self.order.copy_from_slice(&order);
+        for &(i, visible, width) in entries {
+            self.visible[i] = visible;
+            self.widths[i] = width;
         }
-        for (position, entry) in entries.iter().enumerate() {
-            let values: Vec<_> = entry.split(':').collect();
-            if values.len() != 3 {
-                return None;
-            }
-            let i = values[0].parse::<usize>().ok()?;
-            if i >= 6 || seen[i] {
-                return None;
-            }
-            let visible = parse_bool(values[1])?;
-            let width = values[2].parse::<u16>().ok()?;
-            if !(24..=2000).contains(&width) {
-                return None;
-            }
-            seen[i] = true;
-            result.order[position] = i as u8;
-            result.visible[i] = visible;
-            result.widths[i] = width;
+        self
+    }
+
+    /// Layouts saved before v28 had six columns. `ids` maps them to today's
+    /// columns; `untouched` is the old default, which becomes the new one.
+    /// Title, artist, BPM and key did not exist in the library table, so they
+    /// stay in front of a customised layout.
+    fn migrate(raw: &str, untouched: &str, ids: [usize; 6]) -> Option<Self> {
+        if raw.trim() == untouched {
+            return Some(Self::default());
         }
-        if !result.visible.iter().any(|v| *v) {
-            return None;
+        let old = Self::entries(raw, 6)?;
+        let default = Self::default();
+        let mut entries: Vec<_> = [0, 1, 3, 4]
+            .into_iter()
+            .filter(|i| !ids.contains(i))
+            .map(|i| (i, true, default.widths[i]))
+            .collect();
+        entries.extend(old.into_iter().map(|(i, v, w)| (ids[i], v, w)));
+        let mut columns = default.with(&entries);
+        for i in 0..COLUMNS {
+            columns.visible[i] &= entries.iter().any(|e| e.0 == i);
         }
-        Some(result)
+        Some(columns)
     }
 }
 
@@ -234,8 +279,23 @@ pub struct WindowGeom {
 
 /// Smallest Settings window; content scrolls below its natural size.
 pub(crate) const WINDOW_MIN_SIZE: egui::Vec2 = egui::vec2(360.0, 240.0);
-/// Default Settings window width.
-const WINDOW_DEFAULT_WIDTH: f32 = 480.0;
+/// Settings tabs, in [`SettingsUi::tab`] order.
+const TAB_NAMES: [&str; 5] = ["Appearance", "Layout", "Waveform", "Keyboard", "Audio"];
+/// Room the five tabs need side by side.
+const TAB_ROW_WIDTH: f32 = 380.0;
+/// Output buffer choices: environment, host default, or a fixed size.
+const BUFFERS: [(&str, Option<Option<u32>>); 8] = [
+    ("Environment", None),
+    ("Host default", Some(None)),
+    ("64 frames", Some(Some(64))),
+    ("128 frames", Some(Some(128))),
+    ("256 frames", Some(Some(256))),
+    ("512 frames", Some(Some(512))),
+    ("1024 frames", Some(Some(1024))),
+    ("2048 frames", Some(Some(2048))),
+];
+/// Default Settings window width (fits the widest row, so tabs keep it).
+const WINDOW_DEFAULT_WIDTH: f32 = 520.0;
 /// Gap kept between the window and the screen edge.
 const WINDOW_MARGIN: f32 = 8.0;
 
@@ -414,10 +474,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             catalog_columns: TableColumns::default(),
-            playlist_columns: TableColumns {
-                widths: [240, 165, 140, 90, 90, 100],
-                ..TableColumns::default()
-            },
+            playlist_columns: TableColumns::default(),
             waveform_style: Style::Mono,
             smooth: true,
             auto_gain: true,
@@ -535,7 +592,7 @@ impl Settings {
             name_of(&ARRANGEMENTS, self.arrangement),
         ) + &sections
             + &format!(
-                ";columns_catalog={};columns_playlist={}",
+                ";columns_library={};columns_playlist={}",
                 self.catalog_columns.encode(),
                 self.playlist_columns.encode()
             )
@@ -563,11 +620,19 @@ impl Settings {
         for (key, value) in raw.split(';').filter_map(|pair| pair.split_once('=')) {
             let value = value.trim();
             match key.trim() {
-                "columns_catalog" => {
+                "columns_library" => {
                     s.catalog_columns = TableColumns::decode(value).unwrap_or(s.catalog_columns)
                 }
+                "columns_catalog" => {
+                    let old = "0:1:90,1:1:52,2:1:220,3:1:160,4:1:90,5:1:172";
+                    s.catalog_columns = TableColumns::migrate(value, old, [10, 11, 9, 8, 5, 7])
+                        .unwrap_or(s.catalog_columns)
+                }
                 "columns_playlist" => {
-                    s.playlist_columns = TableColumns::decode(value).unwrap_or(s.playlist_columns)
+                    let old = "0:1:240,1:1:165,2:1:140,3:1:90,4:1:90,5:1:100";
+                    s.playlist_columns = TableColumns::decode(value)
+                        .or_else(|| TableColumns::migrate(value, old, [0, 1, 2, 3, 4, 5]))
+                        .unwrap_or(s.playlist_columns)
                 }
                 "mixer_density" => {
                     s.mixer.density = parse_in(&DENSITIES, value).unwrap_or(s.mixer.density)
@@ -798,6 +863,12 @@ pub(crate) struct SettingsUi {
     return_focus: Option<egui::Id>,
     /// Focus the first control on the frame after opening.
     focus_first: bool,
+    /// Tab the window was last sized for (`usize::MAX`: none yet); `None`
+    /// right after opening.
+    sized_tab: Option<usize>,
+    /// Window height that shows the whole current tab, title bar included.
+    full_height: Option<f32>,
+    chrome: f32,
     /// Last frame's window and control rects (tests drive real input).
     pub(crate) layout: SettingsLayout,
 }
@@ -833,6 +904,9 @@ impl LibraryApp {
     /// widget so a focused text field cannot swallow the chord.
     pub(crate) fn handle_settings_shortcuts(&mut self, ctx: &egui::Context) {
         let open = self.settings_ui.open;
+        if !open && self.window_owns_keyboard(ctx) {
+            return;
+        }
         let (toggle, escape) = ctx.input_mut(|input| {
             let toggle = input.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma);
             let escape =
@@ -851,6 +925,8 @@ impl LibraryApp {
         let state = &mut self.settings_ui;
         if open && !state.open {
             state.return_focus = ctx.memory(|m| m.focused());
+            state.sized_tab = None;
+            state.full_height = None;
             state.focus_first = true;
         } else if !open && state.open {
             let back = state.return_focus.take();
@@ -897,19 +973,31 @@ impl LibraryApp {
             },
             |g| g.clamped(screen),
         );
+        // No taller than its content; another tab brings its own height.
+        // Below that the user's size counts and the content scrolls.
+        let tab = self.settings_ui.tab;
+        let least = WINDOW_MIN_SIZE.min(avail);
+        let full = self
+            .settings_ui
+            .full_height
+            .map_or(avail.y, |h| h.clamp(least.y, avail.y));
+        let snap = self.settings_ui.sized_tab.is_some_and(|sized| sized != tab);
+        let least = egui::vec2(least.x, if snap { full } else { least.y });
+        let mut content = egui::Rect::NOTHING;
         let shown = egui::Window::new(WINDOW_TITLE)
             .id(egui::Id::unique("oxidj-settings"))
             .open(&mut open)
             .collapsible(false)
             .default_pos(initial.min)
             .default_size(initial.size())
-            .min_size(WINDOW_MIN_SIZE.min(avail))
-            .max_size(avail)
+            .min_size(least)
+            .max_size(egui::vec2(avail.x, full))
             .constrain_to(screen.shrink(WINDOW_MARGIN))
             .vscroll(true)
             .resizable(true)
             .show(ctx, |ui| {
                 self.settings_contents(ui, tokens, &mut layout);
+                content = ui.min_rect();
                 // Native keyboard focus can advance to a clipped widget;
                 // keep that control visible within the window's scroll area.
                 if let Some(response) = ui
@@ -925,6 +1013,25 @@ impl LibraryApp {
                 }
             });
         layout.window = shown.map(|w| w.response.rect);
+        if let Some(window) = layout.window.filter(|_| content.is_positive()) {
+            // Title bar above and margin below the content; the largest seen,
+            // as scrolling moves the content's top up.
+            let state = &mut self.settings_ui;
+            let border = content.left() - window.left();
+            state.chrome = state.chrome.max(content.top() - window.top() + border);
+            let full = Some((content.height() + state.chrome).ceil());
+            if state.sized_tab.is_none() {
+                // Just opened: a saved size is kept as far as it is filled.
+                state.sized_tab = state.geom.is_some().then_some(tab).or(Some(usize::MAX));
+            } else if snap {
+                state.sized_tab = Some(tab);
+            }
+            if state.full_height != full {
+                state.full_height = full;
+                ctx.request_discard("Settings window sized to its content");
+                ctx.request_repaint();
+            }
+        }
         if let Some(rect) = layout.window {
             let geom = WindowGeom::from_rect(rect);
             if self.settings_ui.geom != Some(geom) {
@@ -949,45 +1056,36 @@ impl LibraryApp {
         tokens: theme::ColorTokens,
         layout: &mut SettingsLayout,
     ) {
-        let mut tabs = [egui::Rect::NOTHING; 5];
-        ui.horizontal_wrapped(|ui| {
-            for (i, name) in ["Appearance", "Layout", "Waveform", "Keyboard", "Audio"]
+        // The narrowest window has room for three tabs in a row.
+        let per_row = if ui.available_width() < TAB_ROW_WIDTH {
+            3
+        } else {
+            TAB_NAMES.len()
+        };
+        let mut responses = Vec::with_capacity(TAB_NAMES.len());
+        for names in TAB_NAMES.chunks(per_row) {
+            let first = responses.len();
+            let cells: Vec<_> = names
                 .iter()
                 .enumerate()
-            {
-                let response = ui.selectable_label(self.settings_ui.tab == i, *name);
-                tabs[i] = response.rect;
-                if response.clicked() {
-                    self.settings_ui.tab = i;
-                }
-                if i == 0 {
-                    layout.first_control = Some(response.id);
-                }
-            }
-        });
-        layout.tabs = Some(tabs);
+                .map(|(i, name)| (*name, self.settings_ui.tab == first + i))
+                .collect();
+            responses.extend(crate::components::segmented_toggles(ui, tokens, &cells));
+        }
+        if let Some(i) = responses.iter().position(egui::Response::clicked) {
+            self.settings_ui.tab = i;
+        }
+        layout.first_control = responses.first().map(|r| r.id);
+        layout.tabs = Some(rects(&responses));
         ui.separator();
         if self.settings_ui.tab == 0 {
-            SectionHeading {
-                title: "Appearance",
-            }
-            .show(ui, tokens);
             ui.label("Theme");
-            let mut cells = [egui::Rect::NOTHING; 12];
-            for (row, modes) in ThemeMode::ALL.chunks(3).enumerate() {
-                let options: Vec<_> = modes
-                    .iter()
-                    .map(|mode| (mode.label(), self.theme == *mode))
-                    .collect();
-                let responses = crate::components::segmented_toggles(ui, tokens, &options);
-                for (column, response) in responses.iter().enumerate() {
-                    cells[row * 3 + column] = response.rect;
-                    if response.clicked() {
-                        self.select_theme(modes[column]);
-                    }
-                }
+            let options = ThemeMode::ALL.map(|mode| (mode.label(), self.theme == mode));
+            let responses = crate::components::choice_grid(ui, tokens, &options, 3);
+            if let Some(i) = responses.iter().position(egui::Response::clicked) {
+                self.select_theme(ThemeMode::ALL[i]);
             }
-            layout.theme = Some(cells);
+            layout.theme = Some(rects(&responses));
             ui.collapsing("Theme sources and licenses", |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(180.0)
@@ -1001,7 +1099,6 @@ impl LibraryApp {
         }
 
         if self.settings_ui.tab == 2 {
-            SectionHeading { title: "Waveform" }.show(ui, tokens);
             let s = &mut self.settings;
             let mut index = Style::ALL
                 .iter()
@@ -1031,8 +1128,8 @@ impl LibraryApp {
         }
 
         if self.settings_ui.tab == 4 {
-            SectionHeading { title: "Audio" }.show(ui, tokens);
             let s = &mut self.settings;
+            layout.limiter = Some(toggle_row(ui, tokens, "Master limiter", &mut s.limiter).rect);
             ui.label(
                 "Output device (takes effect after restart; list may include input-only devices)",
             );
@@ -1093,31 +1190,15 @@ impl LibraryApp {
                 }
             }
             ui.label("Output buffer (takes effect after restart)");
-            ui.horizontal_wrapped(|ui| {
-                for (label, choice) in [
-                    ("Environment", None),
-                    ("Host default", Some(None)),
-                    ("64 frames", Some(Some(64))),
-                    ("128 frames", Some(Some(128))),
-                    ("256 frames", Some(Some(256))),
-                    ("512 frames", Some(Some(512))),
-                    ("1024 frames", Some(Some(1024))),
-                    ("2048 frames", Some(Some(2048))),
-                ] {
-                    if ui
-                        .selectable_label(s.audio_buffer == choice, label)
-                        .clicked()
-                    {
-                        s.audio_buffer = choice;
-                    }
-                }
-            });
+            let cells = BUFFERS.map(|(label, choice)| (label, s.audio_buffer == choice));
+            let responses = crate::components::choice_grid(ui, tokens, &cells, 4);
+            if let Some(i) = responses.iter().position(egui::Response::clicked) {
+                s.audio_buffer = BUFFERS[i].1;
+            }
         }
 
         if self.settings_ui.tab == 1 {
-            SectionHeading { title: "Layout" }.show(ui, tokens);
             let s = &mut self.settings;
-            layout.limiter = Some(toggle_row(ui, tokens, "Master limiter", &mut s.limiter).rect);
             macro_rules! pick {
                 ($label:expr, $cells:expr, $index:expr $(,)?) => {
                     segmented_row(ui, tokens, $label, $cells, $index)
@@ -1205,37 +1286,32 @@ impl LibraryApp {
             toggle_row(ui, tokens, "Mixer input selectors", &mut s.mixer.inputs);
             layout.artwork =
                 Some(toggle_row(ui, tokens, "Deck album artwork", &mut s.show_artwork).rect);
-            ui.horizontal(|ui| {
-                ui.label("Artwork cache (MiB)");
+            crate::components::setting_row(ui, tokens, "Artwork cache (MiB)", |ui| {
                 layout.artwork_budget = Some(ui.add(egui::DragValue::new(&mut s.artwork_cache_mib)
                     .range(1..=1024)).on_hover_text("Default 100 MiB. Shared LRU plus bounded deck textures and decoder pixel scratch; not total process RAM. Oversized images use the placeholder.").rect);
             });
         }
 
         if self.settings_ui.tab == 3 {
-            SectionHeading { title: "Keyboard" }.show(ui, tokens);
             let s = &mut self.settings;
             toggle_row(ui, tokens, "Simple DJ keys (Rekordbox-inspired)", &mut s.simple_dj_keys)
                 .on_hover_text("Z / X: cue / play A; N / M: cue / play B. A / B loads the selected track. Esc cancels a track drag. Not a complete Rekordbox mapping.");
-            egui::Grid::new("settings-shortcuts")
-                .num_columns(2)
-                .spacing([12.0, 4.0])
-                .show(ui, |ui| {
-                    for (keys, action) in SHORTCUTS {
-                        ui.label(egui::RichText::new(keys).monospace().color(tokens.text));
-                        ui.label(egui::RichText::new(action).color(tokens.muted_text));
-                        ui.end_row();
-                    }
-                });
+            crate::actions::shortcut_grid(ui, tokens);
         }
         ui.add_space(8.0);
-        let reset = ui
-            .button("Reset to defaults")
-            .on_hover_text("Restore every setting and the Tokyo Night theme");
-        layout.reset = Some(reset.rect);
-        if reset.clicked() {
-            self.reset_settings();
-        }
+        ui.horizontal(|ui| {
+            let reset = ui
+                .button("Reset to defaults")
+                .on_hover_text("Restore every setting and the Tokyo Night theme");
+            layout.reset = Some(reset.rect);
+            if reset.clicked() {
+                self.reset_settings();
+            }
+            // Full-size twin of the 14 px cross egui draws in the title bar.
+            if ui.button("Close").on_hover_text("Esc").clicked() {
+                self.set_settings_open(ui.ctx(), false);
+            }
+        });
     }
 }
 
@@ -1245,14 +1321,47 @@ mod column_persistence_regression {
 
     #[test]
     fn stored_column_layout_survives_settings_roundtrip() {
-        let layout = "2:1:210,0:0:36,1:1:80,3:1:160,4:1:90,5:1:100";
-        let restored = Settings::decode(&format!("columns_catalog={layout}"));
-        assert!(
-            restored
-                .encode()
-                .contains(&format!("columns_catalog={layout}"))
-        );
+        let mut s = Settings::default();
+        s.catalog_columns.order.swap(0, 5);
+        s.catalog_columns.visible[7] = true;
+        s.playlist_columns.widths[3] = 91;
+        assert_eq!(Settings::decode(&s.encode()), s);
     }
+
+    /// v28 replaced six columns with twelve: an untouched old layout becomes
+    /// the new default, a customised one keeps its order, widths and hiding.
+    #[test]
+    fn six_column_layouts_saved_before_v28_are_migrated() {
+        let untouched = "columns_catalog=0:1:90,1:1:52,2:1:220,3:1:160,4:1:90,5:1:172;\
+                         columns_playlist=0:1:240,1:1:165,2:1:140,3:1:90,4:1:90,5:1:100";
+        assert_eq!(Settings::decode(untouched), Settings::default());
+        let c = Settings::decode("columns_catalog=2:1:210,0:0:36,1:1:80,3:1:160,4:1:90,5:0:100")
+            .catalog_columns;
+        assert_eq!(c.order[..10], [0, 1, 3, 4, 9, 10, 11, 8, 5, 7]);
+        assert_eq!((c.visible[9], c.widths[9]), (true, 210));
+        assert!(!c.visible[10] && !c.visible[7] && !c.visible[2]);
+        let c = Settings::decode("columns_playlist=3:1:70,0:1:300,1:0:165,2:1:140,4:1:90,5:1:100")
+            .playlist_columns;
+        assert_eq!(c.order[..6], [3, 0, 1, 2, 4, 5]);
+        assert!(!c.visible[1] && !c.visible[6]);
+        let bad = "columns_playlist=0:1:300,0:1:165,2:1:140,3:1:90,4:1:90,5:1:100";
+        assert_eq!(Settings::decode(bad), Settings::default());
+    }
+}
+
+/// The app with its library listed by filename, for tests that pick files.
+#[cfg(test)]
+pub(crate) fn filename_app(
+    db: std::path::PathBuf,
+    mode: ThemeMode,
+    tokens: theme::ColorTokens,
+) -> LibraryApp {
+    let mut app = LibraryApp::new(db, mode, tokens);
+    let columns = &mut app.settings.catalog_columns;
+    columns.order = [9, 0, 1, 3, 4, 5, 2, 6, 8, 7, 10, 11];
+    columns.visible[0] = false;
+    columns.visible[9] = true;
+    app
 }
 
 #[cfg(test)]

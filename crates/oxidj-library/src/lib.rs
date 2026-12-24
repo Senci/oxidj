@@ -25,11 +25,13 @@ mod aiff;
 #[cfg(test)]
 mod aiff_tests;
 mod artwork;
+mod browse;
 mod imported_library;
 pub mod pcm;
 mod tempo_store;
 mod waveform_store;
 pub use artwork::{Artwork, ArtworkError, ArtworkMemoryCache, DEFAULT_ARTWORK_CACHE_BYTES};
+pub use browse::{FileTags, read_file_tags};
 pub use imported_library::{
     FolderCreateGuard, ImportedTrackGuard, LibraryBeat, LibraryCounts, LibraryCue,
     LibraryNavigation, LibraryNavigationTrack, LibraryNode, LibrarySnapshot, LibraryTrack,
@@ -500,14 +502,29 @@ impl Catalog {
         root: impl AsRef<Path>,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<ImportReport, CatalogError> {
-        self.import_audio_directory_cancellable_with_hook(root.as_ref(), cancel, || {})
+        self.import_audio_directory_with_progress(root, cancel, |_, _| {})
+    }
+
+    /// Like [`Self::import_audio_directory_cancellable`], reporting
+    /// `(files done, files found)` after each file.
+    pub fn import_audio_directory_with_progress(
+        &mut self,
+        root: impl AsRef<Path>,
+        cancel: &std::sync::atomic::AtomicBool,
+        mut progress: impl FnMut(usize, usize),
+    ) -> Result<ImportReport, CatalogError> {
+        let mut done = 0;
+        self.import_audio_directory_cancellable_with_hook(root.as_ref(), cancel, |total| {
+            done += 1;
+            progress(done, total);
+        })
     }
 
     fn import_audio_directory_cancellable_with_hook(
         &mut self,
         input_root: &Path,
         cancel: &std::sync::atomic::AtomicBool,
-        mut after_file: impl FnMut(),
+        mut after_file: impl FnMut(usize),
     ) -> Result<ImportReport, CatalogError> {
         use std::sync::atomic::Ordering;
         let mut report = ImportReport {
@@ -536,11 +553,12 @@ impl Catalog {
         let root = std::fs::canonicalize(input_root).unwrap_or_else(|_| input_root.to_path_buf());
         let mut paths = Vec::new();
         let mut complete = true;
-        collect_regular_files(&root, &mut paths, &mut complete);
+        collect_regular_files(&root, &mut paths, &mut complete, cancel);
         paths.sort();
+        let total = paths.len();
         let mut report = ImportReport {
-            complete,
-            cancelled: false,
+            complete: complete && !cancel.load(Ordering::Relaxed),
+            cancelled: cancel.load(Ordering::Relaxed),
             outcomes: Vec::new(),
         };
         let mut seen = std::collections::HashSet::new();
@@ -561,7 +579,7 @@ impl Catalog {
                     path: path_text,
                     status: ImportStatus::Unsupported,
                 });
-                after_file();
+                after_file(total);
                 continue;
             }
             let (digest, byte_length) = match file_sha256(&path) {
@@ -572,7 +590,7 @@ impl Catalog {
                         path: path_text,
                         status: ImportStatus::Unreadable,
                     });
-                    after_file();
+                    after_file(total);
                     continue;
                 }
             };
@@ -597,7 +615,7 @@ impl Catalog {
                     path: path_text,
                     status: ImportStatus::Unreadable,
                 });
-                after_file();
+                after_file(total);
                 continue;
             }
             if let Some((id, prior_digest, prior_length)) = prior {
@@ -606,7 +624,7 @@ impl Catalog {
                         path: path_text,
                         status: ImportStatus::Conflict,
                     });
-                    after_file();
+                    after_file(total);
                     continue;
                 }
                 self.connection
@@ -615,7 +633,7 @@ impl Catalog {
                     path: path_text,
                     status: ImportStatus::Unchanged,
                 });
-                after_file();
+                after_file(total);
                 continue;
             }
             let extension = path
@@ -636,7 +654,7 @@ impl Catalog {
                             path: path_text,
                             status,
                         });
-                        after_file();
+                        after_file(total);
                         continue;
                     }
                 };
@@ -647,7 +665,7 @@ impl Catalog {
                         path: path_text,
                         status: ImportStatus::Unreadable,
                     });
-                    after_file();
+                    after_file(total);
                     continue;
                 }
                 let path_hash: [u8; 32] = sha2::Sha256::digest(path_text.as_bytes()).into();
@@ -661,7 +679,7 @@ impl Catalog {
                     path: path_text,
                     status: ImportStatus::Imported,
                 });
-                after_file();
+                after_file(total);
                 continue;
             }
             let Some((padding_offsets, supported)) = wav_container_padding_offsets(&path) else {
@@ -669,7 +687,7 @@ impl Catalog {
                     path: path_text,
                     status: ImportStatus::Malformed,
                 });
-                after_file();
+                after_file(total);
                 continue;
             };
             if !supported {
@@ -677,7 +695,7 @@ impl Catalog {
                     path: path_text,
                     status: ImportStatus::Unsupported,
                 });
-                after_file();
+                after_file(total);
                 continue;
             }
             let source = match PaddingStrippingReader::open(&path, padding_offsets) {
@@ -687,7 +705,7 @@ impl Catalog {
                         path: path_text,
                         status: ImportStatus::Unreadable,
                     });
-                    after_file();
+                    after_file(total);
                     continue;
                 }
             };
@@ -698,7 +716,7 @@ impl Catalog {
                         path: path_text,
                         status: ImportStatus::Malformed,
                     });
-                    after_file();
+                    after_file(total);
                     continue;
                 }
             };
@@ -718,7 +736,7 @@ impl Catalog {
                     path: path_text,
                     status: ImportStatus::Malformed,
                 });
-                after_file();
+                after_file(total);
                 continue;
             };
             if sample_count != expected_sample_count
@@ -730,7 +748,7 @@ impl Catalog {
                     path: path_text,
                     status: ImportStatus::Malformed,
                 });
-                after_file();
+                after_file(total);
                 continue;
             }
             if !matches!(file_sha256(&path), Ok((current_digest, current_length)) if current_digest == digest && current_length == byte_length)
@@ -740,7 +758,7 @@ impl Catalog {
                     path: path_text,
                     status: ImportStatus::Unreadable,
                 });
-                after_file();
+                after_file(total);
                 continue;
             }
             let duration =
@@ -767,7 +785,7 @@ impl Catalog {
                 path: path_text,
                 status: ImportStatus::Imported,
             });
-            after_file();
+            after_file(total);
         }
         if cancel.load(Ordering::Relaxed) {
             report.complete = false;
@@ -1835,7 +1853,12 @@ fn hex_digest(digest: &[u8; 32]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn collect_regular_files(root: &Path, paths: &mut Vec<PathBuf>, complete: &mut bool) {
+fn collect_regular_files(
+    root: &Path,
+    paths: &mut Vec<PathBuf>,
+    complete: &mut bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) {
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
         Err(_) => {
@@ -1844,6 +1867,10 @@ fn collect_regular_files(root: &Path, paths: &mut Vec<PathBuf>, complete: &mut b
         }
     };
     for entry in entries {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            *complete = false;
+            return;
+        }
         let entry = match entry {
             Ok(entry) => entry,
             Err(_) => {
@@ -1862,7 +1889,7 @@ fn collect_regular_files(root: &Path, paths: &mut Vec<PathBuf>, complete: &mut b
             continue;
         }
         if file_type.is_dir() {
-            collect_regular_files(&entry.path(), paths, complete);
+            collect_regular_files(&entry.path(), paths, complete, cancel);
         } else if file_type.is_file() {
             paths.push(entry.path());
         }
@@ -3178,7 +3205,8 @@ mod tests {
 
         let cancel = AtomicBool::new(false);
         let report = catalog
-            .import_audio_directory_cancellable_with_hook(&root, &cancel, || {
+            .import_audio_directory_cancellable_with_hook(&root, &cancel, |total| {
+                assert_eq!(total, 2);
                 cancel.store(true, Ordering::Relaxed);
             })
             .unwrap();
@@ -3247,7 +3275,7 @@ mod tests {
             .import_audio_directory_cancellable_with_hook(
                 &root,
                 &std::sync::atomic::AtomicBool::new(false),
-                || {
+                |_| {
                     if vanished.exists() {
                         std::fs::remove_file(&vanished).unwrap();
                     }

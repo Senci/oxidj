@@ -88,24 +88,31 @@ fn column_drag_resize_visibility_restart_and_row_selection_in_both_tables() {
         if playlist {
             let r = text_rect(&mut shell, "♫ Browse");
             shell.click(r.center());
+        } else {
+            show_file_columns(&mut shell);
         }
+        let ids: [usize; 2] = if playlist { [0, 1] } else { [10, 11] };
         let first = if playlist { "Title" } else { "Availability" };
         let second = if playlist { "Artist" } else { "ID" };
         let h1 = header(&mut shell, first);
         let h2 = header(&mut shell, second);
         drag(&mut shell, h1.center(), h2.center());
-        assert_eq!(&layout(&shell, playlist).order[..2], &[1, 0]);
+        assert_eq!(
+            layout(&shell, playlist).order[..2],
+            [ids[1] as u8, ids[0] as u8]
+        );
         assert!(matches!(shell.app.sort, Sort::Id));
         assert!(!shell.app.descending, "reorder must not trigger sort");
         let h = header(&mut shell, first);
-        let width = layout(&shell, playlist).widths[0];
+        // What is dragged is the painted edge (the hit area leaves 5 px to it).
+        let width = (h.width() + 5.0).round() as u16;
         let edge = egui::pos2(h.right() + 3.0, h.center().y);
         drag(&mut shell, edge, edge + egui::vec2(65.0, 0.0));
-        assert_eq!(layout(&shell, playlist).widths[0], width + 65);
+        assert_eq!(layout(&shell, playlist).widths[ids[0]], width + 65);
         assert!(!shell.app.descending, "resize must not trigger sort");
         let out = menu(&mut shell);
         shell.click(checkbox(&out, if playlist { "Album" } else { "Folder" }));
-        assert!(!layout(&shell, playlist).visible[if playlist { 2 } else { 3 }]);
+        assert!(!layout(&shell, playlist).visible[if playlist { 2 } else { 8 }]);
         key(&mut shell, egui::Key::Escape);
         let expected = shell.app.settings.clone();
         // The real App::save path writes through eframe::Storage. Reconstruct
@@ -153,15 +160,19 @@ fn column_drag_resize_visibility_restart_and_row_selection_in_both_tables() {
 fn column_sortable_header_drag_reverse_cancel_and_resize_limits() {
     let (root, db) = catalog_root("column-gesture-limits");
     let mut shell = Shell::new(&db, 1440.0);
+    show_file_columns(&mut shell);
     let id = header(&mut shell, "ID").center();
     let filename = header(&mut shell, "Filename").center();
     drag(&mut shell, id, filename);
-    assert_eq!(shell.app.settings.catalog_columns.order, [0, 2, 1, 3, 4, 5]);
+    assert_eq!(
+        shell.app.settings.catalog_columns.order[..6],
+        [10, 9, 11, 8, 5, 7]
+    );
     assert!(!shell.app.descending);
     let id = header(&mut shell, "ID").center();
     let filename = header(&mut shell, "Filename").center();
     drag(&mut shell, id, filename);
-    assert_eq!(shell.app.settings.catalog_columns.order, [0, 1, 2, 3, 4, 5]);
+    assert_eq!(shell.app.settings.catalog_columns.order, FILE_COLUMNS);
     let original = shell.app.settings.catalog_columns;
     let id = header(&mut shell, "ID").center();
     let outside = egui::pos2(id.x, shell.table().bottom() - 10.0);
@@ -174,7 +185,7 @@ fn column_sortable_header_drag_reverse_cancel_and_resize_limits() {
         let h = header(&mut shell, "ID");
         let edge = egui::pos2(h.right() + 3.0, h.center().y);
         drag(&mut shell, edge, edge + egui::vec2(delta, 0.0));
-        assert_eq!(shell.app.settings.catalog_columns.widths[1], expected);
+        assert_eq!(shell.app.settings.catalog_columns.widths[11], expected);
         assert!(!shell.app.descending);
     }
     drop(shell);
@@ -191,6 +202,7 @@ fn column_narrow_table_scrolls_headers_and_rows_together_and_keeps_menu_reachabl
         });
         imported(&db, &root);
         let mut shell = Shell::new(&db, 600.0);
+        show_file_columns(&mut shell);
         shell.app.show_nav = false;
         shell.app.show_details = false;
         shell.app.show_decks = false;
@@ -309,7 +321,7 @@ fn column_menu_keyboard_access_autofit_reset_and_last_visible_guard() {
     );
     shell.click(find(&nodes(&out), "Auto-fit columns").2.center());
     assert!(
-        shell.app.settings.catalog_columns.widths[3] < 160,
+        shell.app.settings.catalog_columns.widths[8] < 160,
         "auto-fit measures actual folder contents rather than restoring defaults"
     );
     let out = menu(&mut shell);
@@ -318,11 +330,11 @@ fn column_menu_keyboard_access_autofit_reset_and_last_visible_guard() {
         shell.app.settings.catalog_columns,
         crate::settings::TableColumns::default()
     );
-    shell.app.settings.catalog_columns.visible = [false, false, true, false, false, false];
+    shell.app.settings.catalog_columns.visible = std::array::from_fn(|i| i == 9);
     let out = menu(&mut shell);
     shell.click(checkbox(&out, "Filename"));
     assert!(
-        shell.app.settings.catalog_columns.visible[2],
+        shell.app.settings.catalog_columns.visible[9],
         "at least one column stays visible"
     );
     drop(shell);
@@ -333,6 +345,7 @@ fn column_menu_keyboard_access_autofit_reset_and_last_visible_guard() {
 fn column_middle_click_fits_one_column_and_catalog_sort_still_clicks() {
     let (root, db) = catalog_root("column-fit-sort");
     let mut shell = Shell::new(&db, 1440.0);
+    show_file_columns(&mut shell);
     let pos = header(&mut shell, "Folder").center();
     let before = shell.app.settings.catalog_columns;
     shell.frame(vec![egui::Event::PointerMoved(pos)], Default::default());
@@ -348,8 +361,8 @@ fn column_middle_click_fits_one_column_and_catalog_sort_still_clicks() {
         );
     }
     shell.settle();
-    assert!(shell.app.settings.catalog_columns.widths[3] < before.widths[3]);
-    for i in [0, 1, 2, 4, 5] {
+    assert!(shell.app.settings.catalog_columns.widths[8] < before.widths[8]);
+    for i in (0..12).filter(|i| *i != 8) {
         assert_eq!(
             shell.app.settings.catalog_columns.widths[i],
             before.widths[i]
@@ -475,8 +488,8 @@ fn sorted_filtered_duplicate_removal_preserves_root_and_nested_source_identity()
                 .2
                 .center(),
         );
-        shell.click(find(&nodes(&out), "Confirm removal").2.center());
-        assert_eq!(shell.app.notice, "Playlist member removed");
+        shell.click(find(&nodes(&out), "Remove").2.center());
+        assert_eq!(shell.app.notice, "Track removed from playlist");
         if nested {
             assert!(shell.app.imported_nested_guard.is_some());
         }
@@ -539,6 +552,7 @@ fn imported_header_click_changes_sort_direction() {
 fn catalog_folder_header_sorts() {
     let (root, db) = catalog_root("catalog-folder-sort");
     let mut shell = Shell::new(&db, 1440.0);
+    show_file_columns(&mut shell);
     let folder = header(&mut shell, "Folder");
     let out = shell.click(folder.center());
     assert!(
@@ -680,7 +694,8 @@ fn column_missing_imported_values_are_not_invented() {
         .filter(|(_, r)| shell.table().contains(r.center()))
         .map(|(s, _)| s)
         .collect();
-    assert_eq!(values.iter().filter(|s| *s == "—").count(), 5);
+    // Artist, BPM, key, duration, album, genre.
+    assert_eq!(values.iter().filter(|s| *s == "—").count(), 6);
     assert!(!values.iter().any(|s| s == "0:00" || s == "0.00"));
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();

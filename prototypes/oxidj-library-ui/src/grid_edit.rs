@@ -6,17 +6,17 @@ use crate::track_waveform::GridSource;
 
 pub(crate) fn disabled_reason(track: Option<&DeckTrack>) -> Option<&str> {
     let Some(track) = track else {
-        return Some("no grid");
+        return Some("No beat grid: analyze the track first");
     };
     if matches!(track.grid, Some((_, GridSource::Library))) {
-        return Some("imported grid (read-only)");
+        return Some("Imported grid (read-only)");
     }
     match &track.computed {
-        Err(error) if error.contains("out of date") => Some("stale source"),
+        Err(error) if error.contains("out of date") => Some("The file changed: analyze it again"),
         Err(error) => Some(error),
-        Ok(None) => Some("no grid"),
-        Ok(Some(tempo)) if tempo.steady.is_none() => Some("no steady fit"),
-        _ if track.grid.is_none() => Some("no grid"),
+        Ok(None) => Some("No beat grid: analyze the track first"),
+        Ok(Some(tempo)) if tempo.steady.is_none() => Some("The tempo varies too much for one grid"),
+        _ if track.grid.is_none() => Some("No beat grid: analyze the track first"),
         _ => None,
     }
 }

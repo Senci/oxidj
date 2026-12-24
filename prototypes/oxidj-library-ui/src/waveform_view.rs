@@ -444,7 +444,7 @@ pub fn waveform_view_sized(
         }
     }
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 3.0, palette.plate);
+    painter.rect_filled(rect, crate::theme::RADIUS, palette.plate);
     painter.hline(
         rect.x_range(),
         rect.center().y,

@@ -8,7 +8,7 @@
 //! into the view rect, so a warmed steady state allocates nothing.
 
 use crate::theme::ColorTokens;
-use eframe::egui::{self, Color32, FontId, Mesh, Pos2, Rect, Shape, Ui};
+use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Shape, Ui};
 use oxidj_library::LibraryBeat;
 use std::sync::{Arc, Mutex};
 
@@ -189,7 +189,7 @@ pub fn paint(
         let Some(n) = bar else { continue };
         let galley = painter.layout_no_wrap(
             format!("Bar {n}"),
-            FontId::proportional(11.0),
+            crate::theme::small_font(),
             colours.label,
         );
         let pos = Pos2::new(x_of(t, window, rect) + BAR_WIDTH + 2.0, rect.top() + 2.0);
