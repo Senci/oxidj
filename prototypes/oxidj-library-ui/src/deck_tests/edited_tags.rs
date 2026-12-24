@@ -1,6 +1,78 @@
 //! Real encoded files, real production widgets, fresh-app restart.
 
 #[test]
+fn edited_tags_add_folder_keeps_import_and_tag_counts_in_both_completion_orders() {
+    for tags_first in [true, false] {
+        let (root, db, old) = fixture(&format!("mixed-summary-{tags_first}"), "flac");
+        retag(Path::new(&old.path), "Retagged existing file", false);
+        std::fs::write(root.join("audio/new.flac"), FLAC).unwrap();
+        let mut h = Harness::new(db);
+        let mut cue_gate = if tags_first {
+            None
+        } else {
+            Some(HeldCues::new(&mut h))
+        };
+        let waveform_gate = tags_first.then(|| std::sync::Arc::new(std::sync::Barrier::new(2)));
+        h.app.waveform_gate = waveform_gate.clone();
+        h.app.import_root = root.join("audio").to_string_lossy().into_owned();
+        h.key(
+            egui::Key::O,
+            egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        );
+        click_named(&mut h, "Add this folder");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            h.settle();
+            let import_done = h.app.import_job.is_none();
+            let first_done = if tags_first {
+                h.app.saved_cues.source_progress.is_none()
+            } else {
+                h.app.waveform_job.is_none()
+            };
+            if import_done && first_done {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "first job finishes: {}",
+                h.app.notice
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if let Some(gate) = waveform_gate {
+            gate.wait();
+        }
+        if let Some(gate) = &mut cue_gate {
+            gate.release();
+        }
+        wait_jobs(&mut h);
+        assert!(
+            h.app.notice.starts_with("Import: 1 track added"),
+            "{}",
+            h.app.notice
+        );
+        assert!(
+            h.app
+                .notice
+                .contains("1 kept, 0 changed audio, 0 could not check"),
+            "{}",
+            h.app.notice
+        );
+        assert!(
+            !h.app.notice.contains("changed on disk"),
+            "{}",
+            h.app.notice
+        );
+        drop(h);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn edited_tags_exit_discards_batch_but_drains_accepted_cue() {
     let (root, db, old) = fixture("exit-batch", "flac");
     for i in 0..5 {

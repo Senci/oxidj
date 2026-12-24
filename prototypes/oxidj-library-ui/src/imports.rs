@@ -501,7 +501,6 @@ impl LibraryApp {
             }
         };
         self.reload();
-        self.notice = import_summary(&report);
         let conflicts: Vec<_> = self
             .tracks
             .iter()
@@ -513,6 +512,9 @@ impl LibraryApp {
             .map(|t| t.track.id.as_u64())
             .collect();
         self.check_track_sources(&conflicts);
+        let checking = self.saved_cues.source_progress.is_some();
+        self.notice = import_summary(&report, if checking { conflicts.len() } else { 0 });
+        self.saved_cues.source_import_summary = checking.then(|| self.notice.clone());
         let imported = waveform_analysis::imported_paths(&report);
         let ids: Vec<u64> = self
             .tracks
@@ -564,6 +566,9 @@ impl LibraryApp {
             }
             Err(()) => format!("{lead}Waveforms failed: the worker stopped"),
         };
+        if self.saved_cues.source_import_summary.is_some() {
+            self.saved_cues.source_import_summary = Some(self.notice.clone());
+        }
         self.reload();
     }
 
@@ -1055,7 +1060,7 @@ impl LibraryApp {
 }
 
 /// One sentence about a finished (or cancelled) import.
-fn import_summary(report: &oxidj_library::ImportReport) -> String {
+fn import_summary(report: &oxidj_library::ImportReport, checked_conflicts: usize) -> String {
     use oxidj_library::ImportStatus;
     let count = |wanted: &[ImportStatus]| {
         report
@@ -1073,7 +1078,7 @@ fn import_summary(report: &oxidj_library::ImportReport) -> String {
     for (n, what) in [
         (count(&[ImportStatus::Unchanged]), "already in the library"),
         (
-            count(&[ImportStatus::Conflict]),
+            count(&[ImportStatus::Conflict]).saturating_sub(checked_conflicts),
             "changed on disk since they were added",
         ),
         (

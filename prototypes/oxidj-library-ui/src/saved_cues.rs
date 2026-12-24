@@ -214,6 +214,7 @@ pub(crate) struct SavedCues {
     sessions: HashMap<Key, Session>,
     pending: usize,
     pub(crate) source_progress: Option<std::sync::Arc<crate::imports::Progress>>,
+    pub(crate) source_import_summary: Option<String>,
     readonly: bool,
     #[cfg(test)]
     pub(crate) source_checks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -915,6 +916,7 @@ impl LibraryApp {
         }
         let mut source_rebound = false;
         let mut batch_summary = None;
+        let mut import_batch_done = false;
         while let Some(worker) = &self.saved_cues.worker {
             let reply = match worker.rx.try_recv() {
                 Ok(reply) => reply,
@@ -947,7 +949,12 @@ impl LibraryApp {
                 Reply::BatchDone(summary) => {
                     self.saved_cues.pending -= 1;
                     self.saved_cues.source_progress = None;
-                    batch_summary = summary;
+                    import_batch_done = self.saved_cues.source_import_summary.is_some();
+                    batch_summary = match (self.saved_cues.source_import_summary.take(), summary) {
+                        (Some(import), Some(tags)) => Some(format!("{import}. {tags}")),
+                        (Some(import), None) => Some(import),
+                        (None, summary) => summary,
+                    };
                     continue;
                 }
                 Reply::SourceNotice(error) => {
@@ -1080,6 +1087,9 @@ impl LibraryApp {
             self.notice = "Tags changed; cues, grid, BPM and key were kept.".into();
         }
         if let Some(summary) = batch_summary {
+            if import_batch_done && self.waveform_job.is_some() {
+                self.waveform_summary = summary.clone();
+            }
             self.notice = summary;
         }
         if self.saved_cues.pending > 0
