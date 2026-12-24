@@ -2,6 +2,28 @@
 
 Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
 
+## Edited file tags v32 — implementation ready for review
+
+Same-waveform reconciliation atomically moves the file identity and old-bound
+preparation without changing imported metadata or own-playlist guards. New-digest
+rows win. The accepted heuristic compares every peak, format, sample rate/count
+and samples-per-peak; it is not exact audio identity. Prepared tracks fail closed
+without usable proof; Analyze can adopt different unprepared files. Background
+F5 is size-only (same-size padding edits need deck load/Analyze); Add music has
+progress/Stop and typed counts, deck requests get priority, and exit drains
+accepted cues without completing the remaining batch. Eight library and eleven
+production-widget edited-tags regressions pass; FLAC/MP3 tag/cover/restart,
+rollback, concurrent writes, priority and shutdown are covered.
+`cargo xtask ci` exit 0: `layers=ok fmt=ok clippy=ok check=ok [all pass]`.
+Full final-tree gate/review: `t_a9f59f57`; no release or install is claimed.
+Bot Screen captures are left to the lead.
+[Evidence and limits](../docs/milestones/v32-edited-tags/README.md).
+
+Lead-supplied v29 result (`t_73bb9c0f`): Rekordbox 7.2.19 retained all five
+synthetic grids with 0.000 ms maximum anchor difference, BPM/Grid auto-analysis
+off; TotalTime one second lower. Playback, real music, CDJ/XDJ and analysis
+with BPM/Grid on remain untested.
+
 ## Saved key suggestions v31 — independently approved
 
 Schema 14 persists source/algorithm-bound keys and no-confident-key results.
