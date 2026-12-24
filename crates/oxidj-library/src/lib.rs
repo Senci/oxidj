@@ -41,7 +41,7 @@ pub use oxidj_core::TrackId;
 pub use tempo_store::{LibraryComputedGrid, StoredBeatGrid, TEMPO_GRID_FORMAT_VERSION, TempoBasis};
 pub use waveform_store::{StoredWaveform, VendorWaveform, WAVEFORM_FORMAT_VERSION};
 
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 const MIGRATION_LIST: &[M<'static>] = &[
     M::up(
         "CREATE TABLE tracks (\
@@ -211,6 +211,12 @@ const MIGRATION_LIST: &[M<'static>] = &[
             position_ms INTEGER NOT NULL CHECK (position_ms >= 0),\
             source_sha256 BLOB NOT NULL CHECK (length(source_sha256) = 32),\
             PRIMARY KEY (track_id, slot)\
+        );",
+    ),
+    M::up(
+        "CREATE TABLE library_own_tracks (\
+            track_position INTEGER PRIMARY KEY REFERENCES library_tracks(position),\
+            track_id INTEGER NOT NULL UNIQUE REFERENCES tracks(id)\
         );",
     ),
 ];
@@ -476,6 +482,10 @@ impl Catalog {
                 connection.prepare(
                     "SELECT track_id,slot,position_ms,source_sha256 FROM track_hot_cues LIMIT 0",
                 )?;
+            }
+            if version >= 13 {
+                connection
+                    .prepare("SELECT track_position,track_id FROM library_own_tracks LIMIT 0")?;
             }
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -2149,6 +2159,75 @@ mod tests {
         assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(track_count, 0);
         drop(catalog);
+        remove_database(&path);
+    }
+
+    #[test]
+    fn v12_migrates_with_own_track_mapping() {
+        let path = database_path();
+        {
+            let mut connection = Connection::open(&path).unwrap();
+            Migrations::from_slice(&MIGRATION_LIST[..12])
+                .to_latest(&mut connection)
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO tracks(id,path,sha256,byte_length) VALUES(1,'/a.wav',?1,10)",
+                    [[7_u8; 32].as_slice()],
+                )
+                .unwrap();
+            connection.execute("INSERT INTO library_tracks(position,title,tempo_hundredths_bpm,duration_seconds,location) VALUES(0,'Imported',0,0,'file://localhost/a')", []).unwrap();
+        }
+        let catalog = Catalog::open(&path).unwrap();
+        let version: i64 = catalog
+            .connection
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 13);
+        catalog
+            .connection
+            .execute(
+                "INSERT INTO library_own_tracks(track_position,track_id) VALUES(0,1)",
+                [],
+            )
+            .unwrap();
+        assert!(
+            catalog
+                .connection
+                .execute(
+                    "INSERT INTO library_own_tracks(track_position,track_id) VALUES(1,1)",
+                    []
+                )
+                .is_err()
+        );
+        drop(catalog);
+        remove_database(&path);
+    }
+
+    #[test]
+    fn v13_migration_failure_preserves_v12_and_retry_succeeds() {
+        let path = database_path();
+        {
+            let mut connection = Connection::open(&path).unwrap();
+            Migrations::from_slice(&MIGRATION_LIST[..12])
+                .to_latest(&mut connection)
+                .unwrap();
+            connection.execute_batch("CREATE TABLE library_own_tracks (sentinel TEXT); INSERT INTO library_own_tracks VALUES ('keep');").unwrap();
+        }
+        assert!(Catalog::open(&path).is_err());
+        let connection = Connection::open(&path).unwrap();
+        let version: i64 = connection
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        let sentinel: String = connection
+            .query_row("SELECT sentinel FROM library_own_tracks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((version, sentinel.as_str()), (12, "keep"));
+        connection
+            .execute_batch("DROP TABLE library_own_tracks")
+            .unwrap();
+        drop(connection);
+        assert!(Catalog::open(&path).is_ok());
         remove_database(&path);
     }
 
