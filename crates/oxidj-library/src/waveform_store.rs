@@ -98,7 +98,7 @@ pub(crate) fn encode_peaks(peaks: &WaveformPeaks) -> Vec<u8> {
         .collect()
 }
 
-fn decode_peaks(
+pub(crate) fn decode_peaks(
     sample_rate: i64,
     samples_per_peak: i64,
     sample_count: i64,

@@ -32,6 +32,8 @@ pub enum WaveformAnalysisError {
     Analysis(AnalysisError),
     /// A catalog storage error.
     Catalog(String),
+    /// Waveform check found different usable audio, not an unavailable proof.
+    DifferentAudio(String),
 }
 
 impl std::fmt::Display for WaveformAnalysisError {
@@ -44,7 +46,7 @@ impl std::fmt::Display for WaveformAnalysisError {
             Self::UnsupportedAudio => f.write_str("unsupported audio format"),
             Self::MalformedAudio => f.write_str("corrupt or truncated audio"),
             Self::Analysis(error) => write!(f, "waveform analysis refused the audio: {error}"),
-            Self::Catalog(error) => f.write_str(error),
+            Self::Catalog(error) | Self::DifferentAudio(error) => f.write_str(error),
         }
     }
 }
@@ -52,7 +54,12 @@ impl std::fmt::Display for WaveformAnalysisError {
 impl std::error::Error for WaveformAnalysisError {}
 
 fn catalog_error(error: oxidj_library::CatalogError) -> WaveformAnalysisError {
-    WaveformAnalysisError::Catalog(error.to_string())
+    match error {
+        oxidj_library::CatalogError::DifferentAudio(reason) => {
+            WaveformAnalysisError::DifferentAudio(reason.into())
+        }
+        other => WaveformAnalysisError::Catalog(other.to_string()),
+    }
 }
 
 /// Per-track result of [`analyze_catalog_waveforms`].

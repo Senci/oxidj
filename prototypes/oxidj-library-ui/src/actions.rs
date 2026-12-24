@@ -200,7 +200,7 @@ impl LibraryApp {
         if item(ui, true, "Reload library", "F5") {
             self.reload();
             self.notice = "Library reloaded".into();
-            self.check_track_sources(
+            self.check_resized_sources(
                 &self
                     .tracks
                     .iter()
@@ -289,7 +289,7 @@ impl LibraryApp {
                 }
             }
             self.notice = "Library reloaded".into();
-            self.check_track_sources(
+            self.check_resized_sources(
                 &self
                     .tracks
                     .iter()

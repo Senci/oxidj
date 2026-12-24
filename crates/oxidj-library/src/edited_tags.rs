@@ -112,30 +112,34 @@ impl Catalog {
         let stored = tx.query_row("SELECT format_version,sample_rate,samples_per_peak,sample_count,source_sha256,peaks FROM track_waveforms WHERE track_id=?1", [id], |r| {
             Ok((r.get::<_, u32>(0)?,r.get::<_, u32>(1)?,r.get::<_, u32>(2)?,r.get::<_, i64>(3)?,r.get::<_, Vec<u8>>(4)?,r.get::<_, Vec<u8>>(5)?))
         }).optional()?;
-        let same = candidate.is_some_and(|peaks| {
-            usable_same_waveform(peaks, peaks)
-                && stored
-                    .as_ref()
-                    .is_some_and(|(version, rate, spp, count, source, blob)| {
-                        *version == WAVEFORM_FORMAT_VERSION
-                            && *rate == peaks.sample_rate()
-                            && *spp == peaks.samples_per_peak()
-                            && u64::try_from(*count).ok() == Some(peaks.sample_count())
-                            && source.as_slice() == expected.sha256
-                            && *blob == crate::waveform_store::encode_peaks(peaks)
-                    })
-        });
+        let stored_peaks = stored
+            .as_ref()
+            .and_then(|(version, rate, spp, count, source, blob)| {
+                if *version != WAVEFORM_FORMAT_VERSION || source.as_slice() != expected.sha256 {
+                    return None;
+                }
+                crate::waveform_store::decode_peaks(i64::from(*rate), i64::from(*spp), *count, blob)
+                    .ok()
+                    .filter(|p| usable_same_waveform(p, p))
+            });
+        let same = stored_peaks
+            .as_ref()
+            .is_some_and(|old| candidate.is_some_and(|new| usable_same_waveform(old, new)));
         if !same {
             let prepared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM track_hot_cues WHERE track_id=?1) OR EXISTS(SELECT 1 FROM track_grid_corrections WHERE track_id=?1)", [id], |r| r.get(0))?;
             if prepared || !allow_unprepared {
                 return Err(CatalogError::SourceCheck(if stored.is_none() {
                     "OxiDJ cannot check whether the audio changed, because this track was never analysed."
-                } else if candidate.is_none_or(|p| !usable_same_waveform(p, p)) {
-                    "OxiDJ cannot check whether the audio changed, because its waveform has no usable signal."
-                } else if prepared {
-                    "The audio in this file has changed, so its saved cues and grid were not applied."
+                } else if stored_peaks.is_none()
+                    || candidate.is_none_or(|p| !usable_same_waveform(p, p))
+                {
+                    "OxiDJ cannot check whether the audio changed, because its stored or current waveform cannot be used."
                 } else {
-                    "The audio in this file has changed. Use Analyze to update this unprepared track."
+                    return Err(CatalogError::DifferentAudio(if prepared {
+                        "The audio in this file has changed, so its saved cues and grid were not applied."
+                    } else {
+                        "The audio in this file has changed. Use Analyze to update this unprepared track."
+                    }));
                 }));
             }
         }

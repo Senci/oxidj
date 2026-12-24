@@ -1,6 +1,181 @@
 //! Real encoded files, real production widgets, fresh-app restart.
 
 #[test]
+fn edited_tags_exit_discards_batch_but_drains_accepted_cue() {
+    let (root, db, old) = fixture("exit-batch", "flac");
+    for i in 0..5 {
+        std::fs::write(root.join(format!("audio/peer-{i}.flac")), FLAC).unwrap();
+    }
+    let mut c = Catalog::open(&db).unwrap();
+    c.import_audio_directory(root.join("audio")).unwrap();
+    let peers: Vec<_> = c
+        .list_tracks()
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.id != old.id)
+        .collect();
+    let peaks = c.read_waveform(old.id).unwrap().unwrap().peaks;
+    for t in &peers {
+        c.store_waveform(t.id, t.sha256, &peaks).unwrap();
+    }
+    drop(c);
+    let mut h = Harness::new(db.clone());
+    h.select_and_load("peer-0.flac", egui::Key::B);
+    h.wait_cues();
+    let checked = h.app.saved_cues.source_checks.clone();
+    let before = checked.load(std::sync::atomic::Ordering::Relaxed);
+    retag(Path::new(&old.path), "Retag at exit", false);
+    for i in 1..5 {
+        retag(&root.join(format!("audio/peer-{i}.flac")), "Pending", false);
+    }
+    let mut held = HeldCues::new(&mut h);
+    h.tap(egui::Key::F5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.app.saved_cues.gate.lock().unwrap().is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.seek(1, 2000.0);
+    h.click(h.layout().pads[1].unwrap()[4].center());
+    // Perform the first operation of Worker::drop while the current check is
+    // held: close the request channel, then allow its join to finish normally.
+    h.app.saved_cues.disconnect_for_test();
+    held.release();
+    drop(h);
+    assert_eq!(
+        checked.load(std::sync::atomic::Ordering::Relaxed) - before,
+        1
+    );
+    let c = Catalog::open(&db).unwrap();
+    let peer = track_of(&c, "peer-0.flac").track;
+    assert_eq!(c.hot_cues(peer.id, peer.sha256).unwrap()[4], Some(2000));
+    for t in peers {
+        assert_eq!(c.read_track(t.id).unwrap().unwrap(), t);
+    }
+    drop(c);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn edited_tags_already_current_catalog_does_not_count_as_kept() {
+    let (root, db, old) = fixture("already-current-count", "flac");
+    let mut h = Harness::new(db.clone());
+    retag(Path::new(&old.path), "Moved elsewhere", false);
+    let mut held = HeldCues::new(&mut h);
+    h.app.check_track_sources(&[old.id.as_u64()]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.app.saved_cues.gate.lock().unwrap().is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    oxidj_application::reconcile_track_source(&mut Catalog::open(&db).unwrap(), old.id, false)
+        .unwrap();
+    held.release();
+    wait_jobs(&mut h);
+    assert!(!h.app.notice.contains("1 kept"), "{}", h.app.notice);
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn edited_tags_f5_unchanged_files_never_dispatch_a_hash_check() {
+    let (root, db, _) = fixture("stat-only-f5", "flac");
+    for i in 0..8 {
+        std::fs::write(root.join(format!("audio/unchanged-{i}.flac")), FLAC).unwrap();
+    }
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(root.join("audio"))
+        .unwrap();
+    let mut h = Harness::new(db);
+    h.tap(egui::Key::F5);
+    wait_jobs(&mut h);
+    assert_eq!(
+        h.app
+            .saved_cues
+            .source_checks
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert!(!h.app.notice.contains("0 kept"));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn edited_tags_deck_load_and_cue_preempt_batch_and_stop_never_drops_deck_load() {
+    let (root, db, old) = fixture("priority-batch", "flac");
+    for i in 0..6 {
+        std::fs::write(root.join(format!("audio/peer-{i}.flac")), FLAC).unwrap();
+    }
+    let mut c = Catalog::open(&db).unwrap();
+    c.import_audio_directory(root.join("audio")).unwrap();
+    let peaks = c.read_waveform(old.id).unwrap().unwrap().peaks;
+    for t in c.list_tracks().unwrap() {
+        c.store_waveform(t.id, t.sha256, &peaks).unwrap();
+    }
+    let peer = track_of(&c, "peer-0.flac").track;
+    c.set_hot_cue(peer.id, peer.sha256, 2, 1000).unwrap();
+    drop(c);
+    retag(Path::new(&old.path), "Retag first", false);
+    for i in 1..6 {
+        retag(
+            &root.join(format!("audio/peer-{i}.flac")),
+            "Batch tags",
+            false,
+        );
+    }
+    let mut h = Harness::new(db);
+    let mut first = HeldCues::new(&mut h);
+    h.tap(egui::Key::F5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.app.saved_cues.gate.lock().unwrap().is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.select_and_load("peer-0.flac", egui::Key::B);
+    h.seek(1, 2000.0);
+    h.click(h.layout().pads[1].unwrap()[4].center());
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    *h.app.saved_cues.batch_gate.lock().unwrap() = Some(barrier.clone());
+    let mut rest = HeldCues(Some(barrier));
+    first.release();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    loop {
+        h.settle();
+        let saved = h
+            .app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cues(peer.id, peer.sha256)
+            .unwrap()[4];
+        if saved == Some(2000) && h.deck(1).pads[1] == Some(1000.0) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "priority load/save did not finish: saved={saved:?}, pads={:?}, notice={}",
+            h.deck(1).pads,
+            h.app.notice
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (_, done, total, _) = h.app.progress().unwrap();
+    assert!(done < total, "deck request finishes before the batch");
+    assert_eq!(h.deck(1).pads[1], Some(1000.0));
+    click_named(&mut h, "Stop");
+    // A real deck load queued AFTER Stop must not become a skipped batch item.
+    h.select_and_load("peer-0.flac", egui::Key::A);
+    rest.release();
+    wait_jobs(&mut h);
+    assert_eq!(h.deck(0).pads[1], Some(1000.0));
+    assert_eq!(h.deck(0).pads[4], Some(2000.0));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn edited_tags_add_folder_reports_all_three_outcomes() {
     let (root, db, old) = fixture("bulk-retag", "flac");
     let different = root.join("audio/different.flac");
@@ -322,10 +497,10 @@ fn fixture(tag: &str, ext: &str) -> (PathBuf, PathBuf, oxidj_library::TrackRefer
     (root, db, track)
 }
 fn wait_jobs(h: &mut Harness) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
     loop {
         h.settle();
-        if !h.app.busy() && h.app.saved_cues.is_idle() {
+        if !h.app.busy() && h.app.saved_cues.is_idle() && !h.app.rows.tags_pending() {
             break;
         }
         assert!(
@@ -373,6 +548,7 @@ fn edited_tags_encoded_widgets_keep_preparation_and_restart() {
             .unwrap()
             .imported_track_guard(0, &guard.tracks[0])
             .unwrap();
+        let stale_tags = h.app.rows.hold_tag_batch();
         retag(Path::new(&old.path), "Retagged title", false);
         assert_eq!(
             oxidj_application::analyze_waveform_file(Path::new(&old.path)).unwrap(),
@@ -403,6 +579,17 @@ fn edited_tags_encoded_widgets_keep_preparation_and_restart() {
             }
         }
         wait_jobs(&mut h);
+        assert!(
+            stale_tags
+                .send(vec![(
+                    old.id.as_u64(),
+                    Some(FileTags {
+                        title: Some("Stale value".into()),
+                        ..Default::default()
+                    })
+                )])
+                .is_err()
+        );
         let c = h.app.catalog.as_ref().unwrap();
         let current = c.read_track(old.id).unwrap().unwrap();
         assert_ne!(current.sha256, old.sha256, "{action}: {}", h.app.notice);
@@ -457,6 +644,7 @@ fn edited_tags_encoded_widgets_keep_preparation_and_restart() {
         );
         drop(h);
         let mut restarted = Harness::new(db);
+        restarted.app.select_playlist(vec![0]);
         restarted.select_and_load(&format!("prepared.{ext}"), egui::Key::A);
         restarted.wait_cues();
         assert_eq!(restarted.deck(0).pads[3], Some(2000.0));

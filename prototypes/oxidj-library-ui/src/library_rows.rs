@@ -230,6 +230,18 @@ pub(crate) struct Rows {
     tag_job: Option<Receiver<TagBatch>>,
 }
 
+#[cfg(test)]
+impl Rows {
+    pub(crate) fn tags_pending(&self) -> bool {
+        self.tag_job.is_some()
+    }
+    pub(crate) fn hold_tag_batch(&mut self) -> std::sync::mpsc::Sender<TagBatch> {
+        let (tx, rx) = channel();
+        self.tag_job = Some(rx);
+        tx
+    }
+}
+
 impl LibraryApp {
     /// Same catalog-digest currency rule as computed BPM; no media reads.
     pub(crate) fn reload_keys(&mut self) {

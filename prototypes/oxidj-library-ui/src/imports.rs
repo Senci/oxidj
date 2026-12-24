@@ -608,7 +608,6 @@ impl LibraryApp {
         if ids.is_empty() {
             return;
         }
-        self.check_track_sources(&files);
         let cue_fence = self.saved_cues.fence();
         let path = self.db_path.clone();
         let worker_path = path.clone();
