@@ -180,7 +180,7 @@ impl LibraryApp {
             }
             let response = ui.add_enabled(on, button);
             let response = if label.starts_with("Analyze unanalyzed tracks") {
-                response.on_hover_text("Analyze available tracks missing BPM or a current key result. Saves BPM, beat grid and OxiDJ key suggestions; imported keys stay unchanged. Current results (including no confident key) are reused.")
+                response.on_hover_text("Analyze available tracks missing BPM or, without an imported key, a stored key result. Saves BPM, beat grid and OxiDJ key suggestions; imported keys stay unchanged. Unchanged audio results (including no confident key) are reused.")
             } else {
                 response
             };

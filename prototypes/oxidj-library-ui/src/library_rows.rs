@@ -87,10 +87,9 @@ impl Row {
         row.key_result = key_result.is_some();
         if row.key.as_deref().is_none_or(|k| k.trim().is_empty()) {
             row.key_suggestion = key_result.and_then(|r| r.key);
-            row.key = row
-                .key_suggestion
-                .and_then(|k| k.camelot())
-                .map(str::to_owned);
+            if let Some(label) = row.key_suggestion.and_then(|k| k.camelot()) {
+                row.key = Some(label.to_owned());
+            }
         }
         let text = |v: &Option<String>| v.clone().unwrap_or_default();
         row.search = format!(

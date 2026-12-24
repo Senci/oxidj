@@ -1,5 +1,34 @@
 # Project Status
 
+## Saved key suggestions (v31) — candidate, independent review pending
+
+Schema 14 adds source-bound `track_keys`, including completed no-confident-key
+results. Analyze saves keys independently from grids for single/bulk selections;
+Stop keeps finished tracks. Same audio and algorithm reuse recorded results.
+Imported keys remain verbatim and take precedence. Table and decks use `~4A`;
+Details and hover explain “4A, F minor. Suggested by OxiDJ, not from Rekordbox.”
+Folder playlist rows share the catalog suggestion. Search finds the displayed
+text; key sorting follows 1A, 1B through 12B, other spellings, then empty.
+
+Library reload reads all keys in one catalog query, with the same catalog-digest
+currency rule as computed BPM and no key-related media reads. Suggestions remain
+available offline and immediately after restart. Deck loads share the existing
+source check: proven changed audio hides the deck suggestion; Analyze recomputes
+changed audio. Unanalyzed includes BPM-only tracks without an imported key or
+stored result for this algorithm/catalog identity; abstentions count as done.
+XML never includes suggestions and keeps unchanged bytes; export reports their
+omission. `catalog compare-keys --db PATH` reports aggregate equal/relative/fifth/
+other/absent/unavailable/unrecognized-imported counts without catalog writes or
+identifying text. It requires a closed current-schema checkpointed catalog.
+
+Focused actual-egui evidence: 7 passed; comparison CLI and byte-identical XML:
+1 passed; `cargo xtask ci` exit 0, `layers=ok fmt=ok clippy=ok check=ok [all pass]`.
+Final-tree full-gate result is recorded in the handoff commit and task
+`t_26d26dbc`; review pending. [Evidence/runbook](../docs/milestones/v31-saved-keys/README.md).
+Lead captures (`night.png`, `day.png`) and real-music accuracy judgement are
+pending, not worker prerequisites. No estimator tuning, push, merge, install,
+real-library access or new vendor/hardware qualification is claimed.
+
 ## Folder tracks in playlists (v30) — independently approved
 
 `feature/folder-tracks-playlists-v30`, task `t_5688ed1a`: folder-only catalogs

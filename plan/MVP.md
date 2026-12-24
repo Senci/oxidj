@@ -2,6 +2,25 @@
 
 Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
 
+## Saved key suggestions v31 — candidate, independent review pending
+
+Schema 14 persists source/algorithm-bound keys and no-confident-key results.
+Single/bulk Analyze saves grids and keys independently; Stop keeps completed
+work and unchanged sources reuse results. Imported keys take precedence without
+mutation. `~Camelot` suggestions appear in library, folder playlists and decks;
+Details/hover give the full key name and attribution. Musical sorting and search
+include suggestions. Reload uses one catalog-only query (same currency rule as
+computed BPM); offline/restart display needs no audio hash worker. The existing
+real deck-load digest check hides proven changed-audio suggestions; Analyze
+recomputes them. BPM-only libraries catch up through Unanalyzed. Suggestions
+remain local: XML bytes are unchanged and omissions counted. The aggregate-only
+no-write `catalog compare-keys --db PATH` uses a closed checkpointed catalog.
+Seven focused production-widget tests and the CLI byte/no-write regression pass;
+Tier 1 passed; final full-gate evidence belongs to the handoff commit/card.
+Lead captures, real-music judgement and independent review remain pending.
+[Evidence and report instructions](../docs/milestones/v31-saved-keys/README.md).
+No estimator tuning or new vendor/hardware qualification; no publication/install.
+
 ## Folder playlists v30 — independently approved
 
 Folder-only libraries can now create root/nested playlists and mix folder and
