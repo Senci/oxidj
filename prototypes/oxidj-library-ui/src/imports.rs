@@ -560,7 +560,9 @@ impl LibraryApp {
             .catalog
             .iter()
             .filter(|row| {
-                row.bpm.is_none() && row.availability == Some(TrackAvailability::Available)
+                (row.bpm.is_none()
+                    || (row.key.as_deref().is_none_or(|k| k.trim().is_empty()) && !row.key_result))
+                    && row.availability == Some(TrackAvailability::Available)
             })
             .filter_map(|row| row.id)
             .collect()
@@ -587,6 +589,8 @@ impl LibraryApp {
         let (tx, rx) = channel();
         #[cfg(test)]
         let gate = self.tempo_gate.take();
+        #[cfg(test)]
+        let step_gate = self.tempo_step_gate.take();
         let worker = std::thread::Builder::new()
             .name("oxidj-tempo-analysis".into())
             .spawn(move || {
@@ -615,6 +619,12 @@ impl LibraryApp {
                         }
                     }
                     progress.done.fetch_add(1, Ordering::Relaxed);
+                    #[cfg(test)]
+                    if progress.done.load(Ordering::Relaxed) == 1
+                        && let Some(gate) = &step_gate
+                    {
+                        gate.wait();
+                    }
                 }
                 let _ = tx.send(Ok(all));
             });
@@ -663,6 +673,14 @@ impl LibraryApp {
                 if report.failed() > 0 {
                     text += &format!(", {} failed", report.failed());
                 }
+                text += &format!(
+                    ", {} OxiDJ key suggestions, {} without a confident key",
+                    report.keys_found(),
+                    report.keys_absent()
+                );
+                if report.keys_failed() > 0 {
+                    text += &format!(", {} key analyses failed", report.keys_failed());
+                }
                 text
             }
         };
@@ -679,7 +697,10 @@ impl LibraryApp {
             None => "Beat grid outcome unavailable".to_owned(),
         };
         let key = match report.keys.first().map(|(_, r)| r) {
-            Some(Ok(Some(key))) => format!("Key suggestion: {key}"),
+            Some(Ok(Some(key))) => format!(
+                "OxiDJ key suggestion: {} ({key})",
+                key.camelot().unwrap_or("—")
+            ),
             Some(Ok(None)) => "No confident key suggestion".to_owned(),
             Some(Err(error)) => format!("Key analysis failed: {error}"),
             None => "Key outcome unavailable".to_owned(),
@@ -975,6 +996,12 @@ impl LibraryApp {
                     report.counts.playlists,
                     report.counts.memberships,
                 );
+                if report.key_suggestions_not_exported > 0 {
+                    self.notice += &format!(
+                        " {} OxiDJ key suggestions kept local, not exported.",
+                        report.key_suggestions_not_exported
+                    );
+                }
                 if report.export_device_unknown {
                     self.notice +=
                         " The exported drive could not be determined; folder tracks were left out.";

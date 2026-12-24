@@ -9,6 +9,7 @@
 //! tests (unit, integration, and doctest). Serialization lives in storage /
 //! adapter crates, not here.
 
+pub mod key;
 pub mod publish;
 pub mod step_tempo;
 pub mod tempo;

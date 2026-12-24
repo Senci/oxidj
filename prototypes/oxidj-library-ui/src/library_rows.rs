@@ -15,6 +15,8 @@ pub(crate) struct Row {
     pub(crate) album: Option<String>,
     pub(crate) genre: Option<String>,
     pub(crate) key: Option<String>,
+    pub(crate) key_suggestion: Option<oxidj_core::key::Key>,
+    pub(crate) key_result: bool,
     pub(crate) bpm: Option<f64>,
     /// `bpm` is OxiDJ's own estimate, not imported.
     pub(crate) computed: bool,
@@ -39,6 +41,7 @@ impl Row {
         imported: Option<(usize, &LibraryNavigationTrack)>,
         tags: Option<&FileTags>,
         tempo: Option<f64>,
+        key_result: Option<&oxidj_library::StoredKey>,
     ) -> Self {
         let mut row = Self::default();
         if let Some(file) = file {
@@ -81,6 +84,13 @@ impl Row {
         if row.title.trim().is_empty() {
             row.title = row.filename.clone();
         }
+        row.key_result = key_result.is_some();
+        if row.key.as_deref().is_none_or(|k| k.trim().is_empty()) {
+            row.key_suggestion = key_result.and_then(|r| r.key);
+            if let Some(label) = row.key_suggestion.and_then(|k| k.camelot()) {
+                row.key = Some(label.to_owned());
+            }
+        }
         let text = |v: &Option<String>| v.clone().unwrap_or_default();
         row.search = format!(
             "{}\n{}\n{}\n{}\n{}\n{}",
@@ -88,7 +98,7 @@ impl Row {
             text(&row.artist),
             text(&row.album),
             text(&row.genre),
-            text(&row.key),
+            row.cell(4),
             row.path
         )
         .to_lowercase();
@@ -117,7 +127,13 @@ impl Row {
             3 => self.bpm.map_or("—".into(), |bpm| {
                 format!("{}{bpm:.2}", if self.computed { "~" } else { "" })
             }),
-            4 => text(&self.key),
+            4 => {
+                if self.key_suggestion.is_some() {
+                    format!("~{}", text(&self.key))
+                } else {
+                    text(&self.key)
+                }
+            }
             5 => self.duration.map_or("—".into(), view::format_duration),
             6 => text(&self.genre),
             7 => self.format.clone(),
@@ -149,7 +165,15 @@ impl Row {
             1 => text(opt(&self.artist), opt(&other.artist)),
             2 => text(opt(&self.album), opt(&other.album)),
             3 => number(self.bpm, other.bpm),
-            4 => text(opt(&self.key), opt(&other.key)),
+            4 => {
+                let a = key_order(opt(&self.key));
+                let b = key_order(opt(&other.key));
+                if a.0 != b.0 {
+                    (true, a.0.cmp(&b.0))
+                } else {
+                    (false, (a.1, a.2).cmp(&(b.1, b.2)))
+                }
+            }
             5 => number(self.duration, other.duration),
             6 => text(opt(&self.genre), opt(&other.genre)),
             7 => text(&self.format, &other.format),
@@ -166,6 +190,27 @@ impl Row {
     }
 }
 
+// Camelot labels sort on the wheel, then other spellings, then empty.
+fn key_order(s: &str) -> (u8, u8, String) {
+    if s.trim().is_empty() {
+        return (2, 0, String::new());
+    }
+    let label = s.trim().to_uppercase();
+    if let Some(n) = label
+        .strip_suffix('A')
+        .or_else(|| label.strip_suffix('B'))
+        .and_then(|n| n.parse::<u8>().ok())
+        .filter(|n| (1..=12).contains(n))
+    {
+        return (
+            0,
+            (n - 1) * 2 + u8::from(label.ends_with('B')),
+            String::new(),
+        );
+    }
+    (1, 0, s.to_lowercase())
+}
+
 const _: () = assert!(COLUMNS == 12);
 
 type TagBatch = Vec<(u64, Option<FileTags>)>;
@@ -180,10 +225,25 @@ pub(crate) struct Rows {
     /// Bumped whenever the rows change.
     pub(crate) generation: u64,
     tags: HashMap<u64, Option<FileTags>>,
+    keys: HashMap<u64, oxidj_library::StoredKey>,
     tag_job: Option<Receiver<TagBatch>>,
 }
 
 impl LibraryApp {
+    /// Same catalog-digest currency rule as computed BPM; no media reads.
+    pub(crate) fn reload_keys(&mut self) {
+        self.rows.keys = self
+            .catalog
+            .as_ref()
+            .ok()
+            .and_then(|db| db.track_keys().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, key)| key.algorithm == oxidj_application::KEY_ALGORITHM)
+            .map(|(id, key)| (id.as_u64(), key))
+            .collect();
+    }
+
     /// Rebuild the rows after a catalog reload and queue unread file tags.
     pub(crate) fn rebuild_rows(&mut self) {
         let none: &[LibraryNavigationTrack] = &[];
@@ -211,6 +271,7 @@ impl LibraryApp {
                 link,
                 self.rows.tags.get(&id.as_u64()).and_then(Option::as_ref),
                 tempos.get(&id).map(|t| t.0),
+                self.rows.keys.get(&id.as_u64()),
             ));
         }
         self.rows.imported.clear();
@@ -220,9 +281,13 @@ impl LibraryApp {
                 _ => None,
             };
             let tempo = file.and_then(|f| tempos.get(&f.track.id)).map(|t| t.0);
-            self.rows
-                .imported
-                .push(Row::new(file, Some((position, track)), None, tempo));
+            self.rows.imported.push(Row::new(
+                file,
+                Some((position, track)),
+                None,
+                tempo,
+                file.and_then(|f| self.rows.keys.get(&f.track.id.as_u64())),
+            ));
         }
         self.rows.generation += 1;
         self.start_tag_job();

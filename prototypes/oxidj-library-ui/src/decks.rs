@@ -232,6 +232,7 @@ pub(crate) struct DeckTrack {
     pub(crate) computed_bpm: Option<f64>,
     pub(crate) computed: Result<Option<crate::track_waveform::ComputedTempo>, String>,
     pub(crate) source_sha256: [u8; 32],
+    pub(crate) key_suggestion: Option<oxidj_core::key::Key>,
 }
 
 impl DeckTrack {
@@ -285,6 +286,7 @@ impl DeckTrack {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             key: None,
+            key_suggestion: None,
             path: PathBuf::from(&item.track.path),
             duration_ms,
             peaks,
@@ -309,7 +311,8 @@ impl DeckTrack {
             Some(artist) if !artist.is_empty() => format!("{} – {artist}", row.title),
             _ => row.title.clone(),
         };
-        self.key = row.key.clone();
+        self.key = row.key.as_ref().map(|_| row.cell(4));
+        self.key_suggestion = row.key_suggestion;
     }
 
     /// The fit when the grid is constant for its source: what SYNC and the
@@ -3356,7 +3359,7 @@ impl LibraryApp {
             layout.sync[d] = Some(sync_r);
             layout.key_lock[d] = Some(lock_r);
             let key = deck.track.as_ref().and_then(|t| t.key.as_deref());
-            let key: String = key.unwrap_or("—").chars().take(6).collect();
+            let key: String = key.unwrap_or("—").to_owned();
             let remaining = deck
                 .track
                 .as_ref()
@@ -3375,11 +3378,43 @@ impl LibraryApp {
             let time_g = small(remaining, tokens.text);
             let mut key_g = small(format!("KEY {key}"), tokens.muted_text);
             if !grid.tall && key_g.size().x + 4.0 + time_g.size().x > PITCH_W {
-                key_g = small(key, tokens.muted_text);
+                key_g = small(key.clone(), tokens.muted_text);
             }
+            let key_width = if grid.tall {
+                PITCH_W
+            } else {
+                (PITCH_W - time_g.size().x - 4.0).max(0.0)
+            };
+            let mut key_job = egui::text::LayoutJob::simple_singleline(
+                key_g.job.text.clone(),
+                crate::theme::small_font(),
+                tokens.muted_text,
+            );
+            key_job.wrap.max_width = key_width;
+            key_job.wrap.max_rows = 1;
+            key_job.wrap.break_anywhere = true;
+            key_job.break_on_newline = false;
+            key_g = ui.painter().layout_job(key_job);
             let info = sync_r.bottom() + spare;
+            let key_region = Rect::from_min_size(pos2(pitch_left, info), vec2(key_width, line));
+            let key_tip = if let Some(suggestion) =
+                deck.track.as_ref().and_then(|track| track.key_suggestion)
+            {
+                format!(
+                    "{}, {suggestion}. Suggested by OxiDJ, not from Rekordbox.",
+                    suggestion.camelot().unwrap_or("—")
+                )
+            } else {
+                key
+            };
+            ui.interact(
+                key_region,
+                ui.scope_id().with(("deck-key", d)),
+                Sense::hover(),
+            )
+            .on_hover_text(key_tip);
             let time_y = if grid.tall { info + line } else { info };
-            ui.painter()
+            ui.painter_at(key_region)
                 .galley(pos2(pitch_left, info), key_g, tokens.muted_text);
             let time_x = if grid.tall {
                 pitch_left

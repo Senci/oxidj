@@ -1560,7 +1560,10 @@ fn pdb_imported_library_audio_is_analyzed_and_grid_persisted() {
     let output = stdout(&analyze);
     assert_eq!(analyze.status.code(), Some(0), "{output}");
     assert!(output.contains("Analyzed: 1"), "{output}");
-    assert!(output.contains("Key\t1\tMajor(0)"), "{output}");
+    assert!(
+        output.contains("Key\t1\t8B (OxiDJ suggestion; C major)"),
+        "{output}"
+    );
     assert!(output.contains("UnavailableLibraryAudio: 2"), "{output}");
     let db = oxidj_library::Catalog::open(&catalog).unwrap();
     let imported = db.library_snapshot().unwrap();

@@ -104,6 +104,21 @@ impl TempoReport {
     pub fn no_grid(&self) -> usize {
         self.count(Some(TempoOutcome::NoGrid))
     }
+    pub fn keys_found(&self) -> usize {
+        self.keys
+            .iter()
+            .filter(|(_, r)| matches!(r, Ok(Some(_))))
+            .count()
+    }
+    pub fn keys_absent(&self) -> usize {
+        self.keys
+            .iter()
+            .filter(|(_, r)| matches!(r, Ok(None)))
+            .count()
+    }
+    pub fn keys_failed(&self) -> usize {
+        self.keys.iter().filter(|(_, r)| r.is_err()).count()
+    }
     pub fn failed(&self) -> usize {
         self.count(None)
     }
@@ -209,6 +224,36 @@ pub fn analyze_key_file(path: &Path) -> Result<Option<Key>, TempoAnalysisError> 
         .finish())
 }
 
+/// Identifies the unchanged estimator implementation, not its display notation.
+pub const KEY_ALGORITHM: &str = "oxidj-chroma-ks-2";
+
+fn analyze_track_key_with(
+    catalog: &mut Catalog,
+    id: TrackId,
+    decode: impl FnOnce(&Path) -> Result<Option<Key>, TempoAnalysisError>,
+) -> Result<Option<Key>, TempoAnalysisError> {
+    let track = catalog
+        .read_track(id)
+        .map_err(catalog_error)?
+        .ok_or(TempoAnalysisError::UnknownTrack)?;
+    let path = Path::new(&track.path);
+    let digest = source_digest(path)?;
+    if let Some(saved) = catalog.track_key(id).map_err(catalog_error)?
+        && saved.algorithm == KEY_ALGORITHM
+        && saved.source_sha256 == digest
+    {
+        return Ok(saved.key);
+    }
+    let key = decode(path)?;
+    if source_digest(path)? != digest {
+        return Err(TempoAnalysisError::SourceChanged);
+    }
+    catalog
+        .store_track_key(id, digest, KEY_ALGORITHM, key)
+        .map_err(catalog_error)?;
+    Ok(key)
+}
+
 fn source_digest(path: &Path) -> Result<[u8; 32], TempoAnalysisError> {
     oxidj_library::file_sha256(path)
         .map(|(digest, _)| digest)
@@ -312,20 +357,10 @@ pub fn analyze_catalog_tempo(
     let keys = ids
         .iter()
         .map(|id| {
-            let result = catalog
-                .read_track(*id)
-                .map_err(catalog_error)
-                .and_then(|track| {
-                    let track = track.ok_or(TempoAnalysisError::UnknownTrack)?;
-                    let path = Path::new(&track.path);
-                    let before = source_digest(path)?;
-                    let key = analyze_key_file(path)?;
-                    if source_digest(path)? != before {
-                        return Err(TempoAnalysisError::SourceChanged);
-                    }
-                    Ok(key)
-                });
-            (*id, result)
+            (
+                *id,
+                analyze_track_key_with(&mut catalog, *id, analyze_key_file),
+            )
         })
         .collect();
     let outcomes = ids
@@ -347,7 +382,7 @@ mod tests {
     const SECONDS: f64 = 30.0;
     const T0: f64 = 0.3;
 
-    fn scratch() -> std::path::PathBuf {
+    pub(super) fn scratch() -> std::path::PathBuf {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -359,7 +394,7 @@ mod tests {
     }
 
     /// 16-bit mono WAV of a kick+click track at `bpm` (silence when `bpm` is 0).
-    fn click_wav(bpm: f64) -> Vec<u8> {
+    pub(super) fn click_wav(bpm: f64) -> Vec<u8> {
         let n = (SECONDS * f64::from(RATE)) as usize;
         let mut out = vec![0.0f64; n];
         if bpm > 0.0 {
@@ -546,6 +581,58 @@ mod tests {
             Err(TempoAnalysisError::MissingCatalog)
         );
         assert!(!root.join("absent.sqlite").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+#[cfg(test)]
+mod saved_key_tests {
+    use super::*;
+    #[test]
+    fn cached_abstention_skips_decoder_and_changed_source_recomputes() {
+        let root = super::tests::scratch();
+        let audio = root.join("audio");
+        std::fs::create_dir(&audio).unwrap();
+        let file = audio.join("silent.wav");
+        std::fs::write(&file, super::tests::click_wav(0.0)).unwrap();
+        let db = root.join("catalog.sqlite");
+        let mut c = Catalog::open(&db).unwrap();
+        c.import_audio_directory(&audio).unwrap();
+        let id = c.list_tracks().unwrap()[0].id;
+        let report = analyze_catalog_tempo(&db, Some(id), DEFAULT_TEMPO_RANGE).unwrap();
+        assert_eq!(report.keys, vec![(id, Ok(None))]);
+        assert!(
+            c.track_key(id).unwrap().is_some(),
+            "abstention must be persisted"
+        );
+        assert_eq!(
+            analyze_track_key_with(&mut c, id, |_| panic!("current key must not decode")),
+            Ok(None)
+        );
+        let mut changed = std::fs::read(&file).unwrap();
+        changed.extend(b"different bytes");
+        std::fs::write(&file, changed).unwrap();
+        let mut decoded = false;
+        assert_eq!(
+            analyze_track_key_with(&mut c, id, |_| {
+                decoded = true;
+                Ok(Some(Key::Minor(5)))
+            }),
+            Ok(Some(Key::Minor(5)))
+        );
+        assert!(decoded);
+        assert_eq!(
+            c.track_key(id).unwrap().unwrap().source_sha256,
+            source_digest(&file).unwrap()
+        );
+        c.store_track_key(id, source_digest(&file).unwrap(), "obsolete", None)
+            .unwrap();
+        let mut decoded = false;
+        analyze_track_key_with(&mut c, id, |_| {
+            decoded = true;
+            Ok(None)
+        })
+        .unwrap();
+        assert!(decoded);
         let _ = std::fs::remove_dir_all(root);
     }
 }

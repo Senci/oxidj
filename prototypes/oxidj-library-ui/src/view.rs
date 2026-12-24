@@ -1209,7 +1209,14 @@ impl LibraryApp {
         if !row.computed {
             facts.push(("BPM", row.cell(3)));
         }
-        facts.push(("Imported key", dash(&row.key)));
+        if let Some(key) = row.key_suggestion {
+            facts.push((
+                "OxiDJ key suggestion",
+                format!("{}, {key}", key.camelot().unwrap_or("—")),
+            ));
+        } else {
+            facts.push(("Imported key", dash(&row.key)));
+        }
         facts.push(("Duration", row.cell(5)));
         // B2c: computed BPM (OxiDJ analysis), only when a current grid is stored.
         let tempo = item.as_ref().and_then(|item| {
@@ -1410,8 +1417,13 @@ fn facts_grid(
                 ui.label(egui::RichText::new(*key).color(tokens.muted_text));
                 // Truncated, not wrapped: row heights must not depend on the
                 // (resizable) panel width or rows overlap.
+                let tip = if *key == "OxiDJ key suggestion" {
+                    format!("{value}. Suggested by OxiDJ, not from Rekordbox.")
+                } else {
+                    value.clone()
+                };
                 ui.add(egui::Label::new(value).truncate())
-                    .on_hover_text(value);
+                    .on_hover_text(tip);
                 ui.end_row();
             }
             more(ui);

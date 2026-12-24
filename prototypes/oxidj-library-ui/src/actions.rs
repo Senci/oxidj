@@ -178,7 +178,13 @@ impl LibraryApp {
             if !key.is_empty() {
                 button = button.shortcut_text(key);
             }
-            let clicked = ui.add_enabled(on, button).clicked();
+            let response = ui.add_enabled(on, button);
+            let response = if label.starts_with("Analyze unanalyzed tracks") {
+                response.on_hover_text("Analyze available tracks missing BPM or, without an imported key, a stored key result. Saves BPM, beat grid and OxiDJ key suggestions; imported keys stay unchanged. Unchanged audio results (including no confident key) are reused.")
+            } else {
+                response
+            };
+            let clicked = response.clicked();
             close |= clicked;
             clicked
         };
@@ -187,7 +193,7 @@ impl LibraryApp {
             self.open_import_dialog();
         }
         let waiting = self.unanalyzed();
-        let label = format!("Analyze tracks without BPM ({})", waiting.len());
+        let label = format!("Analyze unanalyzed tracks ({})", waiting.len());
         if item(ui, idle && !waiting.is_empty(), &label, "") {
             self.start_tempo(waiting);
         }

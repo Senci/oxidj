@@ -195,6 +195,9 @@ pub struct LibraryExportReport {
     pub left_out_tracks: Vec<String>,
     /// A drive was requested but no single export device could be established.
     pub export_device_unknown: bool,
+    /// Stored confident suggestions associated with exported tracks. Local-only:
+    /// this count never changes the serialized XML and does not read media.
+    pub key_suggestions_not_exported: usize,
 }
 
 /// Below this analyser confidence a computed grid is not exported; the same
@@ -1586,6 +1589,20 @@ pub fn export_library_xml(
     let opened =
         Catalog::open_read_only(catalog).map_err(|e| LibraryWorkflowError(e.to_string()))?;
     let (mut snapshot, own_positions, order) = export_snapshot(&opened)?;
+    let links = opened
+        .library_positions()
+        .map_err(|e| LibraryWorkflowError(e.to_string()))?;
+    let mut suggestions = HashSet::new();
+    for (id, position) in links {
+        if let Some(saved) = opened
+            .track_key(id)
+            .map_err(|e| LibraryWorkflowError(e.to_string()))?
+            && saved.algorithm == crate::tempo::KEY_ALGORITHM
+            && saved.key.is_some()
+        {
+            suggestions.insert(position);
+        }
+    }
     let root = if own_positions.is_empty() {
         None
     } else {
@@ -1637,6 +1654,11 @@ pub fn export_library_xml(
             own_tracks.push((new_position + 1, location.clone()));
         }
     }
+    let key_suggestions_not_exported = order
+        .iter()
+        .enumerate()
+        .filter(|(new, old)| !omitted.contains(new) && suggestions.contains(old))
+        .count();
     omit_export_tracks(&mut snapshot, &omitted);
     let zero_duration_tracks = snapshot
         .tracks
@@ -1663,6 +1685,7 @@ pub fn export_library_xml(
         own_tracks,
         left_out_tracks,
         export_device_unknown: drive.is_some() && !own_positions.is_empty() && root.is_none(),
+        key_suggestions_not_exported,
     })
 }
 
