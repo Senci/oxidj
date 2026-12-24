@@ -1533,13 +1533,17 @@ impl Catalog {
             [],
             |row| row.get(0),
         )?;
-        if own_tracks {
+        let nodes: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM library_nodes)", [], |row| {
+                row.get(0)
+            })?;
+        if own_tracks && nodes {
             return Err(CatalogError::InvalidRecord(
                 "catalog already contains folder-track playlists; import into a new catalog",
             ));
         }
         let existing: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM library_tracks) OR EXISTS(SELECT 1 FROM library_nodes)",
+            "SELECT EXISTS(SELECT 1 FROM library_tracks WHERE position NOT IN (SELECT track_position FROM library_own_tracks)) OR EXISTS(SELECT 1 FROM library_nodes)",
             [],
             |row| row.get(0),
         )?;
@@ -1547,6 +1551,12 @@ impl Catalog {
             return Err(CatalogError::InvalidRecord(
                 "catalog already holds an imported library",
             ));
+        }
+        if own_tracks {
+            // No nodes and no imported rows remain. Reclaim only materialized
+            // metadata, inside this import's transaction; catalog tracks, audio
+            // facts, analysis, cues and corrections are deliberately untouched.
+            tx.execute_batch("DELETE FROM library_beats; DELETE FROM library_cues; DELETE FROM library_vendor_waveforms; DELETE FROM library_own_tracks; DELETE FROM library_tracks;")?;
         }
         for (position, track) in snapshot.tracks.iter().enumerate() {
             tx.execute(
@@ -2531,6 +2541,55 @@ mod tests {
             .query_row("SELECT count(*) FROM library_own_tracks", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn import_reclaims_only_orphan_own_rows_and_rolls_back_cleanup_on_failure() {
+        let path = path();
+        let mut catalog = Catalog::open(&path).unwrap();
+        let id = catalog
+            .insert_track("own", "/synthetic/Own.wav", [1; 32], 1)
+            .unwrap()
+            .id;
+        let own = crate::PlaylistTrack::Catalog {
+            id,
+            sha256: [1; 32],
+            metadata: Default::default(),
+        };
+        let guard = catalog
+            .create_playlist_with_tracks("Mine", &[own], None)
+            .unwrap();
+        let track = catalog
+            .imported_track_guard(0, &catalog.library_navigation().unwrap().tracks[0])
+            .unwrap();
+        catalog.undo_playlist_creation(&guard, &[track]).unwrap();
+        let before = catalog.library_snapshot().unwrap();
+        let tracks = catalog.list_tracks().unwrap();
+        catalog.connection.execute_batch("CREATE TRIGGER fail_import BEFORE INSERT ON library_tracks BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
+        assert!(catalog.import_library(&snapshot()).is_err());
+        assert_eq!(catalog.library_snapshot().unwrap(), before);
+        assert_eq!(catalog.own_track_ids().unwrap().get(&0), Some(&id));
+        catalog
+            .connection
+            .execute_batch("DROP TRIGGER fail_import;")
+            .unwrap();
+        catalog.import_library(&snapshot()).unwrap();
+        assert_eq!(catalog.library_snapshot().unwrap(), snapshot());
+        assert!(catalog.own_track_ids().unwrap().is_empty());
+        assert_eq!(catalog.list_tracks().unwrap(), tracks);
+    }
+
+    #[test]
+    fn empty_folder_blocks_import_without_an_own_track() {
+        let path = path();
+        let mut catalog = Catalog::open(&path).unwrap();
+        catalog
+            .connection
+            .execute_batch("INSERT INTO library_nodes VALUES(1,NULL,0,'Keep me',1);")
+            .unwrap();
+        let before = catalog.library_snapshot().unwrap();
+        assert!(catalog.import_library(&snapshot()).is_err());
+        assert_eq!(catalog.library_snapshot().unwrap(), before);
     }
 
     #[test]
