@@ -23,7 +23,7 @@ pub const ZOOM_BARS: [usize; 4] = [1, 2, 4, 8];
 /// Window title (also its AccessKit name).
 pub const WINDOW_TITLE: &str = "Settings";
 /// Read-only shortcut list shown in the Keyboard group.
-pub const SHORTCUTS: [(&str, &str); 28] = [
+pub const SHORTCUTS: [(&str, &str); 29] = [
     ("Ctrl+O", "Add music"),
     ("Ctrl+F", "Search (Enter selects the first result)"),
     ("↑ ↓ Home End", "Move through the tracks (Shift extends)"),
@@ -42,6 +42,10 @@ pub const SHORTCUTS: [(&str, &str); 28] = [
     ("Q / P", "Cue deck A / deck B (standard mode)"),
     ("Z X / N M", "Cue, play deck A / B (Simple DJ keys)"),
     ("1 – 8", "Hot-cue pads of the active deck"),
+    (
+        "Shift+1 – 8 / Shift-click",
+        "Clear a session hot cue (imported cues are read-only)",
+    ),
     ("+ / −, wheel", "Zoom the deck waveform (1–8 bars)"),
     ("Ctrl+B", "Show or hide Library"),
     ("Ctrl+I", "Show or hide Details"),

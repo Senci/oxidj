@@ -1696,6 +1696,48 @@ fn deck_palettes_are_warm_and_cool_with_contrast_in_both_themes() {
 }
 
 #[test]
+fn shift_click_clears_session_pad_but_preserves_imported_cue() {
+    let (root, mut h) = fresh("shift-click-pad", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.seek(0, 5_000.0);
+    h.tap(egui::Key::Num4);
+    for (index, expected) in [(3, None), (0, Some(2_000.0))] {
+        let pos = h.layout().pads[0].unwrap()[index].center();
+        let event = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        h.frame_with(
+            vec![egui::Event::PointerMoved(pos), event(true)],
+            egui::Modifiers::SHIFT,
+        );
+        h.frame_with(vec![event(false)], egui::Modifiers::SHIFT);
+        assert_eq!(h.deck(0).pads[index], expected);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn right_click_menu_clears_session_pad() {
+    let (root, mut h) = fresh("menu-clear-pad", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.seek(0, 5_000.0);
+    h.tap(egui::Key::Num4);
+    let pad = h.layout().pads[0].unwrap()[3].center();
+    let out = h.press(pad, egui::PointerButton::Secondary);
+    let menu = texts(&out)
+        .into_iter()
+        .find(|(text, _)| text == "Clear hot cue")
+        .unwrap()
+        .1;
+    h.click(menu.center());
+    assert_eq!(h.deck(0).pads[3], None);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn shift_number_clears_session_pad_but_not_imported_cue() {
     let (root, mut h) = fresh("shift-clear-pad", 20.0);
     h.select_and_load("a-120.wav", egui::Key::A);

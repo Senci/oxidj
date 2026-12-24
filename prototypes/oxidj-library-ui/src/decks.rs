@@ -3018,9 +3018,35 @@ impl LibraryApp {
                     "Deck {letter} hot cue {n} ({})",
                     if set { "set" } else { "empty" }
                 );
-                if pad_button(ui, r, n, set, colour, loaded, &name, tokens).clicked() {
-                    deck.pad(p);
+                let imported = deck.track.as_ref().and_then(|t| t.hot_cue(n)).is_some();
+                let tip = if imported {
+                    "Imported hot cue (read-only); click to jump"
+                } else if set {
+                    "Session hot cue; click to jump, Shift-click or right-click to clear"
+                } else {
+                    "Empty hot cue; click to set for this session"
+                };
+                let response =
+                    pad_button(ui, r, n, set, colour, loaded, &name, tokens).on_hover_text(tip);
+                if response.clicked() {
+                    if ui.input(|i| i.modifiers.shift) {
+                        deck.clear_pad(p);
+                    } else {
+                        deck.pad(p);
+                    }
                 }
+                response.context_menu(|ui| {
+                    if ui
+                        .add_enabled(
+                            loaded && set && !imported,
+                            egui::Button::new("Clear hot cue"),
+                        )
+                        .clicked()
+                    {
+                        deck.clear_pad(p);
+                        ui.close();
+                    }
+                });
             }
             layout.pads[d] = (!deck.grid_open).then_some(grid.pads);
             // GRID shows the grid corrections in place of this deck's pads.
