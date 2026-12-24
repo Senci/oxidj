@@ -1101,6 +1101,7 @@ fn add_music_uses_the_typed_folder_or_none() {
     assert!(texts(&out).iter().any(|(t, _)| t == "new.wav"));
     shell.click(find(&nodes(&out), "Add this folder").2.center());
     assert_eq!(shell.app.import_root, wanted.display().to_string());
+    wait_import(&mut shell);
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }
