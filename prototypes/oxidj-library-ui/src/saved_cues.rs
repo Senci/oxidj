@@ -132,7 +132,7 @@ fn source_catalog(key: &Key, readonly: bool) -> Result<(Catalog, TrackId), Strin
     Ok((catalog, id))
 }
 
-fn execute(request: Request) -> Reply {
+fn execute(request: Request, rejected: &mut std::collections::HashSet<Key>) -> Reply {
     match request {
         Request::Load(key, order) => {
             let result = (|| {
@@ -145,11 +145,21 @@ fn execute(request: Request) -> Reply {
                 }
                 Ok(pads)
             })();
+            match &result {
+                Ok(_) => { rejected.remove(&key); }
+                Err(error) if error == "audio source changed; reimport before saving cues" => { rejected.insert(key.clone()); }
+                Err(_) => {}
+            }
             Reply::Loaded(key, order, result)
         }
         Request::Change(key, slot, value) => {
             let result = (|| {
-                let (mut catalog, id) = source_catalog(&key, false)?;
+                if rejected.contains(&key) {
+                    return Err("audio source changed; reimport before saving cues".into());
+                }
+                if !key.db.is_file() { return Err("catalog is missing".into()); }
+                let mut catalog = Catalog::open(&key.db).map_err(|e| e.to_string())?;
+                let id = TrackId::new(key.id).map_err(|e| e.to_string())?;
                 match value {
                     Some(ms) => catalog.set_hot_cue(id, key.source, (slot + 1) as u8, ms),
                     None => catalog
@@ -192,6 +202,7 @@ impl SavedCues {
             let join = std::thread::Builder::new()
                 .name("oxidj-saved-cues".into())
                 .spawn(move || {
+                    let mut rejected = std::collections::HashSet::new();
                     for request in requests {
                         #[cfg(test)]
                         {
@@ -201,7 +212,7 @@ impl SavedCues {
                             }
                         }
                         // Keep draining accepted writes even if the UI has closed.
-                        let _ = replies.send(execute(request));
+                        let _ = replies.send(execute(request, &mut rejected));
                     }
                 })
                 .map_err(|e| e.to_string())?;

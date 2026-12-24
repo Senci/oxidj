@@ -1823,6 +1823,24 @@ fn saved_cues_clear_ctrl_z_restores_real_pad_and_preserves_playlist_undo() {
 }
 
 #[test]
+fn saved_cues_writes_survive_source_removal_after_load() {
+    let (root, mut h) = fresh("saved-cue-unplugged", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    let track = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+    std::fs::remove_file(&track.path).unwrap();
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    assert_eq!(h.app.catalog.as_ref().unwrap().hot_cue(track.id, track.sha256, 4).unwrap(), Some(5_000));
+    h.clear_pad_menu(0, 3);
+    h.wait_cues();
+    assert_eq!(h.app.catalog.as_ref().unwrap().hot_cue(track.id, track.sha256, 4).unwrap(), None);
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn saved_cues_undo_after_track_replacement_never_undoes_playlist() {
     let (root, mut h) = fresh("saved-cue-undo-replacement", 20.0);
     let catalog = h.app.catalog.as_mut().unwrap();
@@ -2088,21 +2106,14 @@ fn saved_cues_hash_mismatch_refuses_restore_and_write_without_losing_session_edi
     h.click(h.layout().pads[0].unwrap()[4].center());
     h.wait_cues();
     assert_eq!(h.deck(0).pads[4], Some(7_000.0));
-    assert!(
-        h.deck(0)
-            .saved_cues
-            .note
-            .as_deref()
-            .unwrap()
-            .contains("audio source changed")
-    );
+    // A changed file is detected on the next load, not by each write.
     let catalog = Catalog::open(&db).unwrap();
     let track = track_of(&catalog, "a-120.wav").track;
     assert_eq!(
         catalog.hot_cue(track.id, track.sha256, 4).unwrap(),
         Some(5_000)
     );
-    assert_eq!(catalog.hot_cue(track.id, track.sha256, 5).unwrap(), None);
+    assert_eq!(catalog.hot_cue(track.id, track.sha256, 5).unwrap(), Some(7_000));
     drop(catalog);
     drop(h);
     let mut h = Harness::new(db);
