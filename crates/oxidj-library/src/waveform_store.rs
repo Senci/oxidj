@@ -90,7 +90,7 @@ fn track_key(id: TrackId) -> Result<i64, CatalogError> {
         .map_err(|_| CatalogError::InvalidRecord("track ID exceeds SQLite range"))
 }
 
-fn encode_peaks(peaks: &WaveformPeaks) -> Vec<u8> {
+pub(crate) fn encode_peaks(peaks: &WaveformPeaks) -> Vec<u8> {
     Band::ALL
         .iter()
         .flat_map(|&band| peaks.band(0, band).unwrap_or(&[]).iter())

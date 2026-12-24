@@ -125,6 +125,31 @@ fn check_source(path: &Path, sha256: [u8; 32], length: u64) -> Result<(), Wavefo
     }
 }
 
+/// Reconcile a changed file by exact stored waveform equality. Call ONLY from
+/// a worker: hashing and decoding can be expensive. Returns whether tags changed.
+pub fn reconcile_track_source(
+    catalog: &mut Catalog,
+    id: TrackId,
+    allow_unprepared: bool,
+) -> Result<bool, WaveformAnalysisError> {
+    let track = catalog
+        .read_track(id)
+        .map_err(catalog_error)?
+        .ok_or(WaveformAnalysisError::UnknownTrack)?;
+    let path = Path::new(&track.path);
+    let (digest, length) =
+        oxidj_library::file_sha256(path).map_err(|_| WaveformAnalysisError::SourceUnreadable)?;
+    if (digest, length) == (track.sha256, track.byte_length) {
+        return Ok(false);
+    }
+    let peaks = analyze_waveform_file(path)?;
+    check_source(path, digest, length)?;
+    catalog
+        .reconcile_source(&track, digest, length, Some(&peaks), allow_unprepared)
+        .map_err(catalog_error)?;
+    Ok(true)
+}
+
 /// Compute and store peaks for one catalog track. Idempotent: when peaks for the
 /// track's recorded source digest are already stored, nothing is read or written
 /// unless `refresh` is true, in which case the audio is re-read and re-analyzed.
@@ -148,6 +173,9 @@ pub fn analyze_track_waveform(
         return Ok(WaveformOutcome::Unchanged);
     }
 
+    if reconcile_track_source(catalog, id, false)? {
+        return Ok(WaveformOutcome::Unchanged);
+    }
     let path = Path::new(&track.path);
     check_source(path, track.sha256, track.byte_length)?;
     let peaks = analyze_waveform_file(path)?;
@@ -234,6 +262,31 @@ mod tests {
         out.extend((data.len() as u32).to_le_bytes());
         out.extend(data);
         out
+    }
+
+    #[test]
+    fn tagged_file_keeps_preparation_when_waveform_is_the_same() {
+        let root = scratch();
+        let path = root.join("tagged.wav");
+        std::fs::write(&path, wav(&tone(), 30_000)).unwrap();
+        let mut catalog = Catalog::open(root.join("library.sqlite")).unwrap();
+        catalog
+            .import_audio_directory(root.to_str().unwrap())
+            .unwrap();
+        let old = catalog.list_tracks().unwrap().remove(0);
+        analyze_track_waveform(&mut catalog, old.id, false).unwrap();
+        catalog.set_hot_cue(old.id, old.sha256, 1, 200).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend(b"JUNK\x04\0\0\0tags");
+        let size = (bytes.len() as u32 - 8).to_le_bytes();
+        bytes[4..8].copy_from_slice(&size);
+        std::fs::write(&path, bytes).unwrap();
+        analyze_track_waveform(&mut catalog, old.id, true).unwrap();
+        let new = catalog.read_track(old.id).unwrap().unwrap();
+        assert_eq!(new.sha256, oxidj_library::file_sha256(&path).unwrap().0);
+        assert_ne!(new.sha256, old.sha256);
+        assert_eq!(catalog.hot_cues(old.id, new.sha256).unwrap()[0], Some(200));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn tone() -> Vec<i16> {
@@ -414,7 +467,7 @@ mod tests {
             ),
             (
                 add("changed.wav", &wav(&tone(), 22_050), Some([0; 32])),
-                WaveformAnalysisError::SourceChanged,
+                WaveformAnalysisError::Catalog("invalid track reference: OxiDJ cannot check whether the audio changed, because this track was never analysed.".into()),
             ),
             (
                 add("low-rate.wav", &wav(&[1, 2, 3, 4], 4_000), None),
