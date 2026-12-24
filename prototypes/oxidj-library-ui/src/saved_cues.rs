@@ -58,13 +58,24 @@ struct Session {
 }
 
 enum Request {
-    Load(Key, u64),
+    Load(Key, u64, bool),
     Change(Key, usize, Option<u32>, u64),
 }
 
 enum Reply {
-    Loaded(Key, u64, Result<[Option<u32>; PADS], String>),
+    Loaded(Key, u64, Result<[Option<u32>; PADS], LoadError>),
     Changed(Key, usize, u64, Result<(), String>),
+}
+
+enum LoadError {
+    AudioChanged,
+    Other(String),
+}
+
+impl From<String> for LoadError {
+    fn from(value: String) -> Self {
+        Self::Other(value)
+    }
 }
 
 struct Worker {
@@ -104,13 +115,13 @@ pub(crate) struct SavedCues {
 
 /// Refuse unknown/stale identities rather than attaching a cue to different
 /// audio. The file is never decoded or changed here; its bytes are read only.
-fn source_catalog(key: &Key, readonly: bool) -> Result<(Catalog, TrackId), String> {
+fn source_catalog(key: &Key, readonly: bool) -> Result<(Catalog, TrackId), LoadError> {
     if !key.db.is_file() {
-        return Err("catalog is missing".into());
+        return Err(LoadError::Other("catalog is missing".into()));
     }
     let (digest, length) = oxidj_library::file_sha256(&key.path).map_err(|e| e.to_string())?;
     if digest != key.source {
-        return Err("audio source changed; reimport before saving cues".into());
+        return Err(LoadError::AudioChanged);
     }
     let catalog = if readonly {
         Catalog::open_read_only(&key.db)
@@ -122,21 +133,31 @@ fn source_catalog(key: &Key, readonly: bool) -> Result<(Catalog, TrackId), Strin
     let item = catalog
         .read_track(id)
         .map_err(|e| e.to_string())?
-        .ok_or("track is missing")?;
+        .ok_or_else(|| LoadError::Other("track is missing".into()))?;
     if item.sha256 != digest
         || item.byte_length != length
         || std::path::Path::new(&item.path) != key.path
     {
-        return Err("catalog source identity changed".into());
+        return Err(LoadError::Other("catalog source identity changed".into()));
     }
     Ok((catalog, id))
 }
 
 fn execute(request: Request, rejected: &mut std::collections::HashSet<Key>) -> Reply {
     match request {
-        Request::Load(key, order) => {
+        Request::Load(key, order, verify_audio) => {
             let result = (|| {
-                let (catalog, id) = source_catalog(&key, true)?;
+                let (catalog, id) = if verify_audio {
+                    source_catalog(&key, true)?
+                } else {
+                    if rejected.contains(&key) {
+                        return Err(LoadError::AudioChanged);
+                    }
+                    (
+                        Catalog::open_read_only(&key.db).map_err(|e| e.to_string())?,
+                        TrackId::new(key.id).map_err(|e| e.to_string())?,
+                    )
+                };
                 let mut pads = [None; PADS];
                 for (slot, pad) in pads.iter_mut().enumerate() {
                     *pad = catalog
@@ -149,7 +170,7 @@ fn execute(request: Request, rejected: &mut std::collections::HashSet<Key>) -> R
                 Ok(_) => {
                     rejected.remove(&key);
                 }
-                Err(error) if error == "audio source changed; reimport before saving cues" => {
+                Err(LoadError::AudioChanged) => {
                     rejected.insert(key.clone());
                 }
                 Err(_) => {}
@@ -258,7 +279,7 @@ impl SavedCues {
                 .iter()
                 .flatten()
                 .next()
-                .map(|error| format!("Cues are session-only: {error}"))
+                .map(|error| format!("Hot cue not saved: {error}"))
                 .or_else(|| {
                     session
                         .error
@@ -290,8 +311,16 @@ impl LibraryApp {
                     .is_none()
                 && deck.pads[undo.slot].is_none()
         }) else {
-            self.notice =
-                "Cannot undo hot cue clear: track is not loaded or pad is occupied".into();
+            self.notice = if self
+                .decks
+                .decks
+                .iter()
+                .any(|deck| deck.saved_cues.key.as_ref() == Some(&undo.key))
+            {
+                "Cannot undo: the hot cue pad is occupied".into()
+            } else {
+                "Cannot undo: the track is no longer on a deck".into()
+            };
             return true;
         };
         deck.saved_cues
@@ -301,7 +330,7 @@ impl LibraryApp {
         true
     }
 
-    pub(crate) fn start_saved_cues(&mut self, deck: usize) {
+    pub(crate) fn start_saved_cues(&mut self, deck: usize, verify_audio: bool) {
         let track = self.decks.decks[deck].track.as_ref().unwrap();
         let key = Key {
             db: self.db_path.clone(),
@@ -309,10 +338,15 @@ impl LibraryApp {
             source: track.source_sha256,
             path: track.path.clone(),
         };
+        let verify_audio =
+            verify_audio || self.decks.decks[deck].saved_cues.key.as_ref() != Some(&key);
         self.decks.decks[deck].saved_cues.key = Some(key.clone());
         self.saved_cues.sessions.entry(key.clone()).or_default();
         let order = NEXT_EDIT.fetch_add(1, Ordering::Relaxed);
-        if let Err(error) = self.saved_cues.send(Request::Load(key.clone(), order)) {
+        if let Err(error) = self
+            .saved_cues
+            .send(Request::Load(key.clone(), order, verify_audio))
+        {
             self.saved_cues.sessions.get_mut(&key).unwrap().error = Some(error);
         }
         self.saved_cues.apply(&key, &mut self.decks.decks);
@@ -387,7 +421,7 @@ impl LibraryApp {
                         }
                         for deck in &mut self.decks.decks {
                             deck.saved_cues.note =
-                                Some("Cues are session-only: cue worker stopped".into());
+                                Some("Hot cue not saved: cue worker stopped".into());
                         }
                     }
                     break;
@@ -403,12 +437,13 @@ impl LibraryApp {
                             session.error = None;
                             session.rejected_before = None;
                         }
-                        Err(error) => {
+                        Err(LoadError::AudioChanged) => {
                             session.saved = [None; PADS];
                             let cutoff = *session.rejected_before.get_or_insert(order);
-                            for edit in &mut session.edits {
+                            for (slot, edit) in session.edits.iter_mut().enumerate() {
                                 if edit.is_some_and(|(order, _)| order < cutoff) {
                                     *edit = None;
+                                    session.write_errors[slot] = None;
                                 }
                             }
                             if self
@@ -419,8 +454,10 @@ impl LibraryApp {
                             {
                                 self.saved_cues.undo_clear = None;
                             }
-                            session.error = Some(error);
+                            session.error =
+                                Some("audio source changed; reimport before saving cues".into());
                         }
+                        Err(LoadError::Other(error)) => session.error = Some(error),
                     }
                     key
                 }

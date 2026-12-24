@@ -270,6 +270,11 @@ impl LibraryApp {
         }
         if reload {
             self.reload();
+            for deck in 0..2 {
+                if self.decks.decks[deck].track.is_some() {
+                    self.start_saved_cues(deck, true);
+                }
+            }
             self.notice = "Library reloaded".into();
         }
     }

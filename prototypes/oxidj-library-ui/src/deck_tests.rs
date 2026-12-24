@@ -1910,7 +1910,56 @@ fn saved_cues_undo_after_track_replacement_never_undoes_playlist() {
     h.select_and_load("b-124.wav", egui::Key::A);
     h.key(egui::Key::Z, egui::Modifiers::COMMAND);
     assert_eq!(h.app.open_playlist().unwrap().0, "After");
-    assert!(!h.app.notice.is_empty());
+    assert_eq!(
+        h.app.notice,
+        "Cannot undo: the track is no longer on a deck"
+    );
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_cues_playlist_refresh_keeps_cues_when_audio_disappears() {
+    let (root, mut h) = fresh("saved-cue-unplug-refresh", 20.0);
+    let catalog = h.app.catalog.as_mut().unwrap();
+    let navigation = catalog.library_navigation().unwrap();
+    let guard = catalog
+        .imported_track_guard(0, &navigation.tracks[0])
+        .unwrap();
+    catalog
+        .create_guarded_playlist("Before", &guard, None)
+        .unwrap();
+    h.app.reload();
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.select_and_load("a-120.wav", egui::Key::B);
+    h.wait_cues();
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    let track = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+    std::fs::remove_file(&track.path).unwrap();
+    h.app.select_playlist(vec![0]);
+    h.tap(egui::Key::F2);
+    h.app.catalog_rename_name = "After".into();
+    h.tap(egui::Key::Enter);
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(h.deck(1).pads[3], Some(5_000.0));
+    assert_eq!(
+        h.app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cue(track.id, track.sha256, 4)
+            .unwrap(),
+        Some(5_000)
+    );
+    h.clear_pad_menu(0, 3);
+    h.wait_cues();
+    h.key(egui::Key::Z, egui::Modifiers::COMMAND);
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(h.deck(1).pads[3], Some(5_000.0));
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -2123,7 +2172,7 @@ fn saved_cues_failed_writes_remain_session_only_and_do_not_claim_success() {
                 .note
                 .as_deref()
                 .unwrap()
-                .contains("session-only")
+                .contains("Hot cue not saved:")
         );
     }
     let catalog = Catalog::open(&db).unwrap();

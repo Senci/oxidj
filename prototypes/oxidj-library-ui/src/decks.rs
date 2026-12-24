@@ -2035,7 +2035,7 @@ impl LibraryApp {
         self.sync_artwork_settings();
         self.notice = format!("Loaded {} to deck {}", track.name, DECKS[deck]);
         self.decks.decks[deck].load(track);
-        self.start_saved_cues(deck);
+        self.start_saved_cues(deck, true);
         if self.settings.show_artwork {
             #[cfg(test)]
             let gate = self.artwork_gate.take();
@@ -2065,7 +2065,7 @@ impl LibraryApp {
             let mut track = DeckTrack::read(self.catalog.as_ref().ok(), item);
             track.name_from(self.row_of(id));
             self.decks.decks[d].track = Some(track);
-            self.start_saved_cues(d);
+            self.start_saved_cues(d, false);
         }
     }
 }
