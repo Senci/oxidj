@@ -158,13 +158,9 @@ fn execute(request: Request, rejected: &mut std::collections::HashSet<Key>) -> R
                         TrackId::new(key.id).map_err(|e| e.to_string())?,
                     )
                 };
-                let mut pads = [None; PADS];
-                for (slot, pad) in pads.iter_mut().enumerate() {
-                    *pad = catalog
-                        .hot_cue(id, key.source, (slot + 1) as u8)
-                        .map_err(|e| e.to_string())?;
-                }
-                Ok(pads)
+                catalog
+                    .hot_cues(id, key.source)
+                    .map_err(|e| LoadError::Other(e.to_string()))
             })();
             match &result {
                 Ok(_) => {

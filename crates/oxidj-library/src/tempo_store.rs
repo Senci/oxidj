@@ -105,6 +105,25 @@ impl Catalog {
         tx.commit()?;
         Ok(())
     }
+    /// Read all eight cues for the current source identity in one snapshot.
+    pub fn hot_cues(
+        &self,
+        id: TrackId,
+        source: [u8; 32],
+    ) -> Result<[Option<u32>; 8], CatalogError> {
+        let mut stmt = self.connection.prepare("SELECT c.slot,c.position_ms FROM track_hot_cues c JOIN tracks t ON t.id=c.track_id WHERE c.track_id=?1 AND c.source_sha256=?2 AND t.sha256=?2")?;
+        let mut rows = stmt.query(rusqlite::params![track_key(id)?, source.as_slice()])?;
+        let mut pads = [None; 8];
+        while let Some(row) = rows.next()? {
+            let slot: u8 = row.get(0)?;
+            if !(1..=8).contains(&slot) {
+                return Err(CatalogError::InvalidRecord("invalid hot cue slot"));
+            }
+            pads[usize::from(slot - 1)] = Some(row.get(1)?);
+        }
+        Ok(pads)
+    }
+
     /// Read a cue only if both its source and current track identity match.
     pub fn hot_cue(
         &self,
@@ -940,6 +959,11 @@ mod tests {
         c.set_hot_cue(track.id, [7; 32], 1, 123).unwrap();
         c.set_hot_cue(track.id, [7; 32], 8, 456).unwrap();
         c.set_hot_cue(track.id, [7; 32], 1, 99).unwrap();
+        assert_eq!(
+            c.hot_cues(track.id, [7; 32]).unwrap(),
+            [Some(99), None, None, None, None, None, None, Some(456)]
+        );
+        assert_eq!(c.hot_cues(track.id, [8; 32]).unwrap(), [None; 8]);
         assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), Some(99));
         assert_eq!(c.hot_cue(track.id, [8; 32], 1).unwrap(), None);
         assert!(c.set_hot_cue(track.id, [8; 32], 1, 5).is_err());
