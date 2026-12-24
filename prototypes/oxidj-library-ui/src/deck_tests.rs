@@ -988,7 +988,7 @@ impl Harness {
         );
         let menu = texts(&out)
             .into_iter()
-            .find(|(text, _)| text == "Clear hot cue")
+            .find(|(text, _)| text == &format!("Clear hot cue {}", slot + 1))
             .unwrap()
             .1;
         self.click(menu.center());
@@ -2387,7 +2387,7 @@ fn right_click_menu_clears_session_pad() {
     let out = h.press(pad, egui::PointerButton::Secondary);
     let menu = texts(&out)
         .into_iter()
-        .find(|(text, _)| text == "Clear hot cue")
+        .find(|(text, _)| text == "Clear hot cue 4")
         .unwrap()
         .1;
     h.click(menu.center());

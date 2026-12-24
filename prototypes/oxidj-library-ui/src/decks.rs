@@ -18,7 +18,7 @@
 //! loaded track decodes to RAM off the UI thread with progress, then plays;
 //! the playhead is the audio callback's sample position, never the frame
 //! clock. CUE follows CDJ rules (set at stop, preview while held, return).
-//! Local hot cues are saved asynchronously with session fallback; imported Rekordbox
+//! Your hot cues are saved asynchronously with a session-only fallback; imported Rekordbox
 //! cues and loops are drawn as stored and never written back.
 
 use crate::LibraryApp;
@@ -3050,7 +3050,7 @@ impl LibraryApp {
                 let tip = if imported {
                     "Imported hot cue (read-only); click to jump"
                 } else if set {
-                    "Local hot cue; saved in the background. Click to jump, Shift-click or right-click to clear"
+                    "Your hot cue; saved in the background. Click to jump, Shift-click or right-click to clear"
                 } else {
                     "Empty hot cue; click to set and save"
                 };
@@ -3067,8 +3067,13 @@ impl LibraryApp {
                     if ui
                         .add_enabled(
                             loaded && set && !imported,
-                            egui::Button::new("Clear hot cue"),
+                            egui::Button::new(format!("Clear hot cue {n}")),
                         )
+                        .on_disabled_hover_text(if imported {
+                            "Imported hot cue (read-only)"
+                        } else {
+                            "No hot cue to clear"
+                        })
                         .clicked()
                     {
                         deck.clear_pad(p);
