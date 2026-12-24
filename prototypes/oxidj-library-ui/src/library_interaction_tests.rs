@@ -33,6 +33,11 @@ fn folder_only_export_widget_reports_tracks_left_off_drive() {
     shell.click(find(&nodes(&out), "Export catalog XML").2.center());
     assert!(xml.exists());
     assert!(
+        shell.app.notice.contains("drive could not be determined"),
+        "{}",
+        shell.app.notice
+    );
+    assert!(
         shell
             .app
             .notice

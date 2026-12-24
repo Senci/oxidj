@@ -2405,6 +2405,12 @@ fn run_export_library_xml(args: &[String]) -> i32 {
                 report.zero_duration_tracks
             )?;
             print_not_carried(out, &report.not_carried, report.counts.tracks)?;
+            if report.export_device_unknown {
+                writeln!(
+                    out,
+                    "The exported drive could not be determined; folder tracks were left out."
+                )?;
+            }
             if !report.left_out_tracks.is_empty() {
                 writeln!(
                     out,

@@ -28,11 +28,17 @@ own rows used by playlists, after imported tracks, preserving member order and
 duplicates. Imported-only XML has a frozen byte-for-byte regression. Own tracks
 export current eligible computed grids and user corrections without requiring
 `--computed-grids`; ineligible grids are omitted and counted, and key suggestions
-are not exported. A unique imported `/Contents/` device root or conventional
-media mount root permits device-relative locations and `--drive` qualification.
-Otherwise no-drive export uses an encoded native absolute file URI. With a drive,
-unmappable/off-device tracks and their memberships are omitted, with count and
-names reported in CLI and UI; paths are never guessed. Mapping needs no disk access.
+are not exported. Export determines one device first, using path text only.
+When device-relative imported tracks exist, only a single linked `/Contents/`
+root establishes it; unlinked or multi-root imports never fall back to own tracks.
+Otherwise a single conventional media mount among playlist-used own tracks
+establishes it. Multiple mounts leave the device unknown. Only own files on that
+one device become device-relative and support `--drive`; all other own files keep
+encoded absolute native URIs without a drive. With a drive they and their playlist
+occurrences are omitted and named in CLI/UI. An unknown device explicitly reports
+that the drive could not be determined; two sticks can never collapse to one path.
+Real-CLI regressions cover unknown imports, two sticks with identical relative
+names, a single-stick control, off-device omission and unchanged imported bytes.
 
 Import refuses before writing while any playlist or folder exists. An empty tree
 may reclaim unused own metadata rows in the import transaction, never catalog

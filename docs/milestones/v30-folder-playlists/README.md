@@ -26,14 +26,21 @@ Only playlist-used own tracks are exported, after imported tracks. Imported
 TrackIDs remain unchanged; own IDs follow the highest imported ID. Playlist order
 and duplicate occurrences are preserved. No-own-track output is byte-pinned.
 
-A unique imported local `/Contents/` root, or a conventional
-`/run/media/<user>/<label>/` / `/media/<user>/<label>/` root, provides a device
-root using path text alone. Own files on that device export device-relative file
-URIs and support `--drive`. Without a device root and without `--drive`, the URI
-is native absolute (`file://localhost/home/...`). Percent encoding covers spaces,
-`%`, `#`, `&` and non-ASCII names. With `--drive`, unmappable/off-device tracks and
-all their playlist occurrences are omitted; CLI and UI report the count and names.
-No path is invented, and an unplugged stick does not prevent path mapping.
+Determine one export device from path text before mapping any own track:
+- With device-relative imported tracks: use the single `/Contents/` root of their
+  linked local audio. No links or multiple roots means unknown; never infer the
+  device from own tracks in this case.
+- Otherwise: use the conventional `/run/media/<user>/<label>` or
+  `/media/<user>/<label>` mount if playlist-used own tracks on mounts share exactly
+  one root. Multiple mounts means unknown; unused rows do not influence it.
+
+Only own files on that one device become device-relative file URIs and support
+`--drive`. Off-device files (or all own files when unknown) retain encoded native
+absolute URIs without `--drive`, keeping identical relative names on two sticks
+separate. With `--drive` these tracks and all their playlist occurrences are
+omitted; CLI and UI report count and names, explicitly saying the drive could not
+be determined when unknown. Percent encoding covers spaces, `%`, `#`, `&` and
+non-ASCII names. No path is invented; no disk access is needed for mapping.
 
 Own grids use current eligible analysis and the user's correction even without
 `--computed-grids`; ineligible grids are omitted and counted. Constant-tempo
@@ -58,6 +65,8 @@ Regression entry points include:
 - Actual CLI: `library_import_export.rs`, including
   `imported_only_export_bytes_are_frozen_for_folder_playlist_work`,
   `folder_playlist_cli_export_escapes_paths_omits_unused_and_keeps_catalog_identity`
+  `own_export_requires_one_unambiguous_device` (unlinked import and folder-only
+  single/two-stick matrix, with/without drive and identical relative names),
   and `own_device_paths_use_shared_import_root_and_skip_other_devices`.
 - Application: `own_path_mapping_covers_device_roots_mounts_native_and_other_drives`.
 
@@ -74,12 +83,17 @@ these fixes; navigation, keyboard flow and create/export blur checks now pass.
 
 ## Capture index
 
-The lead supplies synthetic-audio Bot Screen captures at 1356 × 848. This worker
-was instructed not to drive the screen. The required filenames are:
+The lead supplied and approved these synthetic-audio Bot Screen captures from
+build `22240f8`: 1356 × 739 window content on a 1356 × 848 screen. This worker
+inspected the images without driving the screen. Included files:
 
 - `night.png` — Night playlist/library view.
 - `day.png` — Day playlist/library view.
 - `night-add-menu.png` — enabled folder-track playlist actions.
 
-Capture presence and inspection are reported in the card handoff; this index is
-not a claim that an image exists or that a screenshot proves an interaction.
+The lead verified in the running synthetic app: one imported plus four folder
+tracks selected → right-click New playlist → five ordered members; SQLite had
+four own rows linked to catalog IDs, the playlist survived restart, All tracks
+stayed at 14, and two folder tracks (one untagged) loaded with BPM. These are
+lead-reported app/database checks, not conclusions inferred from the screenshots.
+No vendor or physical-audio qualification is claimed.

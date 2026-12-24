@@ -253,6 +253,141 @@ fn folder_playlist_cli_export_escapes_paths_omits_unused_and_keeps_catalog_ident
     );
 }
 
+// Exercise the real CLI and independently decode its exact output: no mount
+// access is required, and identical relative names on two sticks must not alias.
+#[test]
+fn own_export_requires_one_unambiguous_device() {
+    use oxidj_library::*;
+    // 0: folder-only; 1: unlinked import; 2: import linked on two devices.
+    for source in 0..3 {
+        let imported = source != 0;
+        for two_roots in [false, true] {
+            let dir = scratch();
+            let catalog = dir.join("catalog.sqlite");
+            let mut db = Catalog::open(&catalog).unwrap();
+            if imported {
+                db.import_library(&LibrarySnapshot {
+                    tracks: vec![LibraryTrack {
+                        title: "Unlinked imported".into(),
+                        location: "file://localhost/Contents/I.wav".into(),
+                        ..Default::default()
+                    }],
+                    roots: vec![],
+                })
+                .unwrap();
+                if source == 2 {
+                    db.insert_track(
+                        "linked-a",
+                        "/run/media/test/USB-A/Contents/I.wav",
+                        [8; 32],
+                        1,
+                    )
+                    .unwrap();
+                    db.insert_track(
+                        "linked-b",
+                        "/run/media/test/USB-B/Contents/I.wav",
+                        [9; 32],
+                        1,
+                    )
+                    .unwrap();
+                }
+            }
+            let paths = [
+                "/run/media/test/USB-A/Music/Same.wav",
+                if two_roots {
+                    "/run/media/test/USB-B/Music/Same.wav"
+                } else {
+                    "/run/media/test/USB-A/Music/Second.wav"
+                },
+            ];
+            let picks: Vec<_> = paths
+                .iter()
+                .enumerate()
+                .map(|(n, path)| {
+                    let id = db
+                        .insert_track(&format!("own-{n}"), path, [n as u8; 32], 1)
+                        .unwrap()
+                        .id;
+                    PlaylistTrack::Catalog {
+                        id,
+                        sha256: [n as u8; 32],
+                        metadata: FileTags {
+                            title: Some(format!("Own {n}")),
+                            ..Default::default()
+                        },
+                    }
+                })
+                .collect();
+            db.create_playlist_with_tracks(
+                "Own",
+                &[picks[0].clone(), picks[1].clone(), picks[0].clone()],
+                None,
+            )
+            .unwrap();
+            drop(db);
+            for drive in [false, true] {
+                let xml = dir.join(if drive { "drive.xml" } else { "native.xml" });
+                let mut args = vec![
+                    s("catalog"),
+                    s("export-library-xml"),
+                    s("--catalog"),
+                    catalog.as_os_str(),
+                    s("--output"),
+                    xml.as_os_str(),
+                ];
+                if drive {
+                    args.extend([s("--drive"), s("E")]);
+                }
+                let out = cli(&args);
+                assert!(out.status.success(), "{out:?}");
+                let report = stdout(&out);
+                let tree = decode(&std::fs::read(xml).unwrap());
+                let unknown = imported || two_roots;
+                let kept_own = if drive && unknown { 0 } else { 2 };
+                assert_eq!(
+                    tree.tracks.len(),
+                    usize::from(imported) + kept_own,
+                    "{report}"
+                );
+                if drive && unknown {
+                    assert!(report.contains("drive could not be determined"), "{report}");
+                    assert!(report.contains("Own 0, Own 1"), "{report}");
+                } else {
+                    for (n, path) in paths.iter().enumerate() {
+                        let expected = if unknown {
+                            format!("file://localhost{path}")
+                        } else {
+                            format!(
+                                "file://localhost{}/Music/{}",
+                                if drive { "/E:" } else { "" },
+                                if n == 0 { "Same.wav" } else { "Second.wav" }
+                            )
+                        };
+                        assert_eq!(
+                            get(&tree.tracks[usize::from(imported) + n], "Location"),
+                            expected
+                        );
+                    }
+                }
+                let ids = if kept_own == 0 {
+                    vec![]
+                } else {
+                    let first = usize::from(imported) + 1;
+                    vec![
+                        first.to_string(),
+                        (first + 1).to_string(),
+                        first.to_string(),
+                    ]
+                };
+                assert_eq!(
+                    tree.root,
+                    Node::Folder("ROOT".into(), vec![Node::Playlist("Own".into(), ids)])
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn own_device_paths_use_shared_import_root_and_skip_other_devices() {
     use oxidj_library::*;
@@ -345,7 +480,7 @@ fn own_device_paths_use_shared_import_root_and_skip_other_devices() {
             assert_eq!(tree.tracks.len(), 4);
             assert_eq!(
                 get(&tree.tracks[2], "Location"),
-                "file://localhost/Other.wav"
+                "file://localhost/run/media/test/OTHER/Other.wav"
             );
             assert_eq!(
                 get(&tree.tracks[3], "Location"),

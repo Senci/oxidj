@@ -193,6 +193,8 @@ pub struct LibraryExportReport {
     /// Visible titles omitted because an absolute native path cannot name the
     /// exported drive. Membership occurrences are omitted with the track.
     pub left_out_tracks: Vec<String>,
+    /// A drive was requested but no single export device could be established.
+    pub export_device_unknown: bool,
 }
 
 /// Below this analyser confidence a computed grid is not exported; the same
@@ -1468,17 +1470,11 @@ fn mount_root(path: &str) -> Option<&str> {
 /// Pure path-text mapping: never stat a removable drive during export.
 fn own_export_location(
     path: &str,
-    imported_root: Option<&str>,
+    export_root: Option<&str>,
     drive: Option<DriveLetter>,
 ) -> Option<String> {
     let below = |root: &str| path.strip_prefix(root).filter(|p| p.starts_with('/'));
-    let root = imported_root
-        .filter(|root| below(root).is_some())
-        .or_else(|| mount_root(path));
-    if let Some(root) = root {
-        if drive.is_some() && imported_root.is_some_and(|imported| imported != root) {
-            return None;
-        }
+    if let Some(root) = export_root.filter(|root| below(root).is_some()) {
         let uri = location_uri(below(root)?).0;
         return Some(match drive {
             Some(DriveLetter(d)) => format!(
@@ -1494,12 +1490,32 @@ fn own_export_location(
     Some(location_uri(path).0)
 }
 
-fn imported_device_root(catalog: &Catalog) -> Result<Option<String>, LibraryWorkflowError> {
+fn export_device_root(
+    catalog: &Catalog,
+    snapshot: &LibrarySnapshot,
+    own_positions: &HashSet<usize>,
+    order: &[usize],
+) -> Result<Option<String>, LibraryWorkflowError> {
+    let device_imports: HashSet<_> = snapshot
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(p, t)| !own_positions.contains(p) && t.location.starts_with(DEVICE_RELATIVE))
+        .map(|(p, _)| order[p])
+        .collect();
+    if device_imports.is_empty() {
+        let roots: HashSet<_> = own_positions
+            .iter()
+            .filter_map(|&p| mount_root(&snapshot.tracks[p].location))
+            .collect();
+        return Ok(if roots.len() == 1 {
+            roots.into_iter().next().map(str::to_string)
+        } else {
+            None
+        });
+    }
     let positions = catalog
         .library_positions()
-        .map_err(|e| LibraryWorkflowError(e.to_string()))?;
-    let own = catalog
-        .own_track_ids()
         .map_err(|e| LibraryWorkflowError(e.to_string()))?;
     let mut roots = HashSet::new();
     for track in catalog
@@ -1508,7 +1524,7 @@ fn imported_device_root(catalog: &Catalog) -> Result<Option<String>, LibraryWork
     {
         if positions
             .get(&track.id)
-            .is_some_and(|p| !own.contains_key(p))
+            .is_some_and(|p| device_imports.contains(p))
             && let Some((root, _)) = track.path.split_once("/Contents/")
         {
             roots.insert(root.to_string());
@@ -1569,11 +1585,11 @@ pub fn export_library_xml(
     }
     let opened =
         Catalog::open_read_only(catalog).map_err(|e| LibraryWorkflowError(e.to_string()))?;
-    let (mut snapshot, own_positions, _) = export_snapshot(&opened)?;
+    let (mut snapshot, own_positions, order) = export_snapshot(&opened)?;
     let root = if own_positions.is_empty() {
         None
     } else {
-        imported_device_root(&opened)?
+        export_device_root(&opened, &snapshot, &own_positions, &order)?
     };
     let locations: HashMap<_, _> = own_positions
         .iter()
@@ -1646,6 +1662,7 @@ pub fn export_library_xml(
         computed_grids: decisions,
         own_tracks,
         left_out_tracks,
+        export_device_unknown: drive.is_some() && !own_positions.is_empty() && root.is_none(),
     })
 }
 
@@ -1705,11 +1722,17 @@ mod tests {
             "file://localhost/D:/Loose/Space%20%25%20%23%20%26%20%C3%BC.wav"
         );
         assert_eq!(
-            own_export_location("/run/media/test/USB/Loose/A.wav", None, d).unwrap(),
+            own_export_location(
+                "/run/media/test/USB/Loose/A.wav",
+                Some("/run/media/test/USB"),
+                d
+            )
+            .unwrap(),
             "file://localhost/D:/Loose/A.wav"
         );
         assert_eq!(
-            own_export_location("/media/test/USB/Loose/A.wav", None, None).unwrap(),
+            own_export_location("/media/test/USB/Loose/A.wav", Some("/media/test/USB"), None)
+                .unwrap(),
             "file://localhost/Loose/A.wav"
         );
         assert_eq!(

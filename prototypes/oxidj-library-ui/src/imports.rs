@@ -975,6 +975,10 @@ impl LibraryApp {
                     report.counts.playlists,
                     report.counts.memberships,
                 );
+                if report.export_device_unknown {
+                    self.notice +=
+                        " The exported drive could not be determined; folder tracks were left out.";
+                }
                 if !report.left_out_tracks.is_empty() {
                     self.notice += &format!(
                         " {} tracks are not on the exported drive and were left out: {}",

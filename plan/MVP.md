@@ -12,9 +12,12 @@ A later library import refuses while any playlist/folder exists; with an empty
 tree only orphan own metadata is reclaimed transactionally, not catalog tracks.
 Export includes only playlist-used own tracks after imported rows and preserves
 imported-only bytes. Own grids use current eligible analysis/corrections without
-the computed-grids opt-in. Device-root paths support `--drive`; native absolute
-paths work without it. With a drive, unmappable/off-device tracks and memberships
-are left out and named in the report, never assigned a guessed path. Optional
+the computed-grids opt-in. One export device must be established first: a single
+linked imported `/Contents/` root, or (without device-relative imports) a single
+mount among used own tracks. Unlinked/multi-root imports and multi-mount own
+libraries leave it unknown. Only on-device paths support `--drive`; others keep
+absolute native URIs without it, or are omitted with their memberships and named
+with it. CLI/UI explicitly explain when the drive could not be determined. Optional
 unknown metadata stays absent; the title uses the displayed tag/filename fallback.
 Synthetic real-widget/library/CLI evidence and capture index:
 [docs/milestones/v30-folder-playlists/](../docs/milestones/v30-folder-playlists/README.md).
