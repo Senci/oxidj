@@ -27,6 +27,7 @@ mod aiff_tests;
 mod artwork;
 mod browse;
 mod imported_library;
+mod key_store;
 pub mod pcm;
 mod tempo_store;
 mod waveform_store;
@@ -38,11 +39,12 @@ pub use imported_library::{
     NestedRenameGuard, PlaylistTrack, PlaylistTrackEdit, RootPlaylistGuard,
     validate_library_playlist_name,
 };
+pub use key_store::StoredKey;
 pub use oxidj_core::TrackId;
 pub use tempo_store::{LibraryComputedGrid, StoredBeatGrid, TEMPO_GRID_FORMAT_VERSION, TempoBasis};
 pub use waveform_store::{StoredWaveform, VendorWaveform, WAVEFORM_FORMAT_VERSION};
 
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 const MIGRATION_LIST: &[M<'static>] = &[
     M::up(
         "CREATE TABLE tracks (\
@@ -218,6 +220,14 @@ const MIGRATION_LIST: &[M<'static>] = &[
         "CREATE TABLE library_own_tracks (\
             track_position INTEGER PRIMARY KEY REFERENCES library_tracks(position),\
             track_id INTEGER NOT NULL UNIQUE REFERENCES tracks(id)\
+        );",
+    ),
+    M::up(
+        "CREATE TABLE track_keys (\
+            track_id INTEGER PRIMARY KEY REFERENCES tracks(id),\
+            algorithm TEXT NOT NULL CHECK (length(algorithm) > 0),\
+            source_sha256 BLOB NOT NULL CHECK (length(source_sha256) = 32),\
+            key_code INTEGER CHECK (key_code BETWEEN 0 AND 23)\
         );",
     ),
 ];
@@ -487,6 +497,11 @@ impl Catalog {
             if version >= 13 {
                 connection
                     .prepare("SELECT track_position,track_id FROM library_own_tracks LIMIT 0")?;
+            }
+            if version >= 14 {
+                connection.prepare(
+                    "SELECT track_id,algorithm,source_sha256,key_code FROM track_keys LIMIT 0",
+                )?;
             }
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;

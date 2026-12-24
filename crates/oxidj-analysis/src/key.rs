@@ -18,30 +18,7 @@ const MIN_MARGIN: f64 = 0.025;
 // classes; correlation alone gives random broadband noise a plausible key.
 const MIN_CHROMA_SHARE: f64 = 0.18;
 
-/// A twelve-tone equal-tempered tonic; C = 0 through B = 11.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Key {
-    /// Major tonality, tonic pitch class C=0..B=11.
-    Major(u8),
-    /// Minor tonality, tonic pitch class C=0..B=11.
-    Minor(u8),
-}
-
-impl std::fmt::Display for Key {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (tonic, mode) = match self {
-            Self::Major(tonic) => (*tonic, "major"),
-            Self::Minor(tonic) => (*tonic, "minor"),
-        };
-        let names = [
-            "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
-        ];
-        match names.get(tonic as usize) {
-            Some(name) => write!(f, "{name} {mode}"),
-            None => write!(f, "unknown {mode} tonic ({tonic})"),
-        }
-    }
-}
+pub use oxidj_core::key::Key;
 
 /// Streaming PCM-to-key estimator. It retains at most one analysis frame.
 #[derive(Clone, Debug)]
@@ -178,4 +155,24 @@ fn correlation(chroma: &[f64; 12], profile: &[f64; 12]) -> f64 {
     let centered: [f64; 12] = core::array::from_fn(|i| profile[i] - mean);
     let norm = centered.iter().map(|v| v * v).sum::<f64>().sqrt();
     chroma.iter().zip(centered).map(|(a, b)| a * b).sum::<f64>() / norm
+}
+#[cfg(test)]
+mod camelot_tests {
+    use super::Key;
+    #[test]
+    fn all_twenty_four_keys_use_the_camelot_wheel() {
+        let majors = [
+            "8B", "3B", "10B", "5B", "12B", "7B", "2B", "9B", "4B", "11B", "6B", "1B",
+        ];
+        let minors = [
+            "5A", "12A", "7A", "2A", "9A", "4A", "11A", "6A", "1A", "8A", "3A", "10A",
+        ];
+        for tonic in 0..12 {
+            assert_eq!(Key::Major(tonic).camelot(), Some(majors[tonic as usize]));
+            assert_eq!(Key::Minor(tonic).camelot(), Some(minors[tonic as usize]));
+        }
+        assert_eq!(Key::Minor(5).to_string(), "F minor");
+        assert_eq!(Key::Major(12).camelot(), None);
+        assert_eq!(Key::Minor(255).camelot(), None);
+    }
 }
