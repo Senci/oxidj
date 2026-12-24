@@ -12,6 +12,74 @@ pub struct StoredKey {
 }
 
 impl Catalog {
+    /// A quiescent current-schema database, with SQLite immutable mode: not even
+    /// WAL/SHM files may be created. Refuse an uncheckpointed WAL or rollback
+    /// journal rather than silently ignoring committed data in those files.
+    /// Caller must provide a closed catalog (or closed SQLite backup).
+    pub fn open_read_only_snapshot(
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<Self, CatalogError> {
+        let path = std::fs::canonicalize(path)?;
+        for suffix in ["-wal", "-journal"] {
+            let mut sidecar = path.as_os_str().to_owned();
+            sidecar.push(suffix);
+            match std::fs::metadata(std::path::Path::new(&sidecar)) {
+                Ok(m) if m.len() > 0 => {
+                    return Err(CatalogError::InvalidRecord(
+                        "close the catalog or supply a checkpointed backup for a no-write report",
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let path = path
+            .to_str()
+            .ok_or(CatalogError::InvalidRecord("non-UTF8 database path"))?;
+        let mut uri = String::from("file:");
+        for b in path.bytes() {
+            if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+                uri.push(char::from(b));
+            } else {
+                use std::fmt::Write;
+                let _ = write!(uri, "%{b:02X}");
+            }
+        }
+        uri.push_str("?mode=ro&immutable=1");
+        let connection = rusqlite::Connection::open_with_flags(
+            uri,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )?;
+        let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version != crate::SCHEMA_VERSION {
+            return Err(CatalogError::UnsupportedSchema(version));
+        }
+        Ok(Self {
+            connection,
+            artwork_budget: crate::DEFAULT_ARTWORK_CACHE_BYTES,
+        })
+    }
+
+    /// Resolve audio without creating references or touching imported metadata.
+    /// Uses the same ambiguity guards as analysis/import.
+    pub fn library_audio_path(
+        &self,
+        location: &str,
+    ) -> Result<Option<(std::path::PathBuf, Option<TrackId>)>, CatalogError> {
+        match self.local_track_for_library_location(location)? {
+            crate::tempo_store::LocalMatch::Found(id) => {
+                Ok(self.read_track(id)?.map(|t| (t.path.into(), Some(id))))
+            }
+            crate::tempo_store::LocalMatch::Ambiguous => Ok(None),
+            crate::tempo_store::LocalMatch::NoMatch => {
+                Ok(crate::waveform_store::decoded_path(location)
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .map(|p| (p.into(), None)))
+            }
+        }
+    }
+
     /// Read provenance without claiming the source file is still current.
     pub fn track_key(&self, id: TrackId) -> Result<Option<StoredKey>, CatalogError> {
         let raw = self

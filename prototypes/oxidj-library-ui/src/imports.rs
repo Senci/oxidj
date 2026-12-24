@@ -980,6 +980,12 @@ impl LibraryApp {
                     report.counts.playlists,
                     report.counts.memberships,
                 );
+                if report.key_suggestions_not_exported > 0 {
+                    self.notice += &format!(
+                        " {} OxiDJ key suggestions kept local, not exported.",
+                        report.key_suggestions_not_exported
+                    );
+                }
                 if report.export_device_unknown {
                     self.notice +=
                         " The exported drive could not be determined; folder tracks were left out.";

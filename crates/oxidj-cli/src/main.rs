@@ -1705,6 +1705,9 @@ fn run_catalog(args: &[String]) -> i32 {
     if action == "analyze-waveform" {
         return run_analyze_waveform(&args[1..]);
     }
+    if action == "compare-keys" {
+        return run_compare_keys(&args[1..]);
+    }
     if action == "analyze-tempo" {
         return run_analyze_tempo(&args[1..]);
     }
@@ -1913,6 +1916,33 @@ fn run_analyze_waveform(args: &[String]) -> i32 {
 /// and store tempo/beat grids (default range 70-180). Prints one line per track
 /// (ID and outcome, never paths) and a summary; `NoGrid` is not a failure; exits
 /// non-zero when any track failed.
+fn run_compare_keys(args: &[String]) -> i32 {
+    if args.len() != 2 || args[0] != "--db" {
+        eprintln!("error: expected catalog compare-keys --db PATH");
+        return USAGE;
+    }
+    match oxidj_application::compare_catalog_keys(&args[1]) {
+        Ok(r) => write_success_report("key comparison", |out| {
+            for (name, count) in [
+                ("Compared", r.compared()),
+                ("Equal", r.equal),
+                ("Relative", r.relative),
+                ("Fifth", r.fifth),
+                ("Other", r.other),
+                ("Absent", r.absent),
+                ("Unavailable", r.unavailable),
+            ] {
+                writeln!(out, "{name}: {count}")?;
+            }
+            Ok(())
+        }),
+        Err(error) => {
+            eprintln!("error: compare-keys refused: {error}");
+            DOMAIN
+        }
+    }
+}
+
 fn run_analyze_tempo(args: &[String]) -> i32 {
     const USAGE_TEXT: &str =
         "error: expected catalog analyze-tempo --db PATH [--track-id ID] [--bpm-range LO-HI]";
@@ -1974,7 +2004,10 @@ fn run_analyze_tempo(args: &[String]) -> i32 {
             }
             for (id, key) in &report.keys {
                 match key {
-                    Ok(Some(key)) => println!("Key\t{id}\t{key:?}"),
+                    Ok(Some(key)) => println!(
+                        "Key\t{id}\t{} (OxiDJ suggestion; {key})",
+                        key.camelot().unwrap_or("—")
+                    ),
                     Ok(None) => println!("NoKey\t{id}"),
                     Err(error) => println!("KeyFailed\t{id}\t{error}"),
                 }
@@ -2419,6 +2452,11 @@ fn run_export_library_xml(args: &[String]) -> i32 {
                     report.left_out_tracks.join(", ")
                 )?;
             }
+            writeln!(
+                out,
+                "KeySuggestionsNotExported: {}",
+                report.key_suggestions_not_exported
+            )?;
             for (position, location) in &report.own_tracks {
                 writeln!(
                     out,
@@ -2452,6 +2490,10 @@ fn print_usage(to_stdout: bool) {
     };
     let _ = writeln!(output, "usage: oxidj-cli <command>");
     let _ = writeln!(output, "commands:");
+    let _ = writeln!(
+        output,
+        "  catalog compare-keys --db <path>   Aggregate key comparison, no writes (closed, checkpointed current-schema catalog)"
+    );
     let _ = writeln!(
         output,
         "  inspect-step-tempo --file <path>   Synthetic step-tempo inspection only (100-160 BPM, 8-180 s, <=2 changes); no catalog, storage, export or SYNC"
