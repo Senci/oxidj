@@ -252,6 +252,9 @@ impl LibraryApp {
     /// After an edit: reload, keep the open playlist editable, remember how to
     /// take the edit back.
     fn finish_edit(&mut self, undo: Option<Undo>) {
+        if undo.is_some() {
+            self.saved_cues.mark_playlist_edit();
+        }
         self.undo = undo;
         self.reload();
         let _ = self.capture_playlist_guards();

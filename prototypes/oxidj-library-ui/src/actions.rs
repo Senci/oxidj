@@ -262,7 +262,7 @@ impl LibraryApp {
         if add && !self.busy() {
             self.open_import_dialog();
         }
-        if undo {
+        if undo && !self.undo_saved_cue_clear() {
             self.undo_playlist_edit();
         }
         if help {
@@ -270,6 +270,11 @@ impl LibraryApp {
         }
         if reload {
             self.reload();
+            for deck in 0..2 {
+                if self.decks.decks[deck].track.is_some() {
+                    self.start_saved_cues(deck, true);
+                }
+            }
             self.notice = "Library reloaded".into();
         }
     }

@@ -18,7 +18,7 @@
 //! loaded track decodes to RAM off the UI thread with progress, then plays;
 //! the playhead is the audio callback's sample position, never the frame
 //! clock. CUE follows CDJ rules (set at stop, preview while held, return).
-//! Hot cues set on the pads live for the session only; imported Rekordbox
+//! Your hot cues are saved asynchronously with a session-only fallback; imported Rekordbox
 //! cues and loops are drawn as stored and never written back.
 
 use crate::LibraryApp;
@@ -347,7 +347,7 @@ impl DeckTrack {
     }
 
     /// Imported hot cue `n` (1..=8).
-    fn hot_cue(&self, n: usize) -> Option<&LibraryCue> {
+    pub(crate) fn hot_cue(&self, n: usize) -> Option<&LibraryCue> {
         self.cues.iter().find(|c| c.hot_cue == Some(n as u32))
     }
 }
@@ -636,6 +636,7 @@ pub(crate) struct Deck {
     pub(crate) loop_range: Option<(f64, f64)>,
     /// Hot-cue pads (ms), seeded from the imported hot cues.
     pub(crate) pads: [Option<f64>; PADS],
+    pub(crate) saved_cues: crate::saved_cues::DeckCues,
     /// CUE key (Q / P) is held and owes a release.
     pub(crate) cue_held: bool,
     /// CUE button is held by the pointer and owes a release.
@@ -748,7 +749,25 @@ impl Deck {
         }
         match self.pads[index] {
             Some(ms) => self.seek(ms),
-            None => self.pads[index] = Some(self.position_ms),
+            None => {
+                self.pads[index] = Some(self.position_ms);
+                self.saved_cues.change(index, None, self.pads[index]);
+            }
+        }
+    }
+
+    /// Imported cues are read-only; only locally set pads may be cleared.
+    fn clear_pad(&mut self, index: usize) {
+        if self.ready()
+            && index < PADS
+            && self
+                .track
+                .as_ref()
+                .and_then(|t| t.hot_cue(index + 1))
+                .is_none()
+            && let Some(previous) = self.pads[index].take()
+        {
+            self.saved_cues.change(index, Some(previous), None);
         }
     }
 
@@ -1930,8 +1949,28 @@ impl LibraryApp {
                     }
                 }
             }
+            let mut shifted = [false; PADS];
+            i.events.retain(|event| {
+                if let egui::Event::Key {
+                    physical_key: Some(physical),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } = event
+                    && modifiers.matches_logically(egui::Modifiers::SHIFT)
+                    && let Some(slot) = digits.iter().position(|key| key == physical)
+                {
+                    shifted[slot] = true;
+                    false
+                } else {
+                    true
+                }
+            });
             for (pad, key) in digits.iter().enumerate() {
-                if i.consume_key(none, *key) {
+                if shifted[pad] || i.consume_key(egui::Modifiers::SHIFT, *key) {
+                    self.decks.decks[active].clear_pad(pad);
+                } else if i.consume_key(none, *key) {
                     self.decks.decks[active].pad(pad);
                 }
             }
@@ -1987,6 +2026,7 @@ impl LibraryApp {
 
     /// Load catalog track `id` onto `deck` (0 = A).
     pub(crate) fn load_deck(&mut self, deck: usize, id: u64) {
+        self.pump_saved_cues(None);
         let Some(item) = self.tracks.iter().find(|t| t.track.id.as_u64() == id) else {
             return;
         };
@@ -1995,6 +2035,7 @@ impl LibraryApp {
         self.sync_artwork_settings();
         self.notice = format!("Loaded {} to deck {}", track.name, DECKS[deck]);
         self.decks.decks[deck].load(track);
+        self.start_saved_cues(deck, true);
         if self.settings.show_artwork {
             #[cfg(test)]
             let gate = self.artwork_gate.take();
@@ -2012,6 +2053,8 @@ impl LibraryApp {
     /// Re-read loaded tracks after a catalog reload (a waveform analysed
     /// meanwhile replaces the time grid in place); position is kept.
     pub(crate) fn refresh_decks(&mut self) {
+        // Flush edits under the old identity before replacing imported metadata.
+        self.pump_saved_cues(None);
         for d in 0..2 {
             let Some(id) = self.decks.decks[d].track.as_ref().map(|t| t.id) else {
                 continue;
@@ -2022,6 +2065,7 @@ impl LibraryApp {
             let mut track = DeckTrack::read(self.catalog.as_ref().ok(), item);
             track.name_from(self.row_of(id));
             self.decks.decks[d].track = Some(track);
+            self.start_saved_cues(d, false);
         }
     }
 }
@@ -3002,9 +3046,40 @@ impl LibraryApp {
                     "Deck {letter} hot cue {n} ({})",
                     if set { "set" } else { "empty" }
                 );
-                if pad_button(ui, r, n, set, colour, loaded, &name, tokens).clicked() {
-                    deck.pad(p);
+                let imported = deck.track.as_ref().and_then(|t| t.hot_cue(n)).is_some();
+                let tip = if imported {
+                    "Imported hot cue (read-only); click to jump"
+                } else if set {
+                    "Your hot cue; saved in the background. Click to jump, Shift-click or right-click to clear"
+                } else {
+                    "Empty hot cue; click to set and save"
+                };
+                let response =
+                    pad_button(ui, r, n, set, colour, loaded, &name, tokens).on_hover_text(tip);
+                if response.clicked() {
+                    if ui.input(|i| i.modifiers.shift) {
+                        deck.clear_pad(p);
+                    } else {
+                        deck.pad(p);
+                    }
                 }
+                response.context_menu(|ui| {
+                    if ui
+                        .add_enabled(
+                            loaded && set && !imported,
+                            egui::Button::new(format!("Clear hot cue {n}")),
+                        )
+                        .on_disabled_hover_text(if imported {
+                            "Imported hot cue (read-only)"
+                        } else {
+                            "No hot cue to clear"
+                        })
+                        .clicked()
+                    {
+                        deck.clear_pad(p);
+                        ui.close();
+                    }
+                });
             }
             layout.pads[d] = (!deck.grid_open).then_some(grid.pads);
             // GRID shows the grid corrections in place of this deck's pads.
@@ -3105,6 +3180,11 @@ impl LibraryApp {
                             .unwrap_or_default();
                         (t.name.clone(), format!("decoding{pct}…"), tokens.muted_text)
                     }
+                    (Some(t), _) if deck.saved_cues.note.is_some() => (
+                        t.name.clone(),
+                        deck.saved_cues.note.clone().unwrap_or_default(),
+                        tokens.error,
+                    ),
                     (Some(t), _) if deck.sync_note.is_some() => (
                         t.name.clone(),
                         deck.sync_note.clone().unwrap_or_default(),
@@ -3774,7 +3854,7 @@ fn pad_button(
     }
     let g = painter.layout_no_wrap(n.to_string(), crate::theme::small_font(), ink);
     painter.galley(rect.center() - g.size() / 2.0, g, ink);
-    response.on_hover_text(name)
+    response
 }
 
 /// Deck letters loaded with track `id` (table badges).

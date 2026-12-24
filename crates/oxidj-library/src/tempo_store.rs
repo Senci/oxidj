@@ -78,6 +78,119 @@ fn bad() -> CatalogError {
 }
 
 impl Catalog {
+    /// Save a hot cue for a catalog source and slot (milliseconds).
+    pub fn set_hot_cue(
+        &mut self,
+        id: TrackId,
+        source: [u8; 32],
+        slot: u8,
+        position_ms: u32,
+    ) -> Result<(), CatalogError> {
+        if !(1..=8).contains(&slot) {
+            return Err(CatalogError::InvalidRecord("invalid hot cue slot"));
+        }
+        let key = track_key(id)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let known: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND sha256=?2)",
+            rusqlite::params![key, source.as_slice()],
+            |r| r.get(0),
+        )?;
+        if !known {
+            return Err(CatalogError::InvalidRecord("missing or stale track"));
+        }
+        tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256", rusqlite::params![key, slot, position_ms, source.as_slice()])?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Insert only if this source has no cue in the slot. Returns the existing
+    /// position on conflict, or `None` when inserted. Identity check, read and
+    /// write share one immediate transaction, including across connections.
+    pub fn set_hot_cue_if_empty(
+        &mut self,
+        id: TrackId,
+        source: [u8; 32],
+        slot: u8,
+        position_ms: u32,
+    ) -> Result<Option<u32>, CatalogError> {
+        if !(1..=8).contains(&slot) {
+            return Err(CatalogError::InvalidRecord("invalid hot cue slot"));
+        }
+        let key = track_key(id)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let known: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND sha256=?2)",
+            rusqlite::params![key, source.as_slice()],
+            |r| r.get(0),
+        )?;
+        if !known {
+            return Err(CatalogError::InvalidRecord("missing or stale track"));
+        }
+        let existing = tx.query_row(
+            "SELECT position_ms FROM track_hot_cues WHERE track_id=?1 AND slot=?2 AND source_sha256=?3",
+            rusqlite::params![key, slot, source.as_slice()], |r| r.get(0),
+        ).optional()?;
+        if existing.is_none() {
+            tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256", rusqlite::params![key, slot, position_ms, source.as_slice()])?;
+        }
+        tx.commit()?;
+        Ok(existing)
+    }
+
+    /// Read all eight cues for the current source identity in one snapshot.
+    pub fn hot_cues(
+        &self,
+        id: TrackId,
+        source: [u8; 32],
+    ) -> Result<[Option<u32>; 8], CatalogError> {
+        let mut stmt = self.connection.prepare("SELECT c.slot,c.position_ms FROM track_hot_cues c JOIN tracks t ON t.id=c.track_id WHERE c.track_id=?1 AND c.source_sha256=?2 AND t.sha256=?2")?;
+        let mut rows = stmt.query(rusqlite::params![track_key(id)?, source.as_slice()])?;
+        let mut pads = [None; 8];
+        while let Some(row) = rows.next()? {
+            let slot: u8 = row.get(0)?;
+            if !(1..=8).contains(&slot) {
+                return Err(CatalogError::InvalidRecord("invalid hot cue slot"));
+            }
+            pads[usize::from(slot - 1)] = Some(row.get(1)?);
+        }
+        Ok(pads)
+    }
+
+    /// Read a cue only if both its source and current track identity match.
+    pub fn hot_cue(
+        &self,
+        id: TrackId,
+        source: [u8; 32],
+        slot: u8,
+    ) -> Result<Option<u32>, CatalogError> {
+        if !(1..=8).contains(&slot) {
+            return Err(CatalogError::InvalidRecord("invalid hot cue slot"));
+        }
+        Ok(self.connection.query_row("SELECT c.position_ms FROM track_hot_cues c JOIN tracks t ON t.id=c.track_id WHERE c.track_id=?1 AND c.slot=?2 AND c.source_sha256=?3 AND t.sha256=?3", rusqlite::params![track_key(id)?, slot, source.as_slice()], |r| r.get(0)).optional()?)
+    }
+    /// Remove only a cue belonging to the current source identity.
+    pub fn remove_hot_cue(
+        &mut self,
+        id: TrackId,
+        source: [u8; 32],
+        slot: u8,
+    ) -> Result<bool, CatalogError> {
+        if !(1..=8).contains(&slot) {
+            return Err(CatalogError::InvalidRecord("invalid hot cue slot"));
+        }
+        let key = track_key(id)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let count = tx.execute("DELETE FROM track_hot_cues WHERE track_id=?1 AND slot=?2 AND source_sha256=?3 AND EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND sha256=?3)", rusqlite::params![key, slot, source.as_slice()])?;
+        tx.commit()?;
+        Ok(count != 0)
+    }
+
     /// Persist the beat-one anchor for a source-bound computed grid.
     pub fn set_grid_correction(
         &mut self,
@@ -875,6 +988,196 @@ mod tests {
     }
 
     #[test]
+    fn conditional_hot_cue_insert_keeps_existing_and_serializes_writers() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let track = c.insert_track("op", "/a", [7; 32], 10).unwrap();
+        assert_eq!(
+            c.set_hot_cue_if_empty(track.id, [7; 32], 1, 0).unwrap(),
+            None
+        );
+        assert_eq!(
+            c.set_hot_cue_if_empty(track.id, [7; 32], 1, 900).unwrap(),
+            Some(0)
+        );
+        assert!(c.set_hot_cue_if_empty(track.id, [8; 32], 1, 900).is_err());
+        assert!(c.set_hot_cue_if_empty(track.id, [7; 32], 0, 900).is_err());
+        assert!(c.set_hot_cue_if_empty(track.id, [7; 32], 9, 900).is_err());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let writers: Vec<_> = [5_000, 7_000]
+            .into_iter()
+            .map(|ms| {
+                let mut other = Catalog::open(&path).unwrap();
+                let gate = barrier.clone();
+                std::thread::spawn(move || {
+                    gate.wait();
+                    (
+                        ms,
+                        other
+                            .set_hot_cue_if_empty(track.id, [7; 32], 4, ms)
+                            .unwrap(),
+                    )
+                })
+            })
+            .collect();
+        let results: Vec<_> = writers.into_iter().map(|w| w.join().unwrap()).collect();
+        let winner = results
+            .iter()
+            .find(|(_, existing)| existing.is_none())
+            .unwrap()
+            .0;
+        assert_eq!(
+            results
+                .iter()
+                .filter(|(_, existing)| existing.is_none())
+                .count(),
+            1
+        );
+        assert_eq!(
+            results.iter().find_map(|(_, existing)| *existing),
+            Some(winner)
+        );
+        drop(c);
+        let c = Catalog::open(&path).unwrap();
+        assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), Some(0));
+        assert_eq!(c.hot_cue(track.id, [7; 32], 4).unwrap(), Some(winner));
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn saved_hot_cues_are_source_bound_and_support_slot_replacement_and_removal() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let track = c.insert_track("op", "/a", [7; 32], 10).unwrap();
+        c.set_hot_cue(track.id, [7; 32], 1, 123).unwrap();
+        c.set_hot_cue(track.id, [7; 32], 8, 456).unwrap();
+        c.set_hot_cue(track.id, [7; 32], 1, 99).unwrap();
+        assert_eq!(
+            c.hot_cues(track.id, [7; 32]).unwrap(),
+            [Some(99), None, None, None, None, None, None, Some(456)]
+        );
+        assert_eq!(c.hot_cues(track.id, [8; 32]).unwrap(), [None; 8]);
+        assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), Some(99));
+        assert_eq!(c.hot_cue(track.id, [8; 32], 1).unwrap(), None);
+        assert!(c.set_hot_cue(track.id, [8; 32], 1, 5).is_err());
+        assert!(c.set_hot_cue(track.id, [7; 32], 0, 5).is_err());
+        assert!(c.set_hot_cue(track.id, [7; 32], 9, 5).is_err());
+        assert!(
+            c.set_hot_cue(TrackId::new(999).unwrap(), [7; 32], 1, 5)
+                .is_err()
+        );
+        c.connection.execute_batch("CREATE TRIGGER refuse_cue BEFORE UPDATE ON track_hot_cues BEGIN SELECT RAISE(ABORT,'injected failure'); END;").unwrap();
+        assert!(c.set_hot_cue(track.id, [7; 32], 1, 55).is_err());
+        assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), Some(99));
+        c.connection
+            .execute_batch("DROP TRIGGER refuse_cue")
+            .unwrap();
+        c.connection
+            .execute(
+                "UPDATE tracks SET sha256=?1 WHERE id=1",
+                [[8_u8; 32].as_slice()],
+            )
+            .unwrap();
+        assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), None);
+        assert!(!c.remove_hot_cue(track.id, [7; 32], 1).unwrap());
+        c.connection
+            .execute(
+                "UPDATE tracks SET sha256=?1 WHERE id=1",
+                [[7_u8; 32].as_slice()],
+            )
+            .unwrap();
+        drop(c);
+        let mut c = Catalog::open(&path).unwrap();
+        assert_eq!(c.hot_cue(track.id, [7; 32], 8).unwrap(), Some(456));
+        assert!(!c.remove_hot_cue(track.id, [8; 32], 8).unwrap());
+        assert!(c.remove_hot_cue(track.id, [7; 32], 8).unwrap());
+        assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), Some(99));
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn schema_twelve_migrates_existing_catalog_and_stores_cue() {
+        let path = db();
+        {
+            let mut c = rusqlite::Connection::open(&path).unwrap();
+            rusqlite_migration::Migrations::from_slice(&crate::MIGRATION_LIST[..11])
+                .to_latest(&mut c)
+                .unwrap();
+            c.execute(
+                "INSERT INTO tracks VALUES(1,'/a',?1,10)",
+                [[7_u8; 32].as_slice()],
+            )
+            .unwrap();
+        }
+        let c = Catalog::open(&path).unwrap();
+        let version: i64 = c
+            .connection
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 12);
+        c.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,1,123,?1)", [[7_u8; 32].as_slice()]).unwrap();
+        for sql in [
+            "INSERT INTO track_hot_cues VALUES(1,0,1,zeroblob(32))",
+            "INSERT INTO track_hot_cues VALUES(1,9,1,zeroblob(32))",
+            "INSERT INTO track_hot_cues VALUES(1,2,-1,zeroblob(32))",
+            "INSERT INTO track_hot_cues VALUES(1,2,1,zeroblob(31))",
+            "INSERT INTO track_hot_cues VALUES(1,1,2,zeroblob(32))",
+        ] {
+            assert!(c.connection.execute(sql, []).is_err());
+        }
+        drop(c);
+        let c = Catalog::open(&path).unwrap();
+        let time: i64 = c
+            .connection
+            .query_row(
+                "SELECT position_ms FROM track_hot_cues WHERE track_id=1 AND slot=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(time, 123);
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn failed_schema_twelve_migration_rolls_back_and_retries() {
+        let path = db();
+        {
+            let mut c = rusqlite::Connection::open(&path).unwrap();
+            rusqlite_migration::Migrations::from_slice(&crate::MIGRATION_LIST[..11])
+                .to_latest(&mut c)
+                .unwrap();
+            c.execute_batch("CREATE TABLE track_hot_cues(marker TEXT); INSERT INTO track_hot_cues VALUES('keep');").unwrap();
+        }
+        assert!(matches!(
+            Catalog::open(&path),
+            Err(CatalogError::Migration(_))
+        ));
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let version: i64 = c
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 11);
+        let marker: String = c
+            .query_row("SELECT marker FROM track_hot_cues", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(marker, "keep");
+        c.execute_batch("DROP TABLE track_hot_cues").unwrap();
+        drop(c);
+        let c = Catalog::open(&path).unwrap();
+        let version: i64 = c
+            .connection
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 12);
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn failed_schema_eleven_migration_rolls_back_and_retries() {
         let path = db();
         {
@@ -908,14 +1211,14 @@ mod tests {
             .connection
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         drop(catalog);
         let _ = std::fs::remove_file(path);
     }
 
     #[test]
     fn unrelated_or_newer_catalog_is_refused_without_mutation() {
-        for version in [10, 12] {
+        for version in [10, 11, 12, 13] {
             let path = db();
             {
                 let c = rusqlite::Connection::open(&path).unwrap();
@@ -1007,7 +1310,7 @@ mod tests {
             .connection
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         assert_eq!(catalog.list_tracks().unwrap().len(), 1);
         let count: i64 = catalog
             .connection
@@ -1060,7 +1363,7 @@ mod tests {
             (version, journal.to_ascii_lowercase().as_str()),
             (crate::SCHEMA_VERSION, "wal")
         );
-        assert_eq!(crate::SCHEMA_VERSION, 11);
+        assert_eq!(crate::SCHEMA_VERSION, 12);
         let id = catalog.list_tracks().unwrap()[0].id;
         let kept: Vec<u8> = catalog
             .connection

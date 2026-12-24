@@ -232,6 +232,7 @@ pub(crate) struct LibraryApp {
         Result<std::sync::Arc<oxidj_library::LibraryNavigation>, String>,
     /// M8/D1 deck area (silent transport until D2).
     pub(crate) decks: crate::decks::DeckArea,
+    pub(crate) saved_cues: crate::saved_cues::SavedCues,
     pub(crate) artwork_cache: crate::artwork::Cache,
     /// W8 shell panel toggles (app state only, not persisted).
     pub(crate) show_nav: bool,
@@ -493,6 +494,7 @@ impl LibraryApp {
             keys_free: true,
             imported_navigation: Err("Imported playlists have not been loaded".into()),
             decks: Default::default(),
+            saved_cues: crate::saved_cues::SavedCues::new(readonly),
             artwork_cache: if readonly {
                 crate::artwork::Cache::read_only()
             } else {

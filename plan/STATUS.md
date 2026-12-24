@@ -1,5 +1,35 @@
 # Project Status
 
+## Saved local hot cues (v29) — independently approved
+
+`feature/saved-hot-cues-v29`: local pads restore and save through an ordered,
+source-bound background worker; verified same-track decks share accepted edits.
+Conditional edits remain deck-local until accepted; refused ones stay session-only
+on their originating deck. A stopped worker releases outstanding load checks.
+Imported cues retain precedence and stay read-only. Failed saves remain visible
+as session-only edits; capture-mode catalogs never receive cue writes. Ctrl+Z
+restores the latest local cue clear without consuming playlist undo; newer
+playlist edits undo first. Schema 12 adds the source-bound hot-cue table; the
+audio callback is unchanged.
+Independently approved at `f9c04e2ff5cade7765e1e37f15ccc1b35c159b46`;
+`cargo xtask ci-full` passed (UI: 480 passed, 4 ignored). Release and installation
+are tracked separately in `t_eb19abf1`.
+Schema 12 adds `track_hot_cues`. Shift-click or Shift+1–8 clears your cue;
+imported cues stay read-only and take precedence. Saved-cue XML export is deferred.
+Each real load and F5 hides cached cues until its own audio check completes;
+ordinary refresh preserves playing-deck cues even if the file disappears.
+Pads set during verification remain usable and use conditional background writes:
+a previously saved cue wins its slot, and a pending clear cannot delete it.
+The FIFO worker drains accepted changes on shutdown.
+
+Synthetic production-egui checks: 14 held-verification/order regressions and
+18 existing saved-cue tests passed; the conditional-insert storage test also
+passed with concurrent catalog connections. The final-tree gate is recorded in
+the handoff commit; independent review also passed a cross-deck retry fault-injection
+probe preserving the cue and subsequent retry. Inspected Night, Day and
+pad-menu captures are [included here](../docs/milestones/v29-saved-hot-cues/README.md).
+No private catalog access, push, install or vendor/hardware qualification.
+
 ## UI coherence pass (v28) — independently approved, 2026-12-24
 
 Independently approved at `d7d32e6430677831c659f2ea1a35d804ae1014f9`;
