@@ -1,6 +1,9 @@
 # Project Status
 
-## UI coherence pass (v28) — review pending, 2026-12-24
+## UI coherence pass (v28) — independently approved, 2026-12-24
+
+Independently approved at `d7d32e6430677831c659f2ea1a35d804ae1014f9`;
+`cargo xtask ci-full` passed.
 
 Branch `ui/coherence-v28`, task `t_857234ea`; not merged or installed. One table
 for library and playlists with title, artist, BPM and key; multi-select, exact undo,
