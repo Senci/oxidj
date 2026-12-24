@@ -1201,10 +1201,11 @@ impl DeckArea {
         }
     }
 
-    /// Status-bar text: where audio goes, or why it is silent.
+    /// Status-bar text: where audio goes, or that it is silent (the tooltip
+    /// says why).
     pub(crate) fn status(&self) -> (String, bool) {
         match self.engine.error() {
-            Some(reason) => (format!("NO AUDIO · {reason} · decks run silently"), false),
+            Some(_) => ("No audio output · decks run silently".to_owned(), false),
             None => (format!("AUDIO · {}", self.engine.output()), true),
         }
     }
@@ -1998,53 +1999,178 @@ pub(crate) fn detail_height(screen_h: f32) -> f32 {
     (screen_h * 0.28).clamp(DETAIL_MIN_H, 260.0)
 }
 
-/// Height of the deck panel's single content band (cover, controls, pitch
-/// column share its top and bottom edges).
+/// Smallest height of the deck row: header, loop row, CUE and PLAY.
 pub(crate) const BAND_H: f32 = 108.0;
 
 const BTN_GAP: f32 = 2.0;
-/// Loop, Load, GRID, SYNC, key-lock and range buttons: the 24 px target.
-const LOOP_W: f32 = 24.0;
+/// Fixed gap between the blocks of a deck: cover, transport, pads.
+const BLOCK_GAP: f32 = 8.0;
+/// Load, GRID, SYNC, key-lock and range buttons: the 24 px target.
 const LOOP_H: f32 = 24.0;
-const REPEAT_W: f32 = 14.0;
-const LEFT_W: f32 = 4.0 * LOOP_W + REPEAT_W + 4.0 * BTN_GAP;
-const CP_W: f32 = 44.0;
-const CP_H: f32 = 24.0;
-const PAD_SIZE: f32 = 24.0;
+/// Width of the Load and GRID buttons.
+const HEAD_W: f32 = 40.0;
+/// Transport column: four loop buttons over full-width CUE and PLAY.
+const TRANSPORT_W: std::ops::RangeInclusive<f32> = 102.0..=168.0;
+const TRANSPORT_TALL_MAX: f32 = 240.0;
+/// Side of a square hot-cue pad.
+const PAD_MIN: f32 = 24.0;
+const PAD_TALL_MAX: f32 = 60.0;
 const PAD_GAP: f32 = 2.0;
-const PADS_W: f32 = 4.0 * PAD_SIZE + 3.0 * PAD_GAP;
-const PITCH_W: f32 = 70.0;
+/// Tempo block: every row starts at its left edge and ends at its right one.
+const PITCH_W: f32 = 80.0;
 const FADER_W: f32 = 24.0;
 const META_H: f32 = 30.0;
-/// Narrowest deck column that still fits the cover beside the controls.
-const COVER_MIN_COLUMN: f32 =
-    RAIL + 4.0 + BAND_H + 8.0 + LEFT_W + 8.0 + PADS_W + 8.0 + PITCH_W + 6.0 + FADER_W;
+/// From here on the row (made tall by the mixer) stacks the cover and the
+/// title above the controls instead of putting the cover beside them.
+const TALL_H: f32 = 170.0;
 
-/// Largest growth of pads and CUE/PLAY relative to the minimum band.
-const MAX_SCALE: f32 = 1.3;
-
-/// Width the deck column needs for a band of height `h`.
-fn column_need(h: f32, cover: bool) -> f32 {
-    let scale = (h / BAND_H).clamp(1.0, MAX_SCALE);
-    RAIL + 4.0
-        + if cover { h + 8.0 } else { 0.0 }
-        + LEFT_W
-        + 8.0
-        + PADS_W * scale
-        + 8.0
-        + PITCH_W
-        + 6.0
-        + FADER_W
+/// Where everything in one deck column goes. It depends on the column, the
+/// cover setting and nothing else: a loaded and an empty deck look alike.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DeckGrid {
+    pub(crate) cover: Option<Rect>,
+    pub(crate) meta: Rect,
+    grid: Rect,
+    load: Rect,
+    loops: [Rect; 4],
+    cue: Rect,
+    play: Rect,
+    pads: [Rect; PADS],
+    /// Tempo block and the fader beside it.
+    pitch: Rect,
+    fader: Rect,
+    tall: bool,
 }
 
-/// Content-band height: fills the row (`avail`) as far as the deck column
-/// `column` can carry the (square) cover and the scaled controls.
-pub(crate) fn band_height(avail: f32, column: f32, cover: bool) -> f32 {
-    let mut h = avail.max(BAND_H).min(BAND_H * 3.0);
-    while h > BAND_H && column_need(h, cover) > column {
-        h -= 1.0;
+impl DeckGrid {
+    /// `mirror`: fader and tempo block on the left, next to the mixer.
+    pub(crate) fn new(col: Rect, mirror: bool, artwork: bool) -> Self {
+        let (top, bottom, h) = (col.top(), col.bottom(), col.height());
+        let across = |x0: f32, x1: f32| Rect::from_min_max(pos2(x0, top), pos2(x1, bottom));
+        let (fader, pitch, body) = if mirror {
+            let fader = across(col.left() + 4.0, col.left() + 4.0 + FADER_W);
+            let pitch = across(fader.right() + 6.0, fader.right() + 6.0 + PITCH_W);
+            let body = across(pitch.right() + BLOCK_GAP, col.right() - RAIL - 4.0);
+            (fader, pitch, body)
+        } else {
+            let fader = across(col.right() - FADER_W, col.right());
+            let pitch = across(fader.left() - 6.0 - PITCH_W, fader.left() - 6.0);
+            let body = across(col.left() + RAIL + 4.0, pitch.left() - BLOCK_GAP);
+            (fader, pitch, body)
+        };
+        let tall = h >= TALL_H;
+        let pads_w = |side: f32| 4.0 * side + 3.0 * PAD_GAP;
+        let min_controls = TRANSPORT_W.start() + BLOCK_GAP + pads_w(PAD_MIN);
+        let mut cover = None;
+        let mut free = body;
+        if !tall && artwork && body.width() >= h + BLOCK_GAP + min_controls {
+            let x = if mirror {
+                body.right() - h
+            } else {
+                body.left()
+            };
+            cover = Some(Rect::from_min_size(pos2(x, top), vec2(h, h)));
+            if mirror {
+                free.max.x -= h + BLOCK_GAP;
+            } else {
+                free.min.x += h + BLOCK_GAP;
+            }
+        }
+        // Pads are as large as the height and the narrowest transport allow;
+        // the transport takes the rest, up to its own maximum.
+        let w = free.width();
+        let beside = w >= min_controls;
+        let side_max = if tall {
+            PAD_TALL_MAX
+        } else {
+            (h - META_H - PAD_GAP) / 2.0
+        };
+        let pads_from = if beside {
+            TRANSPORT_W.start() + BLOCK_GAP
+        } else {
+            0.0
+        };
+        let side = ((w - pads_from - 3.0 * PAD_GAP) / 4.0).clamp(PAD_MIN, side_max);
+        let side = side.floor();
+        let block = if tall && !beside {
+            // Very narrow: pads above the transport, which also takes the
+            // height the cover is too narrow to use.
+            let cover = body.width() - BLOCK_GAP - 2.0 * HEAD_W - 4.0;
+            let head = if artwork { cover } else { 0.0 }.max(2.0 * HEAD_W + 4.0);
+            let used = head + 2.0 * side + PAD_GAP + 2.0 * BLOCK_GAP;
+            (h - used).max(3.0 * LOOP_H + 2.0 * PAD_GAP)
+        } else if tall {
+            (2.0 * side + PAD_GAP).max(3.0 * LOOP_H + 2.0 * PAD_GAP)
+        } else {
+            h - META_H
+        };
+        let transport_w = if beside {
+            let max = if tall {
+                TRANSPORT_TALL_MAX
+            } else {
+                *TRANSPORT_W.end()
+            };
+            (w - BLOCK_GAP - pads_w(side)).min(max).floor()
+        } else {
+            w
+        };
+        let x = free.left();
+        let y = bottom - block;
+        // Loop row, then CUE and PLAY share what is left of the block.
+        let loop_h = (block * 0.3).clamp(LOOP_H, 30.0).floor();
+        let big = (block - loop_h - 2.0 * PAD_GAP) / 2.0;
+        let cue = Rect::from_min_size(pos2(x, y + loop_h + PAD_GAP), vec2(transport_w, big));
+        let play = cue.translate(vec2(0.0, big + PAD_GAP));
+        let cell = (transport_w - 3.0 * PAD_GAP) / 4.0;
+        let loops = std::array::from_fn(|k| {
+            let at = pos2(x + k as f32 * (cell + PAD_GAP), y);
+            Rect::from_min_size(at, vec2(cell, loop_h))
+        });
+        let pads_h = 2.0 * side + PAD_GAP;
+        let pads_at = if beside {
+            pos2(x + transport_w + BLOCK_GAP, bottom - pads_h)
+        } else {
+            pos2(x, y - BLOCK_GAP - pads_h)
+        };
+        let pads = std::array::from_fn(|p| {
+            let step = vec2((p % 4) as f32, (p / 4) as f32) * (side + PAD_GAP);
+            Rect::from_min_size(pads_at + step, vec2(side, side))
+        });
+        let head = |x: f32, y: f32| Rect::from_min_size(pos2(x, y), vec2(HEAD_W, LOOP_H));
+        let (meta, grid, load) = if tall {
+            // Cover, and beside it the title over GRID and Load.
+            let end = y.min(pads_at.y) - BLOCK_GAP;
+            let mut text = Rect::from_min_max(body.min, pos2(body.right(), end));
+            if artwork {
+                let side = text
+                    .height()
+                    .min(body.width() - BLOCK_GAP - 2.0 * HEAD_W - 4.0);
+                cover = Some(Rect::from_min_size(body.min, vec2(side, side)));
+                text.min.x += side + BLOCK_GAP;
+            }
+            let grid = head(text.left(), end - LOOP_H);
+            text.max.y = grid.top() - 4.0;
+            (text, grid, grid.translate(vec2(HEAD_W + 4.0, 0.0)))
+        } else {
+            let load = head(free.right() - HEAD_W, top);
+            let grid = load.translate(vec2(-HEAD_W - 4.0, 0.0));
+            let end = pos2(grid.left() - 4.0, top + META_H);
+            (Rect::from_min_max(free.min, end), grid, load)
+        };
+        Self {
+            cover,
+            meta,
+            grid,
+            load,
+            loops,
+            cue,
+            play,
+            pads,
+            pitch,
+            fader,
+            tall,
+        }
     }
-    h.max(BAND_H)
 }
 
 /// Height of the detail + overview stack (0 when both are hidden).
@@ -2659,23 +2785,8 @@ impl LibraryApp {
             12.0
         };
         let column = (rect.width() - gap) / 2.0;
-        let cover_wanted = self.settings.show_artwork
-            && self.decks.decks.iter().any(|d| d.track.is_some())
-            && column >= COVER_MIN_COLUMN;
-        let band = band_height(rect.height(), column, cover_wanted);
-        self.decks.band_h = band;
-        let top = rect.top() + ((rect.height() - band) / 2.0).max(0.0);
-        // Pads and CUE/PLAY grow with the band, up to a sensible maximum.
-        let scale = (band / BAND_H).clamp(1.0, MAX_SCALE);
-        let pad_size = (PAD_SIZE * scale).round();
-        let cp_w = (CP_W * scale).round();
-        let cp_h = (CP_H * scale).round();
+        self.decks.band_h = rect.height();
         let cols = [
-            Rect::from_min_size(pos2(rect.left(), top), vec2(column, band)),
-            Rect::from_min_size(pos2(rect.right() - column, top), vec2(column, band)),
-        ];
-        // The tint and rail fill the whole row; the band sits centred in it.
-        let panels = [
             Rect::from_min_size(rect.min, vec2(column, rect.height())),
             Rect::from_min_size(
                 pos2(rect.right() - column, rect.top()),
@@ -2705,73 +2816,33 @@ impl LibraryApp {
         for (d, col) in cols.into_iter().enumerate() {
             let c = colours[d];
             let letter = DECKS[d];
-            let top = col.top();
-            let bottom = col.top() + band;
+            let (top, bottom) = (col.top(), col.bottom());
             let mirror = d == 1 && self.settings.mirror_b;
-            let panel = panels[d];
-            let painter = ui.painter_at(panel);
-            painter.rect_filled(panel, self.settings.deck_theme.radius(), c.wash);
+            let grid = DeckGrid::new(col, mirror, self.settings.show_artwork);
+            let painter = ui.painter_at(col);
+            painter.rect_filled(col, self.settings.deck_theme.radius(), c.wash);
             let rail_x = if mirror {
                 col.right() - RAIL
             } else {
                 col.left()
             };
             painter.rect_filled(
-                Rect::from_min_size(pos2(rail_x, panel.top()), vec2(RAIL, panel.height())),
+                Rect::from_min_size(pos2(rail_x, top), vec2(RAIL, col.height())),
                 0.0,
                 c.outer,
             );
             let deck = &mut self.decks.decks[d];
             let loaded = deck.ready();
-            let mut x = col.left() + RAIL + 4.0;
-            // Pitch column geometry: right edge, or (mirrored deck B) the
-            // left edge, nearest the mixer.
-            let fader_r = if mirror {
-                Rect::from_min_max(
-                    pos2(col.left() + 4.0, top),
-                    pos2(col.left() + 4.0 + FADER_W, bottom),
-                )
-            } else {
-                Rect::from_min_max(pos2(col.right() - FADER_W, top), pos2(col.right(), bottom))
-            };
-            let (pitch_left, pitch_right, body_right) = if mirror {
-                let l = fader_r.right() + 6.0;
-                x = l + PITCH_W + 8.0;
-                (l, l + PITCH_W, col.right() - RAIL - 4.0)
-            } else {
-                let r = fader_r.left() - 6.0;
-                (r - PITCH_W, r, r - PITCH_W - 6.0)
-            };
-            // Cover: square, full band height; dropped when too narrow.
-            let cover_fits = column >= COVER_MIN_COLUMN;
-            let show_cover = self.settings.show_artwork && deck.track.is_some() && cover_fits;
-            let mut body_right = body_right;
-            if show_cover {
-                let cx = if mirror { body_right - band } else { x };
-                let slot = Rect::from_min_size(pos2(cx, top), vec2(band, band));
-                crate::artwork::paint_cover(&painter, slot, &deck.art, c, &tokens);
-                layout.artwork[d] = Some(slot);
-                if mirror {
-                    body_right = cx - 8.0;
-                } else {
-                    x += band + 8.0;
+            let (cue_r, play_r) = (grid.cue, grid.play);
+            let (fader_r, pitch_left, pitch_right) =
+                (grid.fader, grid.pitch.left(), grid.pitch.right());
+            if let Some(slot) = grid.cover {
+                let mut colours = c;
+                if deck.track.is_none() {
+                    // The same place, quietly, so nothing moves on loading.
+                    colours.outer = tokens.border;
                 }
-            }
-            // Controls column: loop row, CUE, PLAY, bottom aligned.
-            let play_r = Rect::from_min_size(
-                pos2(x + (LEFT_W - cp_w) / 2.0, bottom - cp_h),
-                vec2(cp_w, cp_h),
-            );
-            let cue_r = play_r.translate(vec2(0.0, -(cp_h + 3.0)));
-            let loops_y = cue_r.top() - 3.0 - LOOP_H;
-            // Beside a tall mixer the row has room above the controls even
-            // where the cover does not fit next to them.
-            let room =
-                Rect::from_min_max(pos2(x, top + META_H + 8.0), pos2(body_right, loops_y - 8.0));
-            let side = room.width().min(room.height());
-            if self.settings.show_artwork && deck.track.is_some() && !show_cover && side >= 64.0 {
-                let slot = Rect::from_min_size(room.min, vec2(side, side));
-                crate::artwork::paint_cover(&painter, slot, &deck.art, c, &tokens);
+                crate::artwork::paint_cover(&painter, slot, &deck.art, colours, &tokens);
                 layout.artwork[d] = Some(slot);
             }
             let at_cue = loaded
@@ -2825,25 +2896,9 @@ impl LibraryApp {
             }
             layout.cue[d] = Some(cue_r);
             layout.play[d] = Some(play_r);
-            // Loop row: IN, OUT, repeat glyph, then halve / double.
-            let mut loop_rects = [Rect::NOTHING; 4];
+            // Loop row: IN, OUT, halve, double.
             let has_loop = deck.loop_range.is_some();
-            let mut lx = x;
-            for k in 0..4 {
-                if k == 2 {
-                    let glyph = Rect::from_min_size(pos2(lx, loops_y), vec2(REPEAT_W, LOOP_H));
-                    let ink = if has_loop { c.outer } else { tokens.muted_text };
-                    crate::icons::paint(
-                        &ui.painter_at(glyph),
-                        Icon::Repeat,
-                        glyph.shrink(1.0),
-                        ink,
-                    );
-                    lx += REPEAT_W + BTN_GAP;
-                }
-                let r = Rect::from_min_size(pos2(lx, loops_y), vec2(LOOP_W, LOOP_H));
-                lx += LOOP_W + BTN_GAP;
-                loop_rects[k] = r;
+            for (k, r) in grid.loops.into_iter().enumerate() {
                 let enabled = loaded && (k < 2 || has_loop);
                 let active = (k == 0 && deck.loop_in.is_some()) || (k == 1 && has_loop);
                 let name = ["loop in", "loop out / exit", "halve loop", "double loop"][k];
@@ -2884,28 +2939,13 @@ impl LibraryApp {
                     }
                 }
             }
-            layout.loops[d] = Some(loop_rects);
-            // Hot-cue pads 4 x 2, bottom aligned with PLAY; always 1..8
-            // left to right, also on deck B.
-            let pads_x = x + LEFT_W + 8.0;
-            let pads_top = bottom - (2.0 * pad_size + PAD_GAP);
-            let mut pad_rects = [Rect::NOTHING; PADS];
-            let pad_at = |p: usize| {
-                let (col_i, row_i) = ((p % 4) as f32, (p / 4) as f32);
-                Rect::from_min_size(
-                    pos2(
-                        pads_x + col_i * (pad_size + PAD_GAP),
-                        pads_top + row_i * (pad_size + PAD_GAP),
-                    ),
-                    vec2(pad_size, pad_size),
-                )
-            };
-            for (p, pad_rect) in pad_rects.iter_mut().enumerate() {
+            layout.loops[d] = Some(grid.loops);
+            // Hot-cue pads 4 x 2, beside the transport; always 1..8 left to
+            // right, also on deck B.
+            for (p, r) in grid.pads.into_iter().enumerate() {
                 if deck.grid_open {
                     break;
                 }
-                let r = pad_at(p);
-                *pad_rect = r;
                 let n = p + 1;
                 let set = deck.pads[p].is_some();
                 let colour = pad_colour(n, deck.track.as_ref().and_then(|t| t.hot_cue(n)));
@@ -2917,7 +2957,7 @@ impl LibraryApp {
                     deck.pad(p);
                 }
             }
-            layout.pads[d] = (!deck.grid_open).then_some(pad_rects);
+            layout.pads[d] = (!deck.grid_open).then_some(grid.pads);
             // GRID shows the grid corrections in place of this deck's pads.
             let reason = crate::grid_edit::disabled_reason(deck.track.as_ref()).map(str::to_owned);
             if deck.grid_open {
@@ -2941,9 +2981,9 @@ impl LibraryApp {
                 .enumerate()
                 {
                     let r = if i == 4 {
-                        pad_at(4).union(pad_at(7))
+                        grid.pads[4].union(grid.pads[7])
                     } else {
-                        pad_at(i)
+                        grid.pads[i]
                     };
                     buttons[i] = r;
                     let name = format!("Deck {letter} grid: {tip}");
@@ -2963,8 +3003,7 @@ impl LibraryApp {
                 }
                 layout.grid_buttons[d] = Some(buttons);
             }
-            // Metadata block (top of the band), Load at its right end.
-            let load_r = Rect::from_min_size(pos2(body_right - 40.0, top), vec2(40.0, LOOP_H));
+            let load_r = grid.load;
             let r = deck_button(
                 ui,
                 load_r,
@@ -2983,7 +3022,7 @@ impl LibraryApp {
                 load = Some(d);
             }
             layout.load[d] = Some(load_r);
-            let grid_r = load_r.translate(vec2(-44.0, 0.0));
+            let grid_r = grid.grid;
             if deck_button(
                 ui,
                 grid_r,
@@ -3001,7 +3040,7 @@ impl LibraryApp {
                 ui.ctx().request_repaint();
             }
             layout.grid_toggle[d] = Some(grid_r);
-            let meta = Rect::from_min_max(pos2(x, top), pos2(grid_r.left() - 4.0, top + META_H));
+            let meta = grid.meta;
             layout.metadata[d] = Some(meta);
             if self.settings.show_meta && meta.width() > 20.0 {
                 let (title, line2, ink2) = match (&deck.track, &deck.audio) {
@@ -3043,7 +3082,8 @@ impl LibraryApp {
                     (Some(t), _) => (
                         t.name.clone(),
                         format!(
-                            "DECK {letter} · {} / {}",
+                            "{}{letter} · {} / {}",
+                            if grid.tall { "" } else { "DECK " },
                             format_clock(deck.position_ms),
                             format_clock(t.duration_ms)
                         ),
@@ -3068,32 +3108,34 @@ impl LibraryApp {
                 ui.interact(meta, ui.scope_id().with(("deck-meta", d)), Sense::hover())
                     .on_hover_text(full);
                 let mp = ui.painter_at(meta);
-                for (k, (text, ink, size)) in [
-                    (title, ink1, crate::theme::BODY_TEXT),
+                let mut y = meta.top();
+                for (text, ink, size, rows) in [
+                    (title, ink1, crate::theme::BODY_TEXT, 4),
                     (
                         line2,
                         crate::theme::ink(ink2, tokens),
                         crate::theme::SMALL_TEXT,
+                        3,
                     ),
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                ] {
                     if text.is_empty() {
                         continue;
                     }
-                    let g = egui::WidgetText::from(egui::RichText::new(text).size(size).color(ink))
-                        .into_galley(
-                            ui,
-                            Some(egui::TextWrapMode::Truncate),
-                            meta.width(),
-                            egui::TextStyle::Small,
-                        );
-                    let y = meta.top() + if k == 0 { 0.0 } else { 15.5 };
+                    // Beside a large cover the name wraps instead of being cut.
+                    let font = FontId::proportional(size);
+                    let mut job = egui::text::LayoutJob::simple_singleline(text, font, ink);
+                    job.wrap.max_width = meta.width();
+                    job.wrap.max_rows = if grid.tall { rows } else { 1 };
+                    job.wrap.break_anywhere = !grid.tall;
+                    job.break_on_newline = false;
+                    let g = ui.painter().layout_job(job);
+                    let height = g.size().y;
                     mp.galley(pos2(meta.left(), y), g, ink);
+                    y += if grid.tall { height + 2.0 } else { 15.5 };
                 }
             }
-            // Pitch column: BPM, SYNC + key lock, KEY, remaining, range.
+            // Tempo block: BPM, SYNC + key lock, key and remaining time, value
+            // and range, spread evenly over the row's height.
             let right_aligned = |ui: &Ui, text: String, font: FontId, ink: Color32, y: f32| {
                 let g = ui.painter().layout_no_wrap(text, font, ink);
                 let px = if mirror {
@@ -3121,17 +3163,17 @@ impl LibraryApp {
                 top,
             );
             layout.bpm[d] = Some(bpm_r);
-            let row_y = top + 30.0;
-            let (sync_r, lock_r) = if mirror {
-                let s = Rect::from_min_size(pos2(pitch_left, row_y), vec2(40.0, LOOP_H));
-                let l = Rect::from_min_size(pos2(s.right() + BTN_GAP, row_y), vec2(24.0, LOOP_H));
-                (s, l)
-            } else {
-                let l = Rect::from_min_size(pos2(pitch_right - 24.0, row_y), vec2(24.0, LOOP_H));
-                let s =
-                    Rect::from_min_size(pos2(l.left() - BTN_GAP - 40.0, row_y), vec2(40.0, LOOP_H));
-                (s, l)
-            };
+            let line = crate::theme::SMALL_TEXT + 4.0;
+            let info_h = if grid.tall { 2.0 * line } else { line };
+            let spare = (col.height() - 28.0 - 2.0 * LOOP_H - info_h) / 3.0;
+            let sync_r = Rect::from_min_size(
+                pos2(pitch_left, top + 28.0 + spare),
+                vec2(PITCH_W - 24.0 - BTN_GAP, LOOP_H),
+            );
+            let lock_r = Rect::from_min_max(
+                pos2(sync_r.right() + BTN_GAP, sync_r.top()),
+                pos2(pitch_right, sync_r.bottom()),
+            );
             let sync_hover = match &deck.sync_note {
                 Some(note) => note.clone(),
                 None if deck.sync => format!(
@@ -3186,13 +3228,6 @@ impl LibraryApp {
             layout.key_lock[d] = Some(lock_r);
             let key = deck.track.as_ref().and_then(|t| t.key.as_deref());
             let key: String = key.unwrap_or("—").chars().take(6).collect();
-            right_aligned(
-                ui,
-                format!("KEY {key}"),
-                crate::theme::small_mono(),
-                tokens.muted_text,
-                top + 55.0,
-            );
             let remaining = deck
                 .track
                 .as_ref()
@@ -3203,42 +3238,33 @@ impl LibraryApp {
                     )
                 })
                 .unwrap_or_else(|| "−–:––".into());
-            let time_r = right_aligned(
-                ui,
-                remaining,
-                crate::theme::small_mono(),
-                tokens.text,
-                top + 69.5,
-            );
-            crate::icons::paint(
-                ui.painter(),
-                Icon::Timer,
-                Rect::from_center_size(
-                    pos2(
-                        if mirror {
-                            time_r.right() + 9.0
-                        } else {
-                            time_r.left() - 9.0
-                        },
-                        time_r.center().y,
-                    ),
-                    vec2(12.0, 12.0),
-                ),
-                tokens.muted_text,
-            );
+            // One line; on a tall row the key stands above the time.
+            let small = |text: String, ink: Color32| {
+                ui.painter()
+                    .layout_no_wrap(text, crate::theme::small_font(), ink)
+            };
+            let time_g = small(remaining, tokens.text);
+            let mut key_g = small(format!("KEY {key}"), tokens.muted_text);
+            if !grid.tall && key_g.size().x + 4.0 + time_g.size().x > PITCH_W {
+                key_g = small(key, tokens.muted_text);
+            }
+            let info = sync_r.bottom() + spare;
+            let time_y = if grid.tall { info + line } else { info };
+            ui.painter()
+                .galley(pos2(pitch_left, info), key_g, tokens.muted_text);
+            let time_x = if grid.tall {
+                pitch_left
+            } else {
+                pitch_right - time_g.size().x
+            };
+            let time_r = Rect::from_min_size(pos2(time_x, time_y), time_g.size());
+            ui.painter().galley(time_r.min, time_g, tokens.text);
             layout.time[d] = Some(time_r);
             // Range button and the live tempo value on the bottom row.
-            let range_r = if mirror {
-                Rect::from_min_max(
-                    pos2(pitch_left, bottom - LOOP_H),
-                    pos2(pitch_left + 38.0, bottom),
-                )
-            } else {
-                Rect::from_min_max(
-                    pos2(pitch_right - 38.0, bottom - LOOP_H),
-                    pos2(pitch_right, bottom),
-                )
-            };
+            let range_r = Rect::from_min_max(
+                pos2(pitch_right - HEAD_W, bottom - LOOP_H),
+                pos2(pitch_right, bottom),
+            );
             if deck_button(
                 ui,
                 range_r,
@@ -3267,7 +3293,7 @@ impl LibraryApp {
                     widgets.inactive.bg_fill = tokens.border;
                     widgets.hovered.bg_fill = tokens.border;
                     widgets.active.bg_fill = tokens.border;
-                    ui.spacing_mut().slider_width = band;
+                    ui.spacing_mut().slider_width = col.height();
                     ui.spacing_mut().interact_size.y = FADER_W;
                     ui.put(
                         fader_r,
@@ -3335,23 +3361,15 @@ impl LibraryApp {
                 // A narrower Settings range clamps the fader.
                 deck.tempo_pct = deck.tempo_pct.clamp(-range, range);
             }
+            // A true minus is as wide as the plus: the digits stay in place.
+            let value = format!("{:+.1}%", ((deck.speed() - 1.0) * 100.0) as f32);
             let value = ui.painter().layout_no_wrap(
-                format!("{:+.1}%", ((deck.speed() - 1.0) * 100.0) as f32),
-                crate::theme::small_mono(),
+                value.replace('-', "−"),
+                crate::theme::small_font(),
                 tokens.text,
             );
-            ui.painter().galley(
-                pos2(
-                    if mirror {
-                        range_r.right() + 4.0
-                    } else {
-                        range_r.left() - 4.0 - value.size().x
-                    },
-                    range_r.center().y - value.size().y / 2.0,
-                ),
-                value,
-                tokens.text,
-            );
+            let at = pos2(pitch_left, range_r.center().y - value.size().y / 2.0);
+            ui.painter().galley(at, value, tokens.text);
             layout.tempo[d] = Some(fader_r);
         }
         if let Some((d, action)) = grid_press {

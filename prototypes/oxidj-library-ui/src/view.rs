@@ -403,10 +403,10 @@ impl LibraryApp {
                 }
                 self.shell.settings = Some(gear.rect);
                 ui.separator();
-                // W11: one segmented Nav | Details | Decks group (left to right
+                // W11: one segmented Library | Details | Decks group (left to right
                 // inside the right-to-left toolbar row).
                 let cells = [
-                    ("Nav", self.show_nav),
+                    ("Library", self.show_nav),
                     ("Details", self.show_details),
                     ("Decks", self.show_decks),
                 ];
@@ -582,7 +582,10 @@ impl LibraryApp {
                     ui.separator();
                 }
                 ui.label(egui::RichText::new(status).small().strong().color(colour))
-                    .on_hover_text("Deck audio output (D2): both decks mixed at unity; without a device the decks keep running silently");
+                    .on_hover_text(match self.decks.engine.error() {
+                        Some(reason) => format!("{reason}. Choose an output in Settings, under Audio."),
+                        None => "Where the decks are heard. Change it in Settings, under Audio.".to_owned(),
+                    });
                 ui.separator();
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

@@ -13,9 +13,7 @@ pub(crate) enum Icon {
     Pause,
     LogIn,
     LogOut,
-    Repeat,
     Lock,
-    Timer,
     Headphones,
     Settings,
     Plus,
@@ -133,26 +131,6 @@ impl Icon {
                     },
                     line(&[(16.0, 17.0), (21.0, 12.0), (16.0, 7.0)]),
                     line(&[(21.0, 12.0), (9.0, 12.0)]),
-                ]
-            }
-            Icon::Repeat => {
-                let mut upper = vec![pos2(3.0, 11.0)];
-                arc(&mut upper, 7.0, 10.0, 4.0, 180.0, 270.0);
-                upper.push(pos2(21.0, 6.0));
-                let mut lower = vec![pos2(21.0, 13.0)];
-                arc(&mut lower, 17.0, 14.0, 4.0, 0.0, 90.0);
-                lower.push(pos2(3.0, 18.0));
-                vec![
-                    line(&[(17.0, 2.0), (21.0, 6.0), (17.0, 10.0)]),
-                    Path {
-                        points: upper,
-                        closed: false,
-                    },
-                    line(&[(7.0, 22.0), (3.0, 18.0), (7.0, 14.0)]),
-                    Path {
-                        points: lower,
-                        closed: false,
-                    },
                 ]
             }
             Icon::Lock => {
@@ -303,11 +281,6 @@ impl Icon {
                 line(&[(4.0, 12.0), (20.0, 12.0)]),
                 line(&[(4.0, 18.0), (20.0, 18.0)]),
             ],
-            Icon::Timer => vec![
-                line(&[(10.0, 2.0), (14.0, 2.0)]),
-                line(&[(12.0, 14.0), (15.0, 11.0)]),
-                circle(12.0, 14.0, 8.0),
-            ],
         }
     }
 
@@ -349,9 +322,7 @@ mod tests {
             Icon::Pause,
             Icon::LogIn,
             Icon::LogOut,
-            Icon::Repeat,
             Icon::Lock,
-            Icon::Timer,
             Icon::Headphones,
             Icon::Settings,
             Icon::Plus,

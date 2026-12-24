@@ -2282,7 +2282,7 @@ fn playhead_follows_the_engine_not_wall_clock() {
 
 /// Mixer volume reaches the engine only while the mixer is visible; a
 /// hidden mixer is exact unity (D4: bit-identical bypass). A decode failure is shown on its deck and
-/// leaves it inert; no device = a visible NO AUDIO status, decks still run.
+/// leaves it inert; no device = a visible status, decks still run.
 #[test]
 fn volume_unity_bypass_decode_failure_and_silent_fallback() {
     let (root, mut h) = fresh("vol", 20.0);
@@ -2372,7 +2372,7 @@ fn volume_unity_bypass_decode_failure_and_silent_fallback() {
     assert!(
         texts(&out)
             .iter()
-            .any(|(t, _)| t == "NO AUDIO · no audio output device · decks run silently")
+            .any(|(t, _)| t == "No audio output · decks run silently")
     );
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -2856,7 +2856,7 @@ fn key_lock_and_sync_buttons_match_tempo_and_phase() {
         "both decks read 120 × 1.02"
     );
     assert!(
-        t.iter().any(|(s, _)| s == "-1.3%"),
+        t.iter().any(|(s, _)| s == "−1.3%"),
         "B's fader shows the synced pitch"
     );
     let readout: Vec<&String> = t
@@ -3147,7 +3147,7 @@ fn mixer_eq_and_filter_paint_rotary_controls() {
 }
 
 #[test]
-fn mixer_trim_indicator_distinct_from_filter_across_presets() {
+fn mixer_channel_controls_use_their_deck_colour_and_trim_is_square() {
     let (root, mut h) = fresh("trim_colours", 1.0);
     h.app.settings.sections.mixer = true;
     for theme in ThemeMode::ALL {
@@ -3185,19 +3185,19 @@ fn mixer_trim_indicator_distinct_from_filter_across_presets() {
                     })
                     .expect("production trim square")
             };
+            // The deck's own colour for every knob; TRIM differs by shape.
             for d in 0..2 {
                 let trim = square_ink(layout.trim[d].unwrap());
                 let filter = indicator(layout.filter[d].unwrap());
-                assert_ne!(trim, filter, "{theme:?} {palette:?} deck {d}");
-                let tokens = theme.tokens();
-                assert_eq!(
-                    trim,
-                    if tokens.primary == filter {
-                        tokens.secondary
-                    } else {
-                        tokens.primary
-                    }
-                );
+                let own = decks::deck_colours(palette, d, theme.tokens()).outer;
+                assert_eq!((trim, filter), (own, own), "{theme:?} {palette:?} deck {d}");
+                // So does the active crossfader side.
+                let side = layout.assign[d].unwrap()[2 * d];
+                let fill = out.shapes.iter().find_map(|s| match &s.shape {
+                    Shape::Rect(r) if s.clip_rect == side && r.fill == own => Some(r.fill),
+                    _ => None,
+                });
+                assert_eq!(fill, Some(own), "{theme:?} {palette:?} assign {d}");
             }
         }
     }
@@ -5264,10 +5264,6 @@ fn deck_panel_v2_icons_use_the_button_colour_and_no_emoji() {
     let pause = stroke_colours_in(&out, play_r);
     assert_eq!(pause.len(), 2, "pause draws two bars");
     assert!(pause.iter().all(|c| *c != tokens.success));
-    // Timer icon beside the remaining time.
-    let time = h.layout().time[0].unwrap();
-    let timer = stroke_colours_in(&out, time.expand2(egui::vec2(16.0, 2.0)));
-    assert!(timer.len() >= 3, "timer icon painted");
     // No emoji or pictographs in the deck panel's painted text.
     let strip = h.layout().strip.unwrap();
     for (s, _) in texts(&out)
@@ -5396,13 +5392,14 @@ fn mixer_v2_default_outside_knobs_full_height_faders_and_crossfader_line() {
                 assert!(found >= 1, "{text} inside its cell at {size:?}");
             }
             assert_label(&out, "TRIM", trim, true);
-            // TRIM is a small purple (primary) square.
-            let purple = out.shapes.iter().any(|s| {
-                matches!(&s.shape, Shape::Rect(r) if r.fill == tokens.primary
+            // TRIM is a small square in the deck's own colour.
+            let own = decks::deck_colours(h.app.settings.deck_palette, d, tokens).outer;
+            let square = out.shapes.iter().any(|s| {
+                matches!(&s.shape, Shape::Rect(r) if r.fill == own
                     && trim.contains_rect(s.clip_rect)
                     && (r.rect.width() - r.rect.height()).abs() < 0.5)
             });
-            assert!(purple, "TRIM square in the primary ink");
+            assert!(square, "TRIM square in the deck colour");
         }
         // Optional selectors and A / B labels are absent by default.
         assert!(texts(&out).iter().all(|(t, _)| t != "LINE ▾"));
@@ -6029,7 +6026,20 @@ fn deck_band_fills_the_row_with_square_cover_at_three_sizes() {
                 for d in 0..2 {
                     let cover = l.artwork[d].unwrap_or_else(|| panic!("{tag}: cover {d}"));
                     assert!(near(cover.width(), cover.height()), "{tag}: square");
-                    assert!(near(cover.top(), top) && near(cover.bottom(), top + band));
+                    assert!(near(cover.top(), top), "{tag}");
+                    if arr == Arr::D {
+                        // Thin row: the cover is as tall as the row.
+                        assert!(near(cover.bottom(), top + band), "{tag}");
+                    } else {
+                        // Beside the mixer the cover stands on the controls,
+                        // and nothing of the row is left empty.
+                        assert_eq!(band, strip.height(), "{tag}");
+                        let controls = l.loops[d].unwrap()[0]
+                            .top()
+                            .min(l.pads[d].unwrap()[0].top());
+                        let gap = controls - cover.bottom();
+                        assert!((0.0..=24.0).contains(&gap), "{tag}: gap {gap}");
+                    }
                     assert!(near(l.play[d].unwrap().bottom(), top + band), "{tag}");
                     assert!(near(l.tempo[d].unwrap().bottom(), top + band), "{tag}");
                     assert!(near(l.pads[d].unwrap()[7].bottom(), top + band), "{tag}");

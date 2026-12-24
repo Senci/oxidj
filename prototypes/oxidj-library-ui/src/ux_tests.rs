@@ -505,9 +505,7 @@ fn text_rects(shell: &mut Shell, text: &str) -> Vec<Rect> {
     let table = shell.table();
     let mut rects: Vec<_> = texts(&out)
         .into_iter()
-        .filter(|(t, r)| {
-            (t == text || t.ends_with(&format!(" · {text}"))) && table.contains(r.center())
-        })
+        .filter(|(t, r)| t == text && table.contains(r.center()))
         .map(|(_, r)| r)
         .collect();
     rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
@@ -923,17 +921,275 @@ fn faint_texts(out: &egui::FullOutput) -> Vec<String> {
     faint
 }
 
+const SIZES: [(f32, f32); 5] = [
+    (800.0, 600.0),
+    (1000.0, 900.0),
+    (1280.0, 720.0),
+    (1440.0, 900.0),
+    (1920.0, 1080.0),
+];
+
+#[test]
+fn deck_controls_share_one_grid_and_never_move_with_the_track() {
+    let near = |a: f32, b: f32| (a - b).abs() < 0.6;
+    let (root, db) = library("v28-grid");
+    for (w, h) in SIZES {
+        for (mixer, mirror, artwork) in [
+            (false, false, true),
+            (true, false, true),
+            (false, true, true),
+            (true, true, true),
+            (false, false, false),
+            (true, false, false),
+        ] {
+            let tag = format!("{w}x{h} mixer={mixer} mirror={mirror} artwork={artwork}");
+            let mut shell = Shell::new(&db, w);
+            shell.screen.max.y = h;
+            shell.app.settings.sections.mixer = mixer;
+            shell.app.settings.mirror_b = mirror;
+            shell.app.settings.show_artwork = artwork;
+            let place = |shell: &Shell| {
+                let l = shell.app.decks.layout;
+                [0, 1].map(|d| {
+                    let mut all = vec![
+                        l.metadata[d].unwrap(),
+                        l.grid_toggle[d].unwrap(),
+                        l.load[d].unwrap(),
+                        l.cue[d].unwrap(),
+                        l.play[d].unwrap(),
+                        l.sync[d].unwrap(),
+                        l.key_lock[d].unwrap(),
+                        l.range[d].unwrap(),
+                        l.tempo[d].unwrap(),
+                    ];
+                    all.extend(l.loops[d].unwrap());
+                    all.extend(l.artwork[d]);
+                    all
+                })
+            };
+            shell.settle();
+            let empty = place(&shell);
+            let pads = shell.app.decks.layout.pads;
+            plain(&mut shell, egui::Key::Home);
+            plain(&mut shell, egui::Key::A);
+            assert_eq!(place(&shell), empty, "{tag}: one deck loaded");
+            plain(&mut shell, egui::Key::B);
+            assert!(deck_name(&shell, 0).is_some() && deck_name(&shell, 1).is_some());
+            assert_eq!(place(&shell), empty, "{tag}: both decks loaded");
+            assert_eq!(shell.app.decks.layout.pads, pads, "{tag}");
+            shell.app.decks.decks[0].grid_open = true;
+            shell.settle();
+            assert_eq!(place(&shell), empty, "{tag}: GRID open");
+            let l = shell.app.decks.layout;
+            let buttons = l.grid_buttons[0].unwrap();
+            assert_eq!(
+                buttons[..4],
+                pads[0].unwrap()[..4],
+                "{tag}: GRID on the pads"
+            );
+
+            let strip = l.strip.unwrap();
+            for d in 0..2 {
+                let (cue, play, loops) =
+                    (l.cue[d].unwrap(), l.play[d].unwrap(), l.loops[d].unwrap());
+                let pads = pads[d].unwrap();
+                let tag = format!("{tag} deck {d}");
+                // The transport is one block: same left and right edges.
+                assert!(near(loops[0].left(), cue.left()) && near(cue.left(), play.left()));
+                assert!(near(loops[3].right(), cue.right()) && near(cue.right(), play.right()));
+                assert!(near(play.bottom(), strip.bottom()), "{tag}: {play:?}");
+                // CUE and PLAY are the largest controls.
+                let area = |r: Rect| r.width() * r.height();
+                assert_eq!(cue.size(), play.size());
+                for r in loops {
+                    assert!(area(r) < area(play), "{tag}");
+                }
+                // The pads follow after the fixed gap; without room for that
+                // they stand on the transport, on its left edge.
+                let beside = near(pads[0].left(), play.right() + 8.0)
+                    && near(pads[7].bottom(), play.bottom());
+                let above = near(pads[0].left(), play.left())
+                    && near(pads[7].bottom(), loops[0].top() - 8.0);
+                assert!(
+                    beside || (above && mixer && w < 1000.0),
+                    "{tag}: {pads:?} {play:?}"
+                );
+                assert!(pads[0].width() >= 24.0 && near(pads[0].width(), pads[0].height()));
+                // The tempo block has one left and one right edge.
+                let (sync, lock, range) = (
+                    l.sync[d].unwrap(),
+                    l.key_lock[d].unwrap(),
+                    l.range[d].unwrap(),
+                );
+                assert!(near(lock.right(), range.right()), "{tag}");
+                let time = l.time[d].unwrap();
+                assert!(time.left() >= sync.left() - 0.6 && time.right() <= range.right() + 0.6);
+                assert!(sync.bottom() + 2.0 <= time.top() && time.bottom() + 2.0 <= range.top());
+                // No hole above the controls: cover or title reach down to them.
+                if let Some(cover) = l.artwork[d] {
+                    let top = loops[0].top().min(pads[0].top());
+                    assert!(
+                        near(cover.bottom(), strip.bottom()) || top - cover.bottom() <= 24.0,
+                        "{tag}: cover {cover:?} controls {top}"
+                    );
+                    assert!(near(cover.width(), cover.height()), "{tag}");
+                }
+            }
+            drop(shell);
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn deck_digits_keep_their_width_while_they_change() {
+    let (root, db) = library("v28-digits");
+    let shell = Shell::new(&db, 1440.0);
+    let size = |text: &str, font: egui::FontId| {
+        shell.ctx.fonts_mut(|f| {
+            f.layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
+                .size()
+                .x
+        })
+    };
+    for font in [
+        theme::small_font(),
+        egui::FontId::proportional(theme::DISPLAY_TEXT),
+    ] {
+        for (a, b) in [("−1:11", "−0:28"), ("128.0", "111.1"), ("+0.1%", "−8.8%")] {
+            assert_eq!(size(a, font.clone()), size(b, font.clone()), "{a} {b}");
+        }
+    }
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_table_shows_whole_columns_only_and_says_how_many_are_hidden() {
+    let (root, db) = library("v28-columns");
+    for (w, h) in SIZES {
+        for playlist in [false, true] {
+            let tag = format!("{w}x{h} playlist={playlist}");
+            let mut shell = Shell::new(&db, w);
+            shell.screen.max.y = h;
+            shell.app.show_decks = false;
+            if playlist {
+                shell.app.select_playlist(vec![0, 0]);
+            }
+            let out = shell.settle();
+            let table = shell.table();
+            let button = find(&nodes(&out), "Columns").2;
+            let header = |name: &str| {
+                nodes(&out)
+                    .iter()
+                    .find(|n| {
+                        n.1.as_deref()
+                            .is_some_and(|l| l == name || l.starts_with(&format!("{name}, ")))
+                            && (n.2.center().y - button.center().y).abs() < 2.0
+                    })
+                    .map(|n| n.2)
+            };
+            // Title, artist, BPM and key fit at every size.
+            for name in ["Title", "Artist", "BPM", "Key"] {
+                assert!(header(name).is_some(), "{tag}: {name}");
+            }
+            assert_eq!(header("Playlist order").is_some(), playlist, "{tag}");
+            let shown = crate::table::LABELS.iter().filter(|l| header(l).is_some());
+            let hidden = 7 - shown.count();
+            let label = match (table.width() >= 560.0, hidden) {
+                (true, 0) => "Columns".to_owned(),
+                (true, n) => format!("Columns +{n}"),
+                (_, n) => format!("+{n}"),
+            };
+            let all = texts(&out);
+            let cue = all
+                .iter()
+                .any(|(t, r)| *t == label && button.contains_rect(*r));
+            assert!(cue, "{tag}: {label}");
+            for shape in &out.shapes {
+                let egui::Shape::Text(t) = &shape.shape else {
+                    continue;
+                };
+                let r = t.visual_bounding_rect();
+                let in_rows = table.contains(r.center())
+                    && r.top() > button.top()
+                    && r.center().y < table.bottom() - 24.0
+                    && !button.contains(r.center());
+                if in_rows {
+                    assert!(
+                        shape.clip_rect.contains_rect(r),
+                        "{tag}: {:?}",
+                        t.galley.text()
+                    );
+                    assert!(r.right() <= button.left(), "{tag}: {:?}", t.galley.text());
+                }
+            }
+            // Numbers and keys are never shortened.
+            for text in ["120.00", "1A", "121.00", "2A"] {
+                assert!(all.iter().any(|(t, _)| t == text), "{tag}: {text}");
+            }
+            if playlist {
+                assert!(all.iter().any(|(t, _)| t == "Song 0"), "{tag}: bare title");
+                assert!(
+                    all.iter().any(|(t, _)| t == "2 · Song 1"),
+                    "{tag}: position"
+                );
+            }
+        }
+    }
+    // "#" brings the playlist's own order back.
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.app.select_playlist(vec![0, 0]);
+    press_named(&mut shell, "Title");
+    let sorted = press_named(&mut shell, "Title, sorted ascending");
+    assert!(texts(&sorted).iter().any(|(t, _)| t == "4 · Song 3"));
+    assert!(shell.app.imported_sort.is_some());
+    press_named(&mut shell, "Playlist order");
+    assert!(shell.app.imported_sort.is_none());
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn settings_window_is_as_tall_as_its_tab_and_themes_are_equally_wide() {
+    let (root, db) = library("v28-settings-size");
+    for (w, h) in SIZES {
+        let mut shell = Shell::new(&db, w);
+        shell.screen.max.y = h;
+        shell.shortcut(egui::Key::Comma);
+        for tab in 0..5 {
+            let tabs = shell.app.settings_ui.layout.tabs.unwrap();
+            let out = shell.click(tabs[tab].center());
+            let layout = shell.app.settings_ui.layout;
+            let window = layout.window.unwrap();
+            let tag = format!("{w}x{h} tab {tab}: {window:?}");
+            assert!(shell.screen.contains_rect(window), "{tag}");
+            let close = nodes(&out)
+                .into_iter()
+                .filter(|n| n.1.as_deref() == Some("Close"))
+                .map(|n| n.2)
+                .find(|r| r.height() >= 24.0)
+                .unwrap();
+            if window.height() < h - 40.0 {
+                let below = window.bottom() - close.bottom();
+                assert!((0.0..=16.0).contains(&below), "{tag}: {below} below Close");
+            }
+            if let Some(cells) = layout.theme {
+                for cell in cells {
+                    assert!((cell.width() - cells[0].width()).abs() < 0.6, "{tag}");
+                }
+            }
+        }
+        drop(shell);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn whole_app_fits_reads_and_can_be_hit_at_five_sizes_in_both_themes() {
     let (root, db) = library("v28-fit");
     let mut problems = vec![];
-    for (w, h) in [
-        (800.0, 600.0),
-        (1000.0, 900.0),
-        (1280.0, 720.0),
-        (1440.0, 900.0),
-        (1920.0, 1080.0),
-    ] {
+    for (w, h) in SIZES {
         for mode in [ThemeMode::TokyoNight, ThemeMode::TokyoDay] {
             let mut shell = Shell::new(&db, w);
             shell.screen.max.y = h;

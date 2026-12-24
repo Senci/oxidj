@@ -27,10 +27,68 @@ pub(super) const COLUMNS_WORD_WIDTH: f32 = 560.0;
 /// Room the Columns button takes at the right end of the header.
 pub(super) fn columns_reserve(viewport: f32) -> f32 {
     if viewport >= COLUMNS_WORD_WIDTH {
-        100.0
+        108.0
     } else {
-        32.0
+        40.0
     }
+}
+
+/// Width of the playlist-position column.
+pub(super) const POSITION_WIDTH: f32 = 36.0;
+/// What [`column_header`] returns for a click on the position column.
+pub(super) const POSITION: usize = COLUMNS;
+
+/// Narrowest width of each column, by ID, when the window is short of room.
+const NARROWEST: [u16; COLUMNS] = [120, 76, 90, 68, 56, 80, 70, 120, 90, 132, 104, 52];
+
+/// Widths for `room` points: when the columns do not all fit, those still at
+/// their default width give way so that as many leading ones as possible do.
+/// Widths the user chose are kept.
+pub(super) fn fit_to(
+    columns: &crate::settings::TableColumns,
+    room: f32,
+) -> crate::settings::TableColumns {
+    let mut fitted = *columns;
+    let default = crate::settings::TableColumns::default().widths;
+    let shown: Vec<usize> = columns
+        .order
+        .map(usize::from)
+        .into_iter()
+        .filter(|&i| columns.visible[i])
+        .collect();
+    let width = |i: usize| f32::from(columns.widths[i]);
+    let least = |i: usize| {
+        if columns.widths[i] == default[i] {
+            width(i).min(f32::from(NARROWEST[i]))
+        } else {
+            width(i)
+        }
+    };
+    if shown.iter().map(|&i| width(i)).sum::<f32>() <= room {
+        return fitted;
+    }
+    let mut spare = room;
+    let mut leading = vec![];
+    for i in shown {
+        if spare < least(i) {
+            break;
+        }
+        spare -= least(i);
+        leading.push(i);
+    }
+    let wanted: f32 = leading.iter().map(|&i| width(i) - least(i)).sum();
+    let share = (spare / wanted.max(1.0)).min(1.0);
+    for i in leading {
+        fitted.widths[i] = (least(i) + (width(i) - least(i)) * share).floor() as u16;
+    }
+    fitted
+}
+
+/// Whether a column is painted: only when all of it is in view, so no value
+/// is ever cut off. A column wider than the view is the exception.
+pub(super) fn whole(cell: egui::Rect, view: egui::Rangef) -> bool {
+    (cell.left() >= view.min - 0.5 && cell.right() <= view.max + 0.5)
+        || (cell.width() > view.span() && cell.x_range().intersects(view))
 }
 
 pub(super) fn column_dropdown(
@@ -38,11 +96,12 @@ pub(super) fn column_dropdown(
     columns: &mut crate::settings::TableColumns,
     fit: &dyn Fn(&egui::Ui) -> [u16; COLUMNS],
     viewport: egui::Rect,
+    hidden: usize,
 ) {
     // Keep the existing header band and the parent's keyboard focus scope.
     // A child layout here would steal a row or isolate the menu from Tab.
     let wide = viewport.width() >= COLUMNS_WORD_WIDTH;
-    let width = if wide { 96.0 } else { 28.0 };
+    let width = columns_reserve(viewport.width()) - 4.0;
     let rect = egui::Rect::from_min_size(
         egui::pos2(viewport.right() - width, viewport.top()),
         egui::vec2(width, theme::HEADER_HEIGHT),
@@ -63,17 +122,23 @@ pub(super) fn column_dropdown(
             egui::StrokeKind::Inside,
         );
     }
-    if wide {
+    let label = match (wide, hidden) {
+        (true, 0) => "Columns".to_owned(),
+        (true, n) => format!("Columns +{n}"),
+        (false, 0) => String::new(),
+        (false, n) => format!("+{n}"),
+    };
+    if !label.is_empty() {
         ui.painter().text(
             rect.center() - egui::vec2(7.0, 0.0),
             egui::Align2::CENTER_CENTER,
-            "Columns",
+            label,
             egui::TextStyle::Button.resolve(ui.style()),
             visuals.text_color(),
         );
     }
     let c = egui::pos2(
-        rect.right() - if wide { 12.0 } else { 14.0 },
+        rect.right() - if wide || hidden > 0 { 9.0 } else { 18.0 },
         rect.center().y,
     );
     ui.painter().add(egui::Shape::convex_polygon(
@@ -85,7 +150,11 @@ pub(super) fn column_dropdown(
         visuals.text_color(),
         egui::Stroke::NONE,
     ));
-    let response = response.on_hover_text("Choose columns");
+    let response = response.on_hover_text(match hidden {
+        0 => "Choose columns".to_owned(),
+        1 => "Choose columns. 1 more does not fit: scroll sideways to see it.".to_owned(),
+        n => format!("Choose columns. {n} more do not fit: scroll sideways to see them."),
+    });
     egui::Popup::menu(&response).show(|ui| {
         if column_options(ui, columns) {
             columns.widths = fit(ui);
@@ -102,6 +171,9 @@ pub(super) fn column_header(
     tokens: theme::ColorTokens,
     active: Option<(usize, bool)>,
     fit: &dyn Fn(&egui::Ui) -> [u16; COLUMNS],
+    view: egui::Rangef,
+    lead: f32,
+    hidden: &mut usize,
 ) -> Option<usize> {
     let old_clip = ui.clip_rect();
     let mut clip = old_clip;
@@ -110,9 +182,15 @@ pub(super) fn column_header(
     ui.painter().rect_filled(rect, 0.0, tokens.surface);
     let drag_id = ui.scope_id().with("column-reorder");
     let mut clicked = None;
-    let mut x = rect.left();
+    let mut x = rect.left() + lead;
     let mut cells = Vec::new();
-    let snapshot = *columns;
+    let snapshot = fit_to(columns, view.span() - lead);
+    if lead > 0.0 {
+        let cell = egui::Rect::from_min_size(rect.min, egui::vec2(lead, rect.height()));
+        if whole(cell, view) && position_header(ui, cell, tokens, active.is_none()) {
+            clicked = Some(POSITION);
+        }
+    }
     for index in snapshot.order.map(usize::from) {
         if !snapshot.visible[index] {
             continue;
@@ -122,6 +200,12 @@ pub(super) fn column_header(
             egui::vec2(f32::from(snapshot.widths[index]), rect.height()),
         );
         x = cell.right();
+        let edge_id = ui.scope_id().with(("column-edge", index));
+        // A column being resized stays, even while it grows past the view.
+        if !whole(cell, view) && !ui.ctx().is_being_dragged(edge_id) {
+            *hidden += 1;
+            continue;
+        }
         cells.push((index, cell));
         let body =
             egui::Rect::from_min_max(cell.min, egui::pos2(cell.right() - 5.0, cell.bottom()));
@@ -215,11 +299,7 @@ pub(super) fn column_header(
         });
         let edge = egui::Rect::from_min_max(egui::pos2(cell.right() - 5.0, cell.top()), cell.max);
         let edge_response = ui
-            .interact(
-                edge,
-                ui.scope_id().with(("column-edge", index)),
-                egui::Sense::drag(),
-            )
+            .interact(edge, edge_id, egui::Sense::drag())
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
         let width_id = ui.scope_id().with(("column-start-width", index));
         if edge_response.drag_started() {
@@ -271,6 +351,42 @@ pub(super) fn column_header(
     }
     ui.set_clip_rect(old_clip);
     clicked
+}
+
+/// "#": the playlist's own order; a click sorts by it again.
+fn position_header(
+    ui: &mut egui::Ui,
+    cell: egui::Rect,
+    tokens: theme::ColorTokens,
+    active: bool,
+) -> bool {
+    let id = ui.scope_id().with("column-position");
+    let response = ui.interact(cell, id, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, active, "Playlist order")
+    });
+    if response.has_focus() || response.hovered() {
+        ui.painter().rect_stroke(
+            cell.shrink(1.0),
+            0.0,
+            egui::Stroke::new(1.0_f32, tokens.focus),
+            egui::StrokeKind::Inside,
+        );
+    }
+    ui.painter().text(
+        egui::pos2(cell.right() - CELL_INSET, cell.center().y),
+        egui::Align2::RIGHT_CENTER,
+        "#",
+        theme::small_font(),
+        if active {
+            tokens.text
+        } else {
+            tokens.muted_text
+        },
+    );
+    response
+        .on_hover_text("Position in the playlist. Click to sort by it.")
+        .clicked()
 }
 
 pub(super) fn fit_column_values(ui: &egui::Ui, rows: &[Row]) -> [u16; COLUMNS] {

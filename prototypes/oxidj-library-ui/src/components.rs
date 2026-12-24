@@ -445,6 +445,41 @@ pub fn segmented_toggles(
     tokens: ColorTokens,
     cells: &[(&str, bool)],
 ) -> Vec<egui::Response> {
+    segmented_cells(ui, tokens, cells, 0.0)
+}
+
+/// Many equal choices in rows of up to `most` equally wide cells.
+pub fn choice_grid(
+    ui: &mut egui::Ui,
+    tokens: ColorTokens,
+    cells: &[(&str, bool)],
+    most: usize,
+) -> Vec<egui::Response> {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let widest = cells
+        .iter()
+        .map(|(label, _)| {
+            let text = (*label).to_owned();
+            let galley = ui.painter().layout_no_wrap(text, font.clone(), tokens.text);
+            (galley.size().x + 2.0 * SEGMENT_PADDING).ceil()
+        })
+        .fold(0.0, f32::max);
+    let room = ui.available_width();
+    let per_row = (((room + 1.0) / (widest + 1.0)) as usize).clamp(1, most.max(1));
+    let width = ((room + 1.0) / per_row as f32 - 1.0).floor().max(widest);
+    cells
+        .chunks(per_row)
+        .flat_map(|row| segmented_cells(ui, tokens, row, width))
+        .collect()
+}
+
+/// Joined cells, each at least `min_width` wide.
+fn segmented_cells(
+    ui: &mut egui::Ui,
+    tokens: ColorTokens,
+    cells: &[(&str, bool)],
+    min_width: f32,
+) -> Vec<egui::Response> {
     let height = crate::theme::CONTROL_HEIGHT;
     let galleys: Vec<_> = cells
         .iter()
@@ -461,7 +496,7 @@ pub fn segmented_toggles(
         .collect();
     let widths: Vec<f32> = galleys
         .iter()
-        .map(|g| (g.size().x + 2.0 * SEGMENT_PADDING).ceil())
+        .map(|g| (g.size().x + 2.0 * SEGMENT_PADDING).ceil().max(min_width))
         .collect();
     let total = widths.iter().sum::<f32>() + (cells.len().saturating_sub(1)) as f32;
     // Unique per call site (two decks both have a "Play" cell).

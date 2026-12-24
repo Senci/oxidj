@@ -1380,7 +1380,7 @@ fn decks_bar_truncates_long_names_and_keeps_play_cue_reachable() {
 
 /// Painted text shapes: (text, visual rect).
 fn texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
-    output
+    let mut all: Vec<(String, Rect)> = output
         .shapes
         .iter()
         .filter_map(|c| match &c.shape {
@@ -1391,7 +1391,22 @@ fn texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
             )),
             _ => None,
         })
-        .collect()
+        .collect();
+    // A playlist row paints its position in a column of its own, before the
+    // others. Tests name a cell of that row "1 · Title".
+    let numbered: Vec<_> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, (text, _))| text.parse::<usize>().is_ok())
+        .flat_map(|(index, (number, at))| {
+            all[index + 1..]
+                .iter()
+                .take_while(|(_, cell)| (at.center().y - cell.center().y).abs() < 4.0)
+                .map(move |(text, cell)| (format!("{number} · {text}"), *cell))
+        })
+        .collect();
+    all.extend(numbered);
+    all
 }
 
 /// W11: ID and Duration cells and their header titles are right-aligned
@@ -1481,7 +1496,7 @@ fn toggle_group_marks_active_cells() {
                         && (r.rect.bottom() - cell.bottom()).abs() < 0.01)
             });
             assert_eq!((tinted, underline), (on, on), "cell {index} on={on}");
-            let label = ["Nav", "Details", "Decks"][index];
+            let label = ["Library", "Details", "Decks"][index];
             let node = out
                 .platform_output
                 .accesskit_update
@@ -2082,7 +2097,7 @@ fn imported_nested_playlist_loads_ordered_members_to_both_decks_and_refuses_miss
     let member_texts: Vec<_> = texts(&shown)
         .into_iter()
         .map(|(s, _)| s)
-        .filter(|s| s.contains("member-"))
+        .filter(|s| s.contains(" · member-"))
         .collect();
     assert_eq!(
         member_texts,

@@ -104,7 +104,8 @@ fn column_drag_resize_visibility_restart_and_row_selection_in_both_tables() {
         assert!(matches!(shell.app.sort, Sort::Id));
         assert!(!shell.app.descending, "reorder must not trigger sort");
         let h = header(&mut shell, first);
-        let width = layout(&shell, playlist).widths[ids[0]];
+        // What is dragged is the painted edge (the hit area leaves 5 px to it).
+        let width = (h.width() + 5.0).round() as u16;
         let edge = egui::pos2(h.right() + 3.0, h.center().y);
         drag(&mut shell, edge, edge + egui::vec2(65.0, 0.0));
         assert_eq!(layout(&shell, playlist).widths[ids[0]], width + 65);

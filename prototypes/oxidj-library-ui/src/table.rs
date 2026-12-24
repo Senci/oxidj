@@ -29,7 +29,10 @@ const CELL_INSET: f32 = 6.0;
 
 #[path = "table_columns.rs"]
 mod table_columns;
-use table_columns::{column_dropdown, column_header, columns_reserve, fit_column_values};
+use table_columns::{
+    POSITION, POSITION_WIDTH, column_dropdown, column_header, columns_reserve, fit_column_values,
+    fit_to, whole,
+};
 
 /// Everything the visible order depends on.
 #[derive(Clone, PartialEq, Default)]
@@ -428,14 +431,20 @@ impl LibraryApp {
         };
         // Column fitting measures every row; it only runs when asked for.
         let fit = |ui: &egui::Ui| fit_column_values(ui, rows);
-        let width = columns
+        let reserve = columns_reserve(table.width());
+        // Columns are painted between the table's left edge and the button.
+        let view = egui::Rangef::new(table.left(), table.right() - reserve);
+        let lead = if is_playlist { POSITION_WIDTH } else { 0.0 };
+        let shown_columns = fit_to(&columns, view.span() - lead);
+        let width = shown_columns
             .order
             .iter()
-            .filter(|&&i| columns.visible[i as usize])
-            .map(|&i| f32::from(columns.widths[i as usize]))
+            .filter(|&&i| shown_columns.visible[i as usize])
+            .map(|&i| f32::from(shown_columns.widths[i as usize]))
             .sum::<f32>();
         // The last column scrolls clear of the Columns button.
-        let width = (width + columns_reserve(table.width())).max(ui.available_width());
+        let width = (lead + width + reserve).max(ui.available_width());
+        let mut hidden = 0;
         let mut sort_by = None;
         let mut clicked = None;
         let mut focused = None;
@@ -453,7 +462,17 @@ impl LibraryApp {
                     egui::vec2(width, theme::HEADER_HEIGHT),
                     egui::Sense::hover(),
                 );
-                sort_by = column_header(ui, header, &mut columns, tokens, sort, &fit);
+                sort_by = column_header(
+                    ui,
+                    header,
+                    &mut columns,
+                    tokens,
+                    sort,
+                    &fit,
+                    view,
+                    lead,
+                    &mut hidden,
+                );
                 if empty {
                     return;
                 }
@@ -497,7 +516,8 @@ impl LibraryApp {
                             badges,
                         };
                         let id = row_id(is_playlist, key);
-                        let response = track_row(ui, id, row, width, &columns, tokens, &look);
+                        let response =
+                            track_row(ui, id, row, width, &shown_columns, tokens, &look, view);
                         if response.has_focus() {
                             focused = Some((id, key));
                         }
@@ -521,7 +541,7 @@ impl LibraryApp {
                 });
                 rows_view = (out.state.clamped_offset().y, out.inner_rect.height());
             });
-        column_dropdown(ui, &mut columns, &fit, table);
+        column_dropdown(ui, &mut columns, &fit, table, hidden);
         self.table.scroll_to = None;
         (self.table.offset, self.table.height) = rows_view;
         self.table.focused = focused;
@@ -539,6 +559,7 @@ impl LibraryApp {
             if let Some(index) = sort_by {
                 // Third click: back to the playlist's own order.
                 self.imported_sort = match self.imported_sort {
+                    _ if index == POSITION => None,
                     Some((old, true)) if old == index => None,
                     Some((old, false)) if old == index => Some((index, true)),
                     _ => Some((index, false)),
@@ -759,6 +780,7 @@ struct RowLook {
 /// selected the selection tint plus a 3 px rail with every cell in text
 /// colour (muted text on the tint would be below 4.5:1), keyboard focus a
 /// 2 px ring. Missing files are dimmed and say so.
+#[allow(clippy::too_many_arguments)]
 fn track_row(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -767,6 +789,7 @@ fn track_row(
     columns: &TableColumns,
     tokens: theme::ColorTokens,
     look: &RowLook,
+    view: egui::Rangef,
 ) -> egui::Response {
     let (_, rect) = ui.allocate_space(egui::vec2(width, theme::ROW_HEIGHT));
     let response = ui.interact(rect, id, egui::Sense::click_and_drag());
@@ -777,6 +800,21 @@ fn track_row(
     let missing = row.availability == Some(TrackAvailability::Missing);
     let mut cut = false;
     let mut x = rect.left();
+    if let Some(position) = look.position {
+        let cell = egui::Rect::from_min_size(rect.min, egui::vec2(POSITION_WIDTH, rect.height()));
+        x = cell.right();
+        if whole(cell, view) {
+            let ink = if selected {
+                tokens.text
+            } else {
+                tokens.muted_text
+            };
+            let at = egui::pos2(cell.right() - CELL_INSET, cell.center().y);
+            let font = theme::small_font();
+            ui.painter()
+                .text(at, egui::Align2::RIGHT_CENTER, position, font, ink);
+        }
+    }
     for column in columns.order.map(usize::from) {
         if !columns.visible[column] {
             continue;
@@ -786,6 +824,9 @@ fn track_row(
             egui::vec2(f32::from(columns.widths[column]), rect.height()),
         );
         x = cell.right();
+        if !whole(cell, view) {
+            continue;
+        }
         let painter = ui.painter().with_clip_rect(cell.intersect(ui.clip_rect()));
         let main = matches!(column, 0 | 4 | 5 | 9) || (column == 3 && !row.computed);
         let color = if selected || (main && !missing) {
@@ -828,11 +869,7 @@ fn track_row(
             );
             left += 14.0;
         }
-        let mut text = row.cell(column);
-        if let Some(position) = look.position.filter(|_| column == 0) {
-            text = format!("{position} · {text}");
-        }
-        let mut rich = egui::RichText::new(text).color(color);
+        let mut rich = egui::RichText::new(row.cell(column)).color(color);
         if column == 0 && selected {
             rich = rich.strong();
         }

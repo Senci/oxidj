@@ -1439,7 +1439,7 @@ impl LibraryApp {
             (_, Some(sr)) => self.mixer_strip(ui, sr, tokens, layout),
             _ => {}
         }
-        self.crossfader_area(ui, xf, tokens, layout);
+        self.crossfader_area(ui, xf, tokens, colours, layout);
         layout.mixer = Some(r);
     }
 
@@ -1507,12 +1507,7 @@ impl LibraryApp {
             "Deck {letter} trim {:+.1} dB (±{TRIM_DB:.0} dB); double-click resets",
             ch.trim_db
         );
-        // Classic Deck B can share the theme primary; keep TRIM distinct from FILTER.
-        let trim_ink = if tokens.primary == c.outer {
-            tokens.secondary
-        } else {
-            tokens.primary
-        };
+        // In the deck's colour like the other knobs; TRIM is the square one.
         mixer_rotary_styled(
             ui,
             trim_r,
@@ -1525,7 +1520,7 @@ impl LibraryApp {
             0.0,
             &format!("Deck {letter} trim"),
             hover,
-            trim_ink,
+            c.outer,
             tokens,
         );
         layout.trim[d] = Some(trim_r);
@@ -1836,6 +1831,7 @@ impl LibraryApp {
         ui: &mut Ui,
         xf: Rect,
         tokens: ColorTokens,
+        colours: [DeckColours; 2],
         layout: &mut DeckLayout,
     ) {
         ui.painter().line_segment(
@@ -1990,7 +1986,7 @@ impl LibraryApp {
                     &name,
                     ch.assign == assign,
                     crossfader_on,
-                    tokens.primary,
+                    colours[d].outer,
                     tokens,
                 )
                 .on_hover_text(hover)

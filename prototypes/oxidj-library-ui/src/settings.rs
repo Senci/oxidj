@@ -43,7 +43,7 @@ pub const SHORTCUTS: [(&str, &str); 28] = [
     ("Z X / N M", "Cue, play deck A / B (Simple DJ keys)"),
     ("1 – 8", "Hot-cue pads of the active deck"),
     ("+ / −, wheel", "Zoom the deck waveform (1–8 bars)"),
-    ("Ctrl+B", "Show or hide Navigation"),
+    ("Ctrl+B", "Show or hide Library"),
     ("Ctrl+I", "Show or hide Details"),
     ("Ctrl+D", "Show or hide Decks"),
     ("Ctrl+Shift+1 – 4", "Show or hide a deck section"),
@@ -863,6 +863,12 @@ pub(crate) struct SettingsUi {
     return_focus: Option<egui::Id>,
     /// Focus the first control on the frame after opening.
     focus_first: bool,
+    /// Tab the window was last sized for (`usize::MAX`: none yet); `None`
+    /// right after opening.
+    sized_tab: Option<usize>,
+    /// Window height that shows the whole current tab, title bar included.
+    full_height: Option<f32>,
+    chrome: f32,
     /// Last frame's window and control rects (tests drive real input).
     pub(crate) layout: SettingsLayout,
 }
@@ -919,6 +925,8 @@ impl LibraryApp {
         let state = &mut self.settings_ui;
         if open && !state.open {
             state.return_focus = ctx.memory(|m| m.focused());
+            state.sized_tab = None;
+            state.full_height = None;
             state.focus_first = true;
         } else if !open && state.open {
             let back = state.return_focus.take();
@@ -965,19 +973,31 @@ impl LibraryApp {
             },
             |g| g.clamped(screen),
         );
+        // No taller than its content; another tab brings its own height.
+        // Below that the user's size counts and the content scrolls.
+        let tab = self.settings_ui.tab;
+        let least = WINDOW_MIN_SIZE.min(avail);
+        let full = self
+            .settings_ui
+            .full_height
+            .map_or(avail.y, |h| h.clamp(least.y, avail.y));
+        let snap = self.settings_ui.sized_tab.is_some_and(|sized| sized != tab);
+        let least = egui::vec2(least.x, if snap { full } else { least.y });
+        let mut content = egui::Rect::NOTHING;
         let shown = egui::Window::new(WINDOW_TITLE)
             .id(egui::Id::unique("oxidj-settings"))
             .open(&mut open)
             .collapsible(false)
             .default_pos(initial.min)
             .default_size(initial.size())
-            .min_size(WINDOW_MIN_SIZE.min(avail))
-            .max_size(avail)
+            .min_size(least)
+            .max_size(egui::vec2(avail.x, full))
             .constrain_to(screen.shrink(WINDOW_MARGIN))
             .vscroll(true)
             .resizable(true)
             .show(ctx, |ui| {
                 self.settings_contents(ui, tokens, &mut layout);
+                content = ui.min_rect();
                 // Native keyboard focus can advance to a clipped widget;
                 // keep that control visible within the window's scroll area.
                 if let Some(response) = ui
@@ -993,6 +1013,25 @@ impl LibraryApp {
                 }
             });
         layout.window = shown.map(|w| w.response.rect);
+        if let Some(window) = layout.window.filter(|_| content.is_positive()) {
+            // Title bar above and margin below the content; the largest seen,
+            // as scrolling moves the content's top up.
+            let state = &mut self.settings_ui;
+            let border = content.left() - window.left();
+            state.chrome = state.chrome.max(content.top() - window.top() + border);
+            let full = Some((content.height() + state.chrome).ceil());
+            if state.sized_tab.is_none() {
+                // Just opened: a saved size is kept as far as it is filled.
+                state.sized_tab = state.geom.is_some().then_some(tab).or(Some(usize::MAX));
+            } else if snap {
+                state.sized_tab = Some(tab);
+            }
+            if state.full_height != full {
+                state.full_height = full;
+                ctx.request_discard("Settings window sized to its content");
+                ctx.request_repaint();
+            }
+        }
         if let Some(rect) = layout.window {
             let geom = WindowGeom::from_rect(rect);
             if self.settings_ui.geom != Some(geom) {
@@ -1041,21 +1080,12 @@ impl LibraryApp {
         ui.separator();
         if self.settings_ui.tab == 0 {
             ui.label("Theme");
-            let mut cells = [egui::Rect::NOTHING; 12];
-            for (row, modes) in ThemeMode::ALL.chunks(3).enumerate() {
-                let options: Vec<_> = modes
-                    .iter()
-                    .map(|mode| (mode.label(), self.theme == *mode))
-                    .collect();
-                let responses = crate::components::segmented_toggles(ui, tokens, &options);
-                for (column, response) in responses.iter().enumerate() {
-                    cells[row * 3 + column] = response.rect;
-                    if response.clicked() {
-                        self.select_theme(modes[column]);
-                    }
-                }
+            let options = ThemeMode::ALL.map(|mode| (mode.label(), self.theme == mode));
+            let responses = crate::components::choice_grid(ui, tokens, &options, 3);
+            if let Some(i) = responses.iter().position(egui::Response::clicked) {
+                self.select_theme(ThemeMode::ALL[i]);
             }
-            layout.theme = Some(cells);
+            layout.theme = Some(rects(&responses));
             ui.collapsing("Theme sources and licenses", |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(180.0)
@@ -1160,15 +1190,10 @@ impl LibraryApp {
                 }
             }
             ui.label("Output buffer (takes effect after restart)");
-            for row in BUFFERS.chunks(4) {
-                let cells: Vec<_> = row
-                    .iter()
-                    .map(|(label, choice)| (*label, s.audio_buffer == *choice))
-                    .collect();
-                let responses = crate::components::segmented_toggles(ui, tokens, &cells);
-                if let Some(i) = responses.iter().position(egui::Response::clicked) {
-                    s.audio_buffer = row[i].1;
-                }
+            let cells = BUFFERS.map(|(label, choice)| (label, s.audio_buffer == choice));
+            let responses = crate::components::choice_grid(ui, tokens, &cells, 4);
+            if let Some(i) = responses.iter().position(egui::Response::clicked) {
+                s.audio_buffer = BUFFERS[i].1;
             }
         }
 
