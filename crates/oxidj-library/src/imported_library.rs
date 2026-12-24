@@ -5,6 +5,10 @@
 
 use super::{Catalog, CatalogError, VendorWaveform};
 
+#[path = "own_playlists.rs"]
+mod own_playlists;
+pub use own_playlists::PlaylistTrack;
+
 /// One imported track's metadata; `location` is kept as supplied by the caller.
 /// Optional fields are `None` when the source supplied no value.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

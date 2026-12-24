@@ -38,6 +38,21 @@ pub fn read_file_tags(path: &Path) -> Option<FileTags> {
     (tags != FileTags::default()).then_some(tags)
 }
 
+/// Title shared by folder-track table rows and durable playlist metadata.
+/// Untagged tracks use their visible file name; optional metadata stays absent.
+pub fn folder_track_title(path: &str, tags: Option<&FileTags>) -> String {
+    tags.and_then(|t| t.title.as_deref())
+        .filter(|t| !t.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            Path::new(path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
+}
+
 impl Catalog {
     /// Imported-library position of each audio reference, for every track that
     /// has one. Same rule as the per-track lookups: the exact location first,
