@@ -265,7 +265,8 @@ impl LibraryApp {
                     .is_none()
                 && deck.pads[undo.slot].is_none()
         }) else {
-            return false;
+            self.notice = "Cannot undo hot cue clear: track is not loaded or pad is occupied".into();
+            return true;
         };
         deck.saved_cues
             .change(undo.slot, None, Some(f64::from(undo.value)));

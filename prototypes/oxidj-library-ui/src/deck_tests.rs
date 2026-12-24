@@ -1823,6 +1823,32 @@ fn saved_cues_clear_ctrl_z_restores_real_pad_and_preserves_playlist_undo() {
 }
 
 #[test]
+fn saved_cues_undo_after_track_replacement_never_undoes_playlist() {
+    let (root, mut h) = fresh("saved-cue-undo-replacement", 20.0);
+    let catalog = h.app.catalog.as_mut().unwrap();
+    let navigation = catalog.library_navigation().unwrap();
+    let guard = catalog.imported_track_guard(0, &navigation.tracks[0]).unwrap();
+    catalog.create_guarded_playlist("Before", &guard, None).unwrap();
+    h.app.reload();
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.app.select_playlist(vec![0]);
+    h.tap(egui::Key::F2);
+    h.app.catalog_rename_name = "After".into();
+    h.tap(egui::Key::Enter);
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    h.clear_pad_menu(0, 3);
+    h.wait_cues();
+    h.select_and_load("b-124.wav", egui::Key::A);
+    h.key(egui::Key::Z, egui::Modifiers::COMMAND);
+    assert_eq!(h.app.open_playlist().unwrap().0, "After");
+    assert!(!h.app.notice.is_empty());
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn saved_cues_repeated_shift_clear_on_empty_pad_preserves_undo() {
     let (root, mut h) = fresh("saved-cue-empty-clear", 20.0);
     h.select_and_load("a-120.wav", egui::Key::A);
