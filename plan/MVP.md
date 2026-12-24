@@ -11,9 +11,13 @@ and samples-per-peak; it is not exact audio identity. Prepared tracks fail close
 without usable proof; Analyze can adopt different unprepared files. Background
 F5 is size-only (same-size padding edits need deck load/Analyze); Add music has
 progress/Stop and typed counts, deck requests get priority, and exit drains
-accepted cues without completing the remaining batch. Eight library and eleven
-production-widget edited-tags regressions pass; FLAC/MP3 tag/cover/restart,
-rollback, concurrent writes, priority and shutdown are covered.
+accepted cues without completing the remaining batch. Eight library tests and
+production-widget regressions cover FLAC/MP3 tag/cover/restart,
+rollback, concurrent writes, priority and shutdown. Analyze checks share the cue
+worker's ordered handoff; only SameWaveform aliases loaded edits. Replacement or
+unwitnessed transitions refuse old-buffer writes; explicit fresh loads still
+resolve current cues. Tag refresh keeps prior text pending and renames both
+decks in place without changing transport, with removed-title fallback.
 `cargo xtask ci` exit 0: `layers=ok fmt=ok clippy=ok check=ok [all pass]`.
 Full final-tree gate/review: `t_a9f59f57`; no release or install is claimed.
 Bot Screen captures are left to the lead.

@@ -43,6 +43,21 @@ the in-flight check finishes. Analyze alone may
 replace unprepared changed audio, discarding obsolete derived results and
 recomputing; any saved cue or correction makes that fail closed.
 
+Analyze sends each key/grid source check through the ordered cue worker, which
+publishes its identity handoff before acknowledging the check. Estimation stays
+on the independent analysis thread; deck work still gets a turn between checks.
+Only the typed `SameWaveform` outcome aliases cue keys and migrates conditional
+owners, session edits and Undo. `Replaced` (or an already-current catalog identity
+whose transition this worker did not witness) rejects writes from old loaded
+buffers. Those decks keep playing their old audio; a catalog refresh does not
+silently change their identity. A fresh deck load can use current saved cues,
+including when its UI list was stale, without rebinding the other deck.
+
+Tag refresh retains previous title/artist text until the new batch arrives,
+then renames loaded decks without reloading audio/cues, changing position, or
+restoring an unverified key. A removed title resolves to the filename. Imported
+Rekordbox display metadata remains authoritative.
+
 ## Executable evidence
 
 `prototypes/oxidj-library-ui/src/deck_tests/edited_tags.rs` uses production egui
@@ -58,15 +73,24 @@ decoded sample counts and every peak, preparation retention, table refresh and
 fresh-app restart. Widget paths cover F5, Add music, Analyze and deck load;
 negative controls cover changed peaks and missing waveform. Ordered worker
 checks exercise a pad pressed during checking, shared decks and clear/Undo.
+A deterministic Analyze regression holds completion after the move, saves a pad
+while analysis is still pending, and verifies both decks and a fresh-app restart.
+Replacement and stale-list fresh-load controls ensure an old decoded buffer
+cannot save a cue on newly adopted audio. A held tag-read regression checks both
+deck names and unchanged positions before/after refreshed and removed titles.
 Library regressions inject mid-transaction failure and same-length content/
 mtime mutation after hashing, and save a cue through another connection.
 
-Verified on the final code tree:
+Focused verification (full final-commit results are recorded on the card):
 
 - `cargo test -p oxidj-library edited_tags`: exit 0, **8 passed**.
 - `cargo test --manifest-path prototypes/oxidj-library-ui/Cargo.toml edited_tags -- --test-threads=2`:
-  exit 0, **11 passed** (including real-widget priority, Stop, exit/drain,
-  stale-cache and already-current-count regressions).
+  exit 0, **13 passed** at `ff1f29d` (including real-widget priority, Stop,
+  exit/drain and the Analyze in-flight cue/restart regression).
+- Rework focused filters on the subsequent tree: `edited_tags_analyze`, **3 passed**;
+  `edited_tags_stale_list`, **1 passed**; `edited_tags_loaded_names`, **1 passed**.
+  The two reported cue races and held-title regression each failed before their
+  production fix. The final full gate also reruns the complete widget suite.
 - `cargo xtask ci`: exit 0,
   `layers=ok fmt=ok clippy=ok check=ok [all pass]`.
 

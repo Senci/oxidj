@@ -2,6 +2,7 @@
 //! catalog. Frames drain channels; the audio engine never sees this module.
 use crate::LibraryApp;
 use crate::decks::{Deck, PADS};
+use oxidj_application::SourceReconciliation;
 use oxidj_core::TrackId;
 use oxidj_library::Catalog;
 use std::collections::HashMap;
@@ -159,6 +160,8 @@ enum Request {
 
 enum Reply {
     Rebound(Key, Key),
+    Replaced(Key),
+    FreshSource(Key, Key, u64),
     SourceNotice(String),
     Skipped,
     BatchDone(Option<String>),
@@ -579,6 +582,7 @@ impl SavedCues {
                                 held.wait();
                             }
                         }
+                        let load_order = match &request { Request::Load(_, order, _) => *order, _ => 0 };
                         let key = match &mut request {
                             Request::Load(key, ..)
                             | Request::Change(key, ..)
@@ -597,7 +601,7 @@ impl SavedCues {
                                 Request::Load(key, ..) => key,
                                 _ => unreachable!(),
                             };
-                            let checked = (|| -> Result<Option<(Key, bool)>, SourceFailure> {
+                            let checked = (|| -> Result<Option<(Key, SourceReconciliation)>, SourceFailure> {
                                 // Reject old/newer libraries before any writable open.
                                 let snapshot =
                                     Catalog::open_read_only(&key.db).map_err(|e| e.to_string())?;
@@ -612,7 +616,7 @@ impl SavedCues {
                                     if before.sha256 != key.source {
                                         let mut next = key.clone();
                                         next.source = before.sha256;
-                                        return Ok(Some((next, false)));
+                                        return Ok(Some((next, SourceReconciliation::Replaced)));
                                     }
                                     return Ok(None);
                                 }
@@ -638,8 +642,8 @@ impl SavedCues {
                                 Ok(Some((next, moved)))
                             })();
                             match checked {
-                                Ok(Some((next, moved))) => {
-                                    if batch_item && moved {
+                                Ok(Some((next, SourceReconciliation::SameWaveform))) => {
+                                    if batch_item {
                                         batch.as_mut().unwrap().kept += 1;
                                     }
                                     for current in aliases.values_mut() {
@@ -661,7 +665,26 @@ impl SavedCues {
                                     let _ = replies.send(Reply::Rebound(key.clone(), next.clone()));
                                     *key = next;
                                 }
-                                Ok(None) => {}
+                                Ok(Some((next, SourceReconciliation::Replaced))) => {
+                                    // Catalog currency alone proves nothing about an
+                                    // old loaded buffer. Never alias it to new audio.
+                                    let stale: Vec<_> = aliases.iter()
+                                        .filter(|(_, current)| *current == key)
+                                        .map(|(old, _)| old.clone()).chain(std::iter::once(key.clone())).collect();
+                                    for old in stale {
+                                        aliases.remove(&old);
+                                        rejected.insert(old.clone());
+                                        owners.retain(|(owner, _), _| owner != &old);
+                                        let _ = replies.send(Reply::Replaced(old));
+                                    }
+                                    if analysis_done.is_none() && !batch_item {
+                                        // A real load read the new bytes, unlike a
+                                        // deck still playing its old decoded buffer.
+                                        let _ = replies.send(Reply::FreshSource(key.clone(), next.clone(), load_order));
+                                        *key = next;
+                                    }
+                                }
+                                Ok(None) | Ok(Some((_, SourceReconciliation::Unchanged))) => {}
                                 Err(error) => {
                                     if batch_item {
                                         let active = batch.as_mut().unwrap();
@@ -981,6 +1004,7 @@ impl LibraryApp {
             self.saved_cues.apply(&key, &mut self.decks.decks);
         }
         let mut source_rebound = false;
+        let mut source_replaced = false;
         let mut batch_summary = None;
         let mut import_batch_done = false;
         while let Some(worker) = &self.saved_cues.worker {
@@ -1027,6 +1051,46 @@ impl LibraryApp {
                     self.notice = error;
                     continue;
                 }
+                Reply::Replaced(old) => {
+                    source_replaced = true;
+                    let session = self.saved_cues.sessions.entry(old.clone()).or_default();
+                    session.saved = [None; PADS];
+                    session.edits = [None; PADS];
+                    session.write_errors = Default::default();
+                    session.rejected_before = Some(NEXT_EDIT.load(Ordering::Relaxed));
+                    session.error = Some("audio source changed; reload before saving cues".into());
+                    for deck in &mut self.decks.decks {
+                        if deck.saved_cues.key.as_ref() == Some(&old) {
+                            deck.saved_cues.pending = [None; PADS];
+                        }
+                    }
+                    if self
+                        .saved_cues
+                        .undo_clear
+                        .as_ref()
+                        .is_some_and(|undo| undo.key == old)
+                    {
+                        self.saved_cues.undo_clear = None;
+                    }
+                    self.saved_cues.apply(&old, &mut self.decks.decks);
+                    continue;
+                }
+                Reply::FreshSource(old, new, order) => {
+                    self.saved_cues.sessions.entry(new.clone()).or_default();
+                    for deck in &mut self.decks.decks {
+                        if deck.saved_cues.key.as_ref() == Some(&old)
+                            && deck.saved_cues.awaiting == Some(order)
+                        {
+                            deck.saved_cues.key = Some(new.clone());
+                            deck.saved_cues.pending = [None; PADS];
+                            deck.saved_cues.pending_errors = Default::default();
+                            if let Some(track) = &mut deck.track {
+                                track.source_sha256 = new.source;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 Reply::Rebound(old, new) => {
                     if let Some(old_session) = self.saved_cues.sessions.remove(&old) {
                         self.saved_cues.sessions.insert(new.clone(), old_session);
@@ -1053,6 +1117,8 @@ impl LibraryApp {
             self.saved_cues.pending -= 1;
             let key = match reply {
                 Reply::Rebound(..)
+                | Reply::Replaced(..)
+                | Reply::FreshSource(..)
                 | Reply::SourceNotice(..)
                 | Reply::Skipped
                 | Reply::BatchDone(_) => unreachable!(),
@@ -1148,9 +1214,11 @@ impl LibraryApp {
             };
             self.saved_cues.apply(&key, &mut self.decks.decks);
         }
-        if source_rebound {
+        if source_rebound || source_replaced {
             self.reload();
-            self.notice = "Tags changed; cues, grid, BPM and key were kept.".into();
+            if source_rebound {
+                self.notice = "Tags changed; cues, grid, BPM and key were kept.".into();
+            }
         }
         if let Some(summary) = batch_summary {
             if import_batch_done && self.waveform_job.is_some() {

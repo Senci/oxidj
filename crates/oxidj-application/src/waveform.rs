@@ -132,13 +132,21 @@ fn check_source(path: &Path, sha256: [u8; 32], length: u64) -> Result<(), Wavefo
     }
 }
 
+/// Result of a source check; only SameWaveform permits migrating loaded edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceReconciliation {
+    Unchanged,
+    SameWaveform,
+    Replaced,
+}
+
 /// Reconcile a changed file by exact stored waveform equality. Call ONLY from
-/// a worker: hashing and decoding can be expensive. Returns whether tags changed.
+/// a worker: hashing and decoding can be expensive.
 pub fn reconcile_track_source(
     catalog: &mut Catalog,
     id: TrackId,
     allow_unprepared: bool,
-) -> Result<bool, WaveformAnalysisError> {
+) -> Result<SourceReconciliation, WaveformAnalysisError> {
     let track = catalog
         .read_track(id)
         .map_err(catalog_error)?
@@ -147,14 +155,18 @@ pub fn reconcile_track_source(
     let (digest, length) =
         oxidj_library::file_sha256(path).map_err(|_| WaveformAnalysisError::SourceUnreadable)?;
     if (digest, length) == (track.sha256, track.byte_length) {
-        return Ok(false);
+        return Ok(SourceReconciliation::Unchanged);
     }
     let peaks = analyze_waveform_file(path)?;
     check_source(path, digest, length)?;
-    catalog
+    let same = catalog
         .reconcile_source(&track, digest, length, Some(&peaks), allow_unprepared)
         .map_err(catalog_error)?;
-    Ok(true)
+    Ok(if same {
+        SourceReconciliation::SameWaveform
+    } else {
+        SourceReconciliation::Replaced
+    })
 }
 
 /// Compute and store peaks for one catalog track. Idempotent: when peaks for the
@@ -180,7 +192,7 @@ pub fn analyze_track_waveform(
         return Ok(WaveformOutcome::Unchanged);
     }
 
-    if reconcile_track_source(catalog, id, false)? {
+    if reconcile_track_source(catalog, id, false)? == SourceReconciliation::SameWaveform {
         return Ok(WaveformOutcome::Unchanged);
     }
     let path = Path::new(&track.path);

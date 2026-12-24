@@ -788,6 +788,105 @@ fn edited_tags_different_audio_and_missing_waveform_refuse_real_widgets() {
     }
 }
 #[test]
+fn edited_tags_analyze_replacement_never_rebinds_loaded_audio_cues() {
+    let (root, db, old) = fixture("replacement-old-deck", "flac");
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    sql.execute("DELETE FROM track_grid_corrections", [])
+        .unwrap();
+    drop(sql);
+    let mut h = Harness::new(db.clone());
+    h.select_and_load("prepared.flac", egui::Key::A);
+    h.wait_cues();
+    std::fs::write(&old.path, AUDIO_EDIT).unwrap();
+    click_named(&mut h, "Analyze selected tracks: BPM, grid and key");
+    wait_jobs(&mut h);
+    let current = Catalog::open_read_only(&db)
+        .unwrap()
+        .read_track(old.id)
+        .unwrap()
+        .unwrap();
+    assert_ne!(current.sha256, old.sha256);
+    h.seek(0, 2500.0);
+    h.click(h.layout().pads[0].unwrap()[5].center());
+    h.wait_cues();
+    assert_eq!(
+        Catalog::open_read_only(&db)
+            .unwrap()
+            .hot_cues(old.id, current.sha256)
+            .unwrap()[5],
+        None,
+        "a cue on the old loaded audio must not be stored on replacement audio"
+    );
+    assert_eq!(h.deck(0).track.as_ref().unwrap().source_sha256, old.sha256);
+    assert!(!h.app.notice.contains("were kept"), "{}", h.app.notice);
+    assert!(
+        h.deck(0)
+            .saved_cues
+            .note
+            .as_deref()
+            .is_some_and(|s| s.contains("audio source changed"))
+    );
+    h.tap(egui::Key::A);
+    h.wait_audio();
+    h.wait_cues();
+    assert_eq!(
+        h.deck(0).track.as_ref().unwrap().source_sha256,
+        current.sha256
+    );
+    assert_eq!(h.deck(0).pads[5], None);
+    assert!(h.deck(0).saved_cues.note.is_none());
+    h.seek(0, 3500.0);
+    h.click(h.layout().pads[0].unwrap()[6].center());
+    h.wait_cues();
+    assert_eq!(
+        Catalog::open_read_only(&db)
+            .unwrap()
+            .hot_cues(old.id, current.sha256)
+            .unwrap()[6],
+        Some(3500)
+    );
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn edited_tags_stale_list_load_does_not_alias_other_loaded_buffer() {
+    let (root, db, old) = fixture("stale-list-new-load", "flac");
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    sql.execute("DELETE FROM track_grid_corrections", [])
+        .unwrap();
+    drop(sql);
+    let mut h = Harness::new(db.clone());
+    h.select_and_load("prepared.flac", egui::Key::A);
+    h.wait_cues();
+    std::fs::write(&old.path, AUDIO_EDIT).unwrap();
+    let mut catalog = Catalog::open(&db).unwrap();
+    oxidj_application::reconcile_track_source(&mut catalog, old.id, true).unwrap();
+    let current = catalog.read_track(old.id).unwrap().unwrap();
+    catalog
+        .set_hot_cue(old.id, current.sha256, 4, 2000)
+        .unwrap();
+    assert_eq!(h.app.tracks[0].track.sha256, old.sha256, "stale UI list");
+    h.select_and_load("prepared.flac", egui::Key::B);
+    h.wait_cues();
+    assert_eq!(
+        h.deck(1).track.as_ref().unwrap().source_sha256,
+        current.sha256
+    );
+    assert_eq!(h.deck(1).pads[3], Some(2000.0));
+    assert!(h.deck(1).saved_cues.note.is_none());
+    assert_eq!(h.deck(0).track.as_ref().unwrap().source_sha256, old.sha256);
+    h.seek(0, 2500.0);
+    h.click(h.layout().pads[0].unwrap()[5].center());
+    h.wait_cues();
+    assert_eq!(catalog.hot_cues(old.id, current.sha256).unwrap()[5], None);
+    assert!(!h.app.notice.contains("were kept"));
+    drop(h);
+    drop(catalog);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn edited_tags_loaded_names_refresh_without_resetting_decks() {
     let (root, db, old) = fixture("retag-deck-names", "flac");
     retag(Path::new(&old.path), "Previous title", false);

@@ -33,8 +33,9 @@ pub use tempo::{
     analyze_track_tempo,
 };
 pub use waveform::{
-    WaveformAnalysisError, WaveformOutcome, WaveformReport, analyze_catalog_waveforms,
-    analyze_track_waveform, analyze_waveform_file, reconcile_track_source,
+    SourceReconciliation, WaveformAnalysisError, WaveformOutcome, WaveformReport,
+    analyze_catalog_waveforms, analyze_track_waveform, analyze_waveform_file,
+    reconcile_track_source,
 };
 
 pub use oxidj_rekordbox::{

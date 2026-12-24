@@ -17,9 +17,14 @@ same-size padded tag edits require deck load or Analyze. Add music handles
 conflicts as a stoppable batch with typed counts, while deck operations take
 priority. Exit drops pending batch files but drains accepted cue writes. New tag
 caches invalidate stale batches. Unanalyzed uses the rebound catalog identity.
-Eight library and eleven production-widget edited-tags tests pass, including
+Eight library tests and production-widget edited-tags regressions cover
 FLAC/MP3 tags, embedded cover, restart, refusal, rollback, concurrent cue writes,
-priority, Stop and shutdown. `cargo xtask ci` exit 0:
+priority, Stop and shutdown. Analyze source moves now use the cue worker's
+ordered identity handoff; only typed SameWaveform moves alias loaded edits.
+Replaced/unwitnessed identities refuse old-buffer writes until a fresh load.
+Tag batches retain previous text while pending and rename both decks in place,
+including filename fallback for removed titles. Focused race/title regressions
+pass. `cargo xtask ci` exit 0:
 `layers=ok fmt=ok clippy=ok check=ok [all pass]`. Final background `ci-full` and
 independent review are recorded on the card; neither approval nor release is
 claimed here. Bot Screen captures are left to the lead. No push/merge/install.

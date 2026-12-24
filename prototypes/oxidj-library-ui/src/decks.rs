@@ -2073,6 +2073,12 @@ impl LibraryApp {
             let Some(item) = self.tracks.iter().find(|t| t.track.id.as_u64() == id) else {
                 continue;
             };
+            // Only a same-waveform Rebound may update the identity of an
+            // already-loaded buffer. A replacement keeps playing its old audio
+            // and must be explicitly loaded again before new-source cue writes.
+            if self.decks.decks[d].track.as_ref().unwrap().source_sha256 != item.track.sha256 {
+                continue;
+            }
             let mut track = DeckTrack::read(self.catalog.as_ref().ok(), item);
             track.name_from(self.row_of(id));
             self.decks.decks[d].track = Some(track);
