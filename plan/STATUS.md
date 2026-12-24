@@ -1,6 +1,6 @@
 # Project Status
 
-## Saved local hot cues (v29) — implementation pending review
+## Saved local hot cues (v29) — independently approved
 
 `feature/saved-hot-cues-v29`: local pads restore and save through an ordered,
 source-bound background worker; verified same-track decks share accepted edits.
@@ -11,7 +11,9 @@ as session-only edits; capture-mode catalogs never receive cue writes. Ctrl+Z
 restores the latest local cue clear without consuming playlist undo; newer
 playlist edits undo first. Schema 12 adds the source-bound hot-cue table; the
 audio callback is unchanged.
-Implementation is pending independent review; it is not released or installed.
+Independently approved at `f9c04e2ff5cade7765e1e37f15ccc1b35c159b46`;
+`cargo xtask ci-full` passed (UI: 480 passed, 4 ignored). Release and installation
+are tracked separately in `t_eb19abf1`.
 Schema 12 adds `track_hot_cues`. Shift-click or Shift+1–8 clears your cue;
 imported cues stay read-only and take precedence. Saved-cue XML export is deferred.
 Each real load and F5 hides cached cues until its own audio check completes;
@@ -23,7 +25,8 @@ The FIFO worker drains accepted changes on shutdown.
 Synthetic production-egui checks: 14 held-verification/order regressions and
 18 existing saved-cue tests passed; the conditional-insert storage test also
 passed with concurrent catalog connections. The final-tree gate is recorded in
-the handoff commit; independent review is pending. Inspected Night, Day and
+the handoff commit; independent review also passed a cross-deck retry fault-injection
+probe preserving the cue and subsequent retry. Inspected Night, Day and
 pad-menu captures are [included here](../docs/milestones/v29-saved-hot-cues/README.md).
 No private catalog access, push, install or vendor/hardware qualification.
 

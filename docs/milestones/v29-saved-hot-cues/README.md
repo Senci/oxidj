@@ -1,6 +1,6 @@
-# v29 Saved hot cues — candidate
+# v29 Saved hot cues — independently approved
 
-The `feature/saved-hot-cues-v29` implementation is pending independent review; it is not released. Saved cues are source-bound, while imported cues remain read-only and take precedence. See [status](../../../plan/STATUS.md#saved-local-hot-cues-v29--implementation-pending-review) for evidence and limits.
+The `feature/saved-hot-cues-v29` implementation was independently approved at `f9c04e2ff5cade7765e1e37f15ccc1b35c159b46`, with `cargo xtask ci-full` passed (UI: 480 passed, 4 ignored). Release and installation are tracked separately in `t_eb19abf1`. Saved cues are source-bound, while imported cues remain read-only and take precedence. See [status](../../../plan/STATUS.md#saved-local-hot-cues-v29--independently-approved) for evidence and limits.
 
 ## Behavior and verification
 
@@ -27,7 +27,10 @@ Focused checks passed: 14 held-worker real-widget regressions, 18 existing
 saved-cue widget tests, and a conditional-insert storage test with concurrent
 catalog connections. A real-widget tooltip regression retains the accessible
 name and checks only the helpful tooltip is painted. Final-tree `ci-full`
-evidence is in the handoff commit body; independent review is still pending.
+evidence is in the handoff commit body. Independent review also passed a cross-deck
+retry fault-injection probe: the cue and subsequent retry were preserved. A failed
+immediate retry send can leave its warning on the initiating deck rather than the
+originating deck; this nonblocking message-placement limit does not lose the cue.
 
 ## Captures
 
