@@ -244,6 +244,7 @@ pub enum CatalogError {
     OperationConflict(String),
     TrackLimit,
     InvalidRecord(&'static str),
+    SourceCheck(&'static str),
     UnavailableLibraryAudio,
     DestinationExists,
     Cleanup(std::io::Error),
@@ -268,6 +269,7 @@ impl fmt::Display for CatalogError {
             }
             Self::TrackLimit => write!(f, "catalog track limit of 10000 reached"),
             Self::InvalidRecord(reason) => write!(f, "invalid track reference: {reason}"),
+            Self::SourceCheck(reason) => f.write_str(reason),
             Self::UnavailableLibraryAudio => {
                 f.write_str("imported library audio is missing or unreadable")
             }

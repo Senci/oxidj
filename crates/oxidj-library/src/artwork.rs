@@ -278,7 +278,7 @@ impl Catalog {
         decode_bytes: u64,
         side: u32,
     ) -> Result<Option<Artwork>, ArtworkError> {
-        self.load_display_artwork_impl(id, decode_bytes, side, true)
+        self.load_display_artwork_impl(id, decode_bytes, side, true, false)
     }
 
     /// Display artwork without any catalog writes: no persistent insert, LRU
@@ -290,7 +290,19 @@ impl Catalog {
         decode_bytes: u64,
         side: u32,
     ) -> Result<Option<Artwork>, ArtworkError> {
-        self.load_display_artwork_impl(id, decode_bytes, side, false)
+        self.load_display_artwork_impl(id, decode_bytes, side, false, false)
+    }
+
+    /// Re-extract cover metadata after an accepted tag edit, retaining the old
+    /// persistent artwork if extraction fails. No writes in read-only mode.
+    pub fn refresh_display_artwork(
+        &mut self,
+        id: TrackId,
+        decode_bytes: u64,
+        side: u32,
+        persist: bool,
+    ) -> Result<Option<Artwork>, ArtworkError> {
+        self.load_display_artwork_impl(id, decode_bytes, side, persist, true)
     }
 
     fn load_display_artwork_impl(
@@ -299,6 +311,7 @@ impl Catalog {
         decode_bytes: u64,
         side: u32,
         persist: bool,
+        refresh: bool,
     ) -> Result<Option<Artwork>, ArtworkError> {
         if side == 0 {
             return Ok(None);
@@ -311,7 +324,8 @@ impl Catalog {
             "SELECT length(rgba) FROM track_artwork WHERE track_id=?1 AND width<=?2 AND height<=?2", rusqlite::params![key, side],
             |row| row.get(0),
         ).optional().map_err(CatalogError::from)?;
-        if cached_size.is_some_and(|size| size >= 0 && size as u64 <= retained)
+        if !refresh
+            && cached_size.is_some_and(|size| size >= 0 && size as u64 <= retained)
             && let Some(art) = self.read_artwork_with_touch(id, persist)?
         {
             return Ok(Some(art));

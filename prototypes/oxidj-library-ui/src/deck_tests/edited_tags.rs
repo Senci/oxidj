@@ -1,0 +1,571 @@
+//! Real encoded files, real production widgets, fresh-app restart.
+
+#[test]
+fn edited_tags_add_folder_reports_all_three_outcomes() {
+    let (root, db, old) = fixture("bulk-retag", "flac");
+    let different = root.join("audio/different.flac");
+    let unknown = root.join("audio/unknown.flac");
+    std::fs::write(&different, FLAC).unwrap();
+    std::fs::write(&unknown, FLAC).unwrap();
+    let mut c = Catalog::open(&db).unwrap();
+    c.import_audio_directory(root.join("audio")).unwrap();
+    let peaks = c.read_waveform(old.id).unwrap().unwrap().peaks;
+    for t in c
+        .list_tracks()
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.id != old.id)
+    {
+        c.store_waveform(t.id, t.sha256, &peaks).unwrap();
+        c.set_hot_cue(t.id, t.sha256, 1, 2000).unwrap();
+    }
+    let unknown_track = track_of(&c, "unknown.flac").track;
+    let different_track = track_of(&c, "different.flac").track;
+    drop(c);
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    sql.execute(
+        "DELETE FROM track_waveforms WHERE track_id=?1",
+        [i64::try_from(unknown_track.id.as_u64()).unwrap()],
+    )
+    .unwrap();
+    drop(sql);
+    retag(Path::new(&old.path), "Kept", false);
+    retag(&unknown, "Unknown", true);
+    std::fs::write(&different, AUDIO_EDIT).unwrap();
+    let mut h = Harness::new(db);
+    h.app.import_root = root.join("audio").to_string_lossy().into_owned();
+    h.key(
+        egui::Key::O,
+        egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        },
+    );
+    click_named(&mut h, "Add this folder");
+    wait_jobs(&mut h);
+    assert!(
+        h.app
+            .notice
+            .contains("1 kept, 1 changed audio, 1 could not check"),
+        "{}",
+        h.app.notice
+    );
+    let c = h.app.catalog.as_ref().unwrap();
+    assert_ne!(c.read_track(old.id).unwrap().unwrap().sha256, old.sha256);
+    assert_eq!(
+        c.read_track(unknown_track.id).unwrap().unwrap(),
+        unknown_track
+    );
+    assert_eq!(
+        c.read_track(different_track.id).unwrap().unwrap(),
+        different_track
+    );
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn edited_tags_analyze_adopts_different_unprepared_audio() {
+    let (root, db, old) = fixture("unprepared-replacement", "flac");
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    sql.execute("DELETE FROM track_grid_corrections", [])
+        .unwrap();
+    drop(sql);
+    std::fs::write(&old.path, AUDIO_EDIT).unwrap();
+    let mut h = Harness::new(db);
+    h.select_and_load("prepared.flac", egui::Key::A);
+    h.wait_cues();
+    assert!(!h.app.notice.contains("saved cues"), "{}", h.app.notice);
+    click_named(&mut h, "Analyze selected tracks: BPM, grid and key");
+    wait_jobs(&mut h);
+    let c = h.app.catalog.as_ref().unwrap();
+    let current = c.read_track(old.id).unwrap().unwrap();
+    assert_ne!(current.sha256, old.sha256, "{}", h.app.notice);
+    assert_eq!(
+        c.read_waveform(old.id).unwrap().unwrap().source_sha256,
+        current.sha256
+    );
+    assert!(c.track_key(old.id).unwrap().is_some());
+    assert!(
+        !h.app.unanalyzed().contains(&old.id.as_u64()),
+        "{}",
+        h.app.notice
+    );
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn edited_tags_other_deck_save_survives_and_batch_stop_is_real_widget() {
+    let (root, db, old) = fixture("other-deck-and-stop", "flac");
+    let other_path = root.join("audio/other.flac");
+    std::fs::write(&other_path, FLAC).unwrap();
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(root.join("audio"))
+        .unwrap();
+    let mut h = Harness::new(db);
+    h.select_and_load("prepared.flac", egui::Key::A);
+    h.select_and_load("other.flac", egui::Key::B);
+    h.wait_cues();
+    let other = track_of(h.app.catalog.as_ref().unwrap(), "other.flac").track;
+    retag(Path::new(&old.path), "Retag pending", false);
+    let mut held = HeldCues::new(&mut h);
+    h.tap(egui::Key::F5);
+    h.seek(1, 2000.0);
+    h.click(h.layout().pads[1].unwrap()[4].center());
+    held.release();
+    wait_jobs(&mut h);
+    assert_eq!(
+        h.app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cues(other.id, other.sha256)
+            .unwrap()[4],
+        Some(2000)
+    );
+    retag(Path::new(&old.path), "Stop before commit", true);
+    retag(&other_path, "Not started", false);
+    let before = h
+        .app
+        .catalog
+        .as_ref()
+        .unwrap()
+        .read_track(other.id)
+        .unwrap()
+        .unwrap();
+    let mut held = HeldCues::new(&mut h);
+    h.tap(egui::Key::F5);
+    assert_eq!(h.app.progress().unwrap().0, "Checking changed tags");
+    click_named(&mut h, "Stop");
+    held.release();
+    wait_jobs(&mut h);
+    // Stop finishes the in-flight prepared file but never starts the other file.
+    assert_eq!(
+        h.app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .read_track(other.id)
+            .unwrap()
+            .unwrap(),
+        before
+    );
+    assert!(h.app.notice.contains("stopped"), "{}", h.app.notice);
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+use super::*;
+use oxidj_core::{key::Key, tempo::TempoGrid};
+use oxidj_library::{FileTags, PlaylistTrack, TempoBasis};
+
+const FLAC: &[u8] =
+    include_bytes!("../../../../crates/oxidj-library/tests/fixtures/edited-tags/long.flac");
+const MP3: &[u8] =
+    include_bytes!("../../../../crates/oxidj-library/tests/fixtures/edited-tags/long.mp3");
+const AUDIO_EDIT: &[u8] =
+    include_bytes!("../../../../crates/oxidj-library/tests/fixtures/edited-tags/long-edited.flac");
+
+fn synchsafe(n: usize) -> [u8; 4] {
+    [
+        ((n >> 21) & 127) as u8,
+        ((n >> 14) & 127) as u8,
+        ((n >> 7) & 127) as u8,
+        (n & 127) as u8,
+    ]
+}
+fn jpeg() -> Vec<u8> {
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut out)
+        .encode(&[10, 20, 30], 1, 1, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    out
+}
+fn retag(path: &Path, title: &str, cover: bool) {
+    let bytes = std::fs::read(path).unwrap();
+    let output = if bytes.starts_with(b"fLaC") {
+        let mut blocks = Vec::<(u8, Vec<u8>)>::new();
+        let mut at = 4;
+        loop {
+            let flag = bytes[at];
+            let len = (usize::from(bytes[at + 1]) << 16)
+                | (usize::from(bytes[at + 2]) << 8)
+                | usize::from(bytes[at + 3]);
+            let kind = flag & 127;
+            if kind != 4 && kind != 6 {
+                blocks.push((kind, bytes[at + 4..at + 4 + len].to_vec()));
+            }
+            at += 4 + len;
+            if flag & 128 != 0 {
+                break;
+            }
+        }
+        let entry = format!("TITLE={title}");
+        let mut comment = 5u32.to_le_bytes().to_vec();
+        comment.extend(b"OxiDJ");
+        comment.extend(1u32.to_le_bytes());
+        comment.extend((entry.len() as u32).to_le_bytes());
+        comment.extend(entry.as_bytes());
+        blocks.push((4, comment));
+        if cover {
+            let image = jpeg();
+            let mime = b"image/jpeg";
+            let mut picture = 3u32.to_be_bytes().to_vec();
+            picture.extend((mime.len() as u32).to_be_bytes());
+            picture.extend(mime);
+            for n in [0u32, 1, 1, 24, 0, image.len() as u32] {
+                picture.extend(n.to_be_bytes());
+            }
+            picture.extend(image);
+            blocks.push((6, picture));
+        }
+        let mut out = b"fLaC".to_vec();
+        for (i, (kind, data)) in blocks.iter().enumerate() {
+            out.push(kind | if i + 1 == blocks.len() { 128 } else { 0 });
+            let len = (data.len() as u32).to_be_bytes();
+            out.extend(&len[1..]);
+            out.extend(data);
+        }
+        out.extend(&bytes[at..]);
+        out
+    } else {
+        let at = if bytes.starts_with(b"ID3") {
+            10 + bytes[6..10]
+                .iter()
+                .fold(0usize, |n, b| (n << 7) | usize::from(*b & 127))
+        } else {
+            0
+        };
+        let mut frames = Vec::new();
+        let mut frame = |name: &[u8], data: Vec<u8>| {
+            frames.extend(name);
+            frames.extend(synchsafe(data.len()));
+            frames.extend([0, 0]);
+            frames.extend(data);
+        };
+        let mut text = vec![3];
+        text.extend(title.as_bytes());
+        frame(b"TIT2", text);
+        if cover {
+            let mut image = vec![3];
+            image.extend(b"image/jpeg\0\x03\0");
+            image.extend(jpeg());
+            frame(b"APIC", image);
+            frames.extend(vec![0; 8192]); // Enlarge ID3 as well as adding a picture.
+        }
+        let mut out = b"ID3\x04\0\0".to_vec();
+        out.extend(synchsafe(frames.len()));
+        out.extend(frames);
+        out.extend(&bytes[at..]);
+        out
+    };
+    std::fs::write(path, output).unwrap();
+}
+fn click_named(h: &mut Harness, name: &str) {
+    let out = h.settle();
+    let b = node(&out, name).bounds().unwrap();
+    h.click(egui::pos2(
+        ((b.x0 + b.x1) * 0.5) as f32,
+        ((b.y0 + b.y1) * 0.5) as f32,
+    ));
+}
+fn fixture(tag: &str, ext: &str) -> (PathBuf, PathBuf, oxidj_library::TrackReference) {
+    let root = temp_root(tag);
+    let audio = root.join("audio");
+    std::fs::create_dir_all(&audio).unwrap();
+    let path = audio.join(format!("prepared.{ext}"));
+    std::fs::write(&path, if ext == "flac" { FLAC } else { MP3 }).unwrap();
+    let db = root.join("catalog.sqlite");
+    let mut c = Catalog::open(&db).unwrap();
+    c.import_audio_directory(&audio).unwrap();
+    let track = c.list_tracks().unwrap().remove(0);
+    oxidj_application::analyze_track_waveform(&mut c, track.id, false).unwrap();
+    let peaks = c.read_waveform(track.id).unwrap().unwrap().peaks;
+    c.store_computed_beat_grid(
+        track.id,
+        track.sha256,
+        TempoBasis {
+            sample_rate: peaks.sample_rate(),
+            duration_ms: 66000,
+            range_min_bpm: 70,
+            range_max_bpm: 180,
+        },
+        &TempoGrid::new(
+            120.0,
+            (0..132).map(|i| i * 500).collect(),
+            0.9,
+            oxidj_analysis::tempo::TEMPO_ALGORITHM,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    c.store_track_key(
+        track.id,
+        track.sha256,
+        oxidj_application::KEY_ALGORITHM,
+        Some(Key::Minor(5)),
+    )
+    .unwrap();
+    c.set_grid_correction(track.id, track.sha256, 37.0).unwrap();
+    c.create_playlist_with_tracks(
+        "Prepared set",
+        &[PlaylistTrack::Catalog {
+            id: track.id,
+            sha256: track.sha256,
+            metadata: FileTags::default(),
+        }],
+        None,
+    )
+    .unwrap();
+    (root, db, track)
+}
+fn wait_jobs(h: &mut Harness) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        h.settle();
+        if !h.app.busy() && h.app.saved_cues.is_idle() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "jobs timed out: {}",
+            h.app.notice
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+#[test]
+fn edited_tags_encoded_widgets_keep_preparation_and_restart() {
+    for (ext, action) in [
+        ("flac", "f5"),
+        ("mp3", "add"),
+        ("flac", "analyze"),
+        ("mp3", "load"),
+    ] {
+        let (root, db, old) = fixture(&format!("encoded-{ext}-{action}"), ext);
+        let mut h = Harness::new(db.clone());
+        h.select_and_load(&format!("prepared.{ext}"), egui::Key::A);
+        h.wait_cues();
+        h.seek(0, 2000.0);
+        h.click(h.layout().pads[0].unwrap()[3].center());
+        h.wait_cues();
+        let before = h
+            .app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .read_waveform(old.id)
+            .unwrap()
+            .unwrap();
+        let guard = h
+            .app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .library_navigation()
+            .unwrap();
+        let guard = h
+            .app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .imported_track_guard(0, &guard.tracks[0])
+            .unwrap();
+        retag(Path::new(&old.path), "Retagged title", false);
+        assert_eq!(
+            oxidj_application::analyze_waveform_file(Path::new(&old.path)).unwrap(),
+            before.peaks,
+            "{ext} tag edit preserves exact decoded sample count and peaks"
+        );
+        match action {
+            "f5" => {
+                h.tap(egui::Key::F5);
+            }
+            "load" => {
+                h.tap(egui::Key::B);
+            }
+            "analyze" => {
+                click_named(&mut h, "Analyze selected tracks: BPM, grid and key");
+            }
+            _ => {
+                h.app.import_root = root.join("audio").to_string_lossy().into_owned();
+                h.key(
+                    egui::Key::O,
+                    egui::Modifiers {
+                        ctrl: true,
+                        command: true,
+                        ..Default::default()
+                    },
+                );
+                click_named(&mut h, "Add this folder");
+            }
+        }
+        wait_jobs(&mut h);
+        let c = h.app.catalog.as_ref().unwrap();
+        let current = c.read_track(old.id).unwrap().unwrap();
+        assert_ne!(current.sha256, old.sha256, "{action}: {}", h.app.notice);
+        assert_eq!(c.hot_cues(old.id, current.sha256).unwrap()[3], Some(2000));
+        assert_eq!(
+            c.grid_correction(old.id, current.sha256).unwrap(),
+            Some(37.0)
+        );
+        assert_eq!(
+            c.computed_beat_grid(old.id).unwrap().unwrap().grid.bpm(),
+            120.0
+        );
+        assert_eq!(
+            c.track_key(old.id).unwrap().unwrap().key,
+            Some(Key::Minor(5))
+        );
+        assert_eq!(h.app.rows.catalog[0].title, "Retagged title");
+        assert_eq!(h.app.rows.imported[0].title, "Retagged title");
+        Catalog::open(&h.app.db_path)
+            .unwrap()
+            .create_guarded_playlist("Still editable", &guard, None)
+            .unwrap();
+        assert!(!h.app.unanalyzed().contains(&old.id.as_u64()));
+        assert_eq!(h.deck(0).pads[3], Some(2000.0));
+        // Add artwork and enlarge ID3; this is also a same-waveform edit.
+        retag(Path::new(&old.path), "Cover title", true);
+        assert_eq!(
+            oxidj_application::analyze_waveform_file(Path::new(&old.path)).unwrap(),
+            before.peaks,
+            "{ext} cover edit preserves exact sample count"
+        );
+        assert_eq!(
+            oxidj_library::read_file_tags(Path::new(&old.path))
+                .unwrap()
+                .title
+                .as_deref(),
+            Some("Cover title")
+        );
+        h.tap(egui::Key::F5);
+        wait_jobs(&mut h);
+        assert_eq!(h.app.rows.catalog[0].title, "Cover title");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while h.deck(0).art.is_loading() {
+            assert!(std::time::Instant::now() < deadline);
+            h.settle();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            h.deck(0).art.size(),
+            [1, 1],
+            "new embedded art is displayed"
+        );
+        drop(h);
+        let mut restarted = Harness::new(db);
+        restarted.select_and_load(&format!("prepared.{ext}"), egui::Key::A);
+        restarted.wait_cues();
+        assert_eq!(restarted.deck(0).pads[3], Some(2000.0));
+        assert_eq!(restarted.app.rows.catalog[0].title, "Cover title");
+        assert!(!restarted.app.unanalyzed().contains(&old.id.as_u64()));
+        drop(restarted);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+#[test]
+fn edited_tags_different_audio_and_missing_waveform_refuse_real_widgets() {
+    for missing in [false, true] {
+        let (root, db, old) = fixture(
+            if missing {
+                "missing-waveform"
+            } else {
+                "different-region"
+            },
+            "flac",
+        );
+        {
+            let mut c = Catalog::open(&db).unwrap();
+            c.set_hot_cue(old.id, old.sha256, 4, 2000).unwrap();
+        }
+        if missing {
+            let c = rusqlite::Connection::open(&db).unwrap();
+            c.execute("DELETE FROM track_waveforms", []).unwrap();
+            retag(Path::new(&old.path), "No proof", false);
+        } else {
+            std::fs::write(&old.path, AUDIO_EDIT).unwrap();
+        }
+        let mut h = Harness::new(db);
+        h.select_and_load("prepared.flac", egui::Key::A);
+        h.wait_cues();
+        assert_eq!(
+            h.app
+                .catalog
+                .as_ref()
+                .unwrap()
+                .read_track(old.id)
+                .unwrap()
+                .unwrap(),
+            old
+        );
+        assert_eq!(h.deck(0).pads[3], None);
+        assert!(
+            h.app.notice.contains(if missing {
+                "never analysed"
+            } else {
+                "audio in this file has changed"
+            }),
+            "{}",
+            h.app.notice
+        );
+        click_named(&mut h, "Analyze selected tracks: BPM, grid and key");
+        wait_jobs(&mut h);
+        assert_eq!(
+            h.app
+                .catalog
+                .as_ref()
+                .unwrap()
+                .read_track(old.id)
+                .unwrap()
+                .unwrap(),
+            old
+        );
+        drop(h);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+#[test]
+fn edited_tags_cue_queued_during_check_is_not_lost_and_frames_progress() {
+    let (root, db, old) = fixture("concurrent-retag-pad", "flac");
+    let mut h = Harness::new(db);
+    h.select_and_load("prepared.flac", egui::Key::A);
+    h.select_and_load("prepared.flac", egui::Key::B);
+    h.wait_cues();
+    h.seek(0, 1500.0);
+    h.click(h.layout().pads[0].unwrap()[2].center());
+    h.wait_cues();
+    h.clear_pad_menu(0, 2);
+    h.wait_cues();
+    retag(Path::new(&old.path), "Queued edit", false);
+    let mut held = HeldCues::new(&mut h);
+    h.tap(egui::Key::F5);
+    h.seek(0, 2500.0);
+    h.click(h.layout().pads[0].unwrap()[5].center());
+    assert!(!h.app.saved_cues.is_idle());
+    for _ in 0..3 {
+        h.settle();
+    }
+    held.release();
+    h.wait_cues();
+    let c = h.app.catalog.as_ref().unwrap();
+    let current = c.read_track(old.id).unwrap().unwrap();
+    assert_eq!(c.hot_cues(old.id, current.sha256).unwrap()[5], Some(2500));
+    assert_eq!(h.deck(0).pads[5], Some(2500.0));
+    assert_eq!(h.deck(1).pads[5], Some(2500.0));
+    h.key(
+        egui::Key::Z,
+        egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        },
+    );
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[2], Some(1500.0));
+    assert_eq!(h.deck(1).pads[2], Some(1500.0));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -101,12 +101,19 @@ struct Session {
 }
 
 enum Request {
+    Fence(Sender<()>),
+    BatchStart(std::sync::Arc<crate::imports::Progress>),
+    BatchEnd,
     Load(Key, u64, bool),
     Change(Key, usize, Option<u32>, u64),
     Conditional(Key, usize, Option<u32>, u64, ChangeKind),
 }
 
 enum Reply {
+    Rebound(Key, Key),
+    SourceNotice(String),
+    Skipped,
+    BatchDone(String),
     Loaded(Key, u64, Result<[Option<u32>; PADS], LoadError>),
     Changed(Key, usize, u64, Result<(), String>),
     Conditional(Key, usize, u64, Result<ConditionalResult, String>),
@@ -159,6 +166,7 @@ pub(crate) struct SavedCues {
     worker: Option<Worker>,
     sessions: HashMap<Key, Session>,
     pending: usize,
+    pub(crate) source_progress: Option<std::sync::Arc<crate::imports::Progress>>,
     readonly: bool,
     undo_clear: Option<UndoClear>,
     playlist_order: u64,
@@ -176,6 +184,8 @@ fn source_catalog(key: &Key, readonly: bool) -> Result<(Catalog, TrackId), LoadE
     if digest != key.source {
         return Err(LoadError::AudioChanged);
     }
+    // Never migrate an old catalog as a side effect of a cue write.
+    drop(Catalog::open_read_only(&key.db).map_err(|e| e.to_string())?);
     let catalog = if readonly {
         Catalog::open_read_only(&key.db)
     } else {
@@ -203,6 +213,7 @@ fn execute(
     readonly: bool,
 ) -> Reply {
     match request {
+        Request::Fence(_) | Request::BatchStart(_) | Request::BatchEnd => unreachable!(),
         Request::Load(key, order, verify_audio) => {
             let result = (|| {
                 let (catalog, id) = if verify_audio {
@@ -325,6 +336,17 @@ fn execute(
 }
 
 impl SavedCues {
+    pub(crate) fn readonly(&self) -> bool {
+        self.readonly
+    }
+
+    pub(crate) fn fence(&self) -> Option<Receiver<()>> {
+        let worker = self.worker.as_ref()?;
+        let (tx, rx) = mpsc::channel();
+        worker.tx.as_ref()?.send(Request::Fence(tx)).ok()?;
+        Some(rx)
+    }
+
     pub(crate) fn new(readonly: bool) -> Self {
         Self {
             readonly,
@@ -363,12 +385,116 @@ impl SavedCues {
                 .spawn(move || {
                     let mut rejected = std::collections::HashSet::new();
                     let mut owners = HashMap::new();
-                    for request in requests {
+                    let mut aliases = HashMap::<Key, Key>::new();
+                    let mut batch: Option<std::sync::Arc<crate::imports::Progress>> = None;
+                    let (mut kept, mut changed, mut unchecked) = (0usize, 0usize, 0usize);
+                    for mut request in requests {
+                        match &request {
+                            Request::BatchStart(progress) => {
+                                batch = Some(progress.clone());
+                                (kept, changed, unchecked) = (0, 0, 0);
+                                let _ = replies.send(Reply::Skipped);
+                                continue;
+                            }
+                            Request::BatchEnd => {
+                                let stopped = batch.take().is_some_and(|p| p.cancel.load(Ordering::Relaxed));
+                                let _ = replies.send(Reply::BatchDone(format!(
+                                    "Tag check{}: {kept} kept, {changed} changed audio, {unchecked} could not check",
+                                    if stopped { " stopped" } else { "" }
+                                )));
+                                continue;
+                            }
+                            Request::Load(..) if batch.as_ref().is_some_and(|p| p.cancel.load(Ordering::Relaxed)) => {
+                                let _ = replies.send(Reply::Skipped);
+                                continue;
+                            }
+                            _ => {}
+                        }
+                        if let Some(progress) = &batch {
+                            progress.done.fetch_add(1, Ordering::Relaxed);
+                        }
+                        if let Request::Fence(done) = request {
+                            let _ = done.send(());
+                            continue;
+                        }
                         #[cfg(test)]
                         {
                             let held = gate.lock().unwrap().take();
                             if let Some(held) = held {
                                 held.wait();
+                            }
+                        }
+                        let key = match &mut request {
+                            Request::Load(key, ..)
+                            | Request::Change(key, ..)
+                            | Request::Conditional(key, ..) => key,
+                            Request::Fence(_) | Request::BatchStart(_) | Request::BatchEnd => unreachable!(),
+                        };
+                        if let Some(current) = aliases.get(key) {
+                            *key = current.clone();
+                        }
+                        if matches!(&request, Request::Load(_, _, true)) && !readonly {
+                            let key = match &mut request {
+                                Request::Load(key, ..) => key,
+                                _ => unreachable!(),
+                            };
+                            let checked = (|| -> Result<Option<Key>, String> {
+                                // Reject old/newer libraries before any writable open.
+                                let snapshot =
+                                    Catalog::open_read_only(&key.db).map_err(|e| e.to_string())?;
+                                let id = TrackId::new(key.id).map_err(|e| e.to_string())?;
+                                let before = snapshot
+                                    .read_track(id)
+                                    .map_err(|e| e.to_string())?
+                                    .ok_or("track is missing")?;
+                                if before.sha256 != key.source {
+                                    return Ok(None);
+                                }
+                                let actual = oxidj_library::file_sha256(&key.path)
+                                    .map_err(|e| e.to_string())?;
+                                if actual == (before.sha256, before.byte_length) {
+                                    return Ok(None);
+                                }
+                                drop(snapshot);
+                                let mut db = Catalog::open(&key.db).map_err(|e| e.to_string())?;
+                                oxidj_application::reconcile_track_source(&mut db, id, false)
+                                    .map_err(|e| e.to_string())?;
+                                let mut next = key.clone();
+                                next.source = db
+                                    .read_track(id)
+                                    .map_err(|e| e.to_string())?
+                                    .ok_or("track is missing")?
+                                    .sha256;
+                                Ok(Some(next))
+                            })();
+                            match checked {
+                                Ok(Some(next)) => {
+                                    kept += 1;
+                                    for current in aliases.values_mut() {
+                                        if current == key {
+                                            *current = next.clone();
+                                        }
+                                    }
+                                    aliases.insert(key.clone(), next.clone());
+                                    let edits: Vec<_> = owners
+                                        .iter()
+                                        .filter(|((k, _), _)| k == key)
+                                        .map(|((_, slot), order)| (*slot, *order))
+                                        .collect();
+                                    for (slot, order) in edits {
+                                        owners.remove(&(key.clone(), slot));
+                                        owners.insert((next.clone(), slot), order);
+                                    }
+                                    rejected.remove(key);
+                                    let _ = replies.send(Reply::Rebound(key.clone(), next.clone()));
+                                    *key = next;
+                                }
+                                Ok(None) => {}
+                                Err(error) => {
+                                    if error.contains("audio in this file has changed") { changed += 1; }
+                                    else { unchecked += 1; }
+                                    let _ = replies.send(Reply::SourceNotice(error));
+                                }
                             }
                         }
                         // Keep draining accepted writes even if the UI has closed.
@@ -497,6 +623,41 @@ impl LibraryApp {
         true
     }
 
+    /// F5 and Add music check unloaded tracks through the same ordered worker
+    /// as deck cues, so pending cue writes cannot be overtaken by a source move.
+    pub(crate) fn check_track_sources(&mut self, ids: &[u64]) {
+        if self.saved_cues.readonly {
+            return;
+        }
+        self.pump_saved_cues(None);
+        let keys: Vec<_> = self
+            .tracks
+            .iter()
+            .filter(|t| ids.contains(&t.track.id.as_u64()))
+            .map(|t| Key {
+                db: self.db_path.clone(),
+                id: t.track.id.as_u64(),
+                source: t.track.sha256,
+                path: t.track.path.clone().into(),
+            })
+            .collect();
+        if keys.is_empty() || self.saved_cues.source_progress.is_some() {
+            return;
+        }
+        let progress = std::sync::Arc::new(crate::imports::Progress::default());
+        progress.total.store(keys.len(), Ordering::Relaxed);
+        self.saved_cues.source_progress = Some(progress.clone());
+        let _ = self.saved_cues.send(Request::BatchStart(progress));
+        for key in keys {
+            self.saved_cues.sessions.entry(key.clone()).or_default();
+            let order = NEXT_EDIT.fetch_add(1, Ordering::Relaxed);
+            if let Err(error) = self.saved_cues.send(Request::Load(key, order, true)) {
+                self.notice = error;
+            }
+        }
+        let _ = self.saved_cues.send(Request::BatchEnd);
+    }
+
     pub(crate) fn start_saved_cues(&mut self, deck: usize, verify_audio: bool) {
         let track = self.decks.decks[deck].track.as_ref().unwrap();
         let key = Key {
@@ -603,6 +764,8 @@ impl LibraryApp {
             }
             self.saved_cues.apply(&key, &mut self.decks.decks);
         }
+        let mut source_rebound = false;
+        let mut batch_summary = None;
         while let Some(worker) = &self.saved_cues.worker {
             let reply = match worker.rx.try_recv() {
                 Ok(reply) => reply,
@@ -626,8 +789,50 @@ impl LibraryApp {
                     break;
                 }
             };
+            match reply {
+                Reply::Skipped => {
+                    self.saved_cues.pending -= 1;
+                    continue;
+                }
+                Reply::BatchDone(summary) => {
+                    self.saved_cues.pending -= 1;
+                    self.saved_cues.source_progress = None;
+                    batch_summary = Some(summary);
+                    continue;
+                }
+                Reply::SourceNotice(error) => {
+                    self.notice = error;
+                    continue;
+                }
+                Reply::Rebound(old, new) => {
+                    if let Some(old_session) = self.saved_cues.sessions.remove(&old) {
+                        self.saved_cues.sessions.insert(new.clone(), old_session);
+                    }
+                    self.saved_cues.sessions.entry(new.clone()).or_default();
+                    for deck in &mut self.decks.decks {
+                        if deck.saved_cues.key.as_ref() == Some(&old) {
+                            deck.saved_cues.key = Some(new.clone());
+                            if let Some(track) = &mut deck.track {
+                                track.source_sha256 = new.source;
+                            }
+                        }
+                    }
+                    if let Some(undo) = &mut self.saved_cues.undo_clear
+                        && undo.key == old
+                    {
+                        undo.key = new;
+                    }
+                    source_rebound = true;
+                    continue;
+                }
+                _ => {}
+            }
             self.saved_cues.pending -= 1;
             let key = match reply {
+                Reply::Rebound(..)
+                | Reply::SourceNotice(..)
+                | Reply::Skipped
+                | Reply::BatchDone(_) => unreachable!(),
                 Reply::Loaded(key, order, result) => {
                     for deck in &mut self.decks.decks {
                         if deck.saved_cues.key.as_ref() == Some(&key)
@@ -719,6 +924,13 @@ impl LibraryApp {
                 }
             };
             self.saved_cues.apply(&key, &mut self.decks.decks);
+        }
+        if source_rebound {
+            self.reload();
+            self.notice = "Tags changed; cues, grid, BPM and key were kept.".into();
+        }
+        if let Some(summary) = batch_summary {
+            self.notice = summary;
         }
         if self.saved_cues.pending > 0
             && let Some(ctx) = ctx

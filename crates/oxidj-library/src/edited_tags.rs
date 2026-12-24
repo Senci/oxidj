@@ -40,15 +40,48 @@ impl Catalog {
         candidate: Option<&WaveformPeaks>,
         allow_unprepared: bool,
     ) -> Result<bool, CatalogError> {
+        self.reconcile_source_checked(expected, digest, length, candidate, allow_unprepared, || {})
+    }
+
+    fn reconcile_source_checked(
+        &mut self,
+        expected: &TrackReference,
+        digest: [u8; 32],
+        length: u64,
+        candidate: Option<&WaveformPeaks>,
+        allow_unprepared: bool,
+        before_lock: impl FnOnce(),
+    ) -> Result<bool, CatalogError> {
         let version: i64 = self
             .connection
             .pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version != crate::SCHEMA_VERSION {
             return Err(CatalogError::UnsupportedSchema(version));
         }
+        // Never hash or decode under SQLite's writer lock: an unrelated deck
+        // must be able to save a cue while a large source is being checked.
+        let path = std::path::Path::new(&expected.path);
+        let metadata = std::fs::metadata(path)?;
+        let stamp = (metadata.len(), metadata.modified()?);
+        if crate::file_sha256(path)? != (digest, length) {
+            return Err(CatalogError::SourceCheck(
+                "file changed again during waveform check; nothing saved",
+            ));
+        }
+        let check_stamp = || -> Result<(), CatalogError> {
+            let current = std::fs::metadata(path)?;
+            if (current.len(), current.modified()?) != stamp {
+                return Err(CatalogError::SourceCheck(
+                    "file changed again during waveform check; nothing saved",
+                ));
+            }
+            Ok(())
+        };
+        before_lock();
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        check_stamp()?;
         let id = i64::try_from(expected.id.as_u64())
             .map_err(|_| CatalogError::InvalidRecord("track ID exceeds SQLite range"))?;
         let current = tx
@@ -95,18 +128,18 @@ impl Catalog {
         if !same {
             let prepared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM track_hot_cues WHERE track_id=?1) OR EXISTS(SELECT 1 FROM track_grid_corrections WHERE track_id=?1)", [id], |r| r.get(0))?;
             if prepared || !allow_unprepared {
-                return Err(CatalogError::InvalidRecord(if stored.is_none() {
+                return Err(CatalogError::SourceCheck(if stored.is_none() {
                     "OxiDJ cannot check whether the audio changed, because this track was never analysed."
-                } else {
+                } else if candidate.is_none_or(|p| !usable_same_waveform(p, p)) {
+                    "OxiDJ cannot check whether the audio changed, because its waveform has no usable signal."
+                } else if prepared {
                     "The audio in this file has changed, so its saved cues and grid were not applied."
+                } else {
+                    "The audio in this file has changed. Use Analyze to update this unprepared track."
                 }));
             }
         }
-        if crate::file_sha256(std::path::Path::new(&expected.path))? != (digest, length) {
-            return Err(CatalogError::InvalidRecord(
-                "file changed again during waveform check; nothing saved",
-            ));
-        }
+        check_stamp()?;
         for table in STORES {
             if same {
                 tx.execute(
@@ -119,6 +152,13 @@ impl Catalog {
                 tx.execute(&format!("DELETE FROM {table} WHERE track_id=?1"), [id])?;
             }
         }
+        if !same && let Some(peaks) = candidate {
+            tx.execute("INSERT INTO track_waveforms(track_id,format_version,sample_rate,samples_per_peak,sample_count,source_sha256,peaks) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![id,WAVEFORM_FORMAT_VERSION,peaks.sample_rate(),peaks.samples_per_peak(),i64::try_from(peaks.sample_count()).map_err(|_| CatalogError::InvalidRecord("sample count exceeds SQLite range"))?,digest.as_slice(),crate::waveform_store::encode_peaks(peaks)])?;
+            // Obsolete technical facts must not describe a replacement file.
+            // The waveform supplies exact duration/rate; channel/bit-depth facts
+            // are re-probed by a later import rather than fabricated here.
+            tx.execute("DELETE FROM audio_facts WHERE track_id=?1", [id])?;
+        }
         tx.execute(
             "UPDATE tracks SET sha256=?1,byte_length=?2 WHERE id=?3",
             params![
@@ -128,6 +168,7 @@ impl Catalog {
                 id
             ],
         )?;
+        check_stamp()?;
         tx.commit()?;
         Ok(same)
     }
@@ -197,10 +238,26 @@ mod tests {
             Some(oxidj_core::key::Key::Major(2)),
         )
         .unwrap();
+        let grid = oxidj_core::tempo::TempoGrid::new(123.0, vec![0, 488, 976], 0.9, "existing-new")
+            .unwrap();
+        db.store_computed_beat_grid(
+            track.id,
+            new,
+            crate::TempoBasis {
+                sample_rate: 44_100,
+                duration_ms: 1000,
+                range_min_bpm: 70,
+                range_max_bpm: 180,
+            },
+            &grid,
+        )
+        .unwrap();
         assert!(
             db.reconcile_source(&track, new, length, Some(&peaks()), false)
                 .unwrap()
         );
+        assert_eq!(db.computed_beat_grid(track.id).unwrap().unwrap().grid, grid);
+        assert_eq!(db.computed_tempos().unwrap()[&track.id].0, 123.0);
         assert_eq!(db.hot_cues(track.id, new).unwrap()[0], Some(200));
         assert_eq!(
             db.read_waveform(track.id).unwrap().unwrap().source_sha256,
@@ -240,6 +297,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(db.read_track(track.id).unwrap().unwrap(), track);
+        std::fs::write(&track.path, b"new tags").unwrap();
         db.connection
             .execute("DELETE FROM track_waveforms", [])
             .unwrap();
@@ -263,6 +321,67 @@ mod tests {
             [Some(200), Some(400)]
         );
         assert!(other.set_hot_cue(track.id, track.sha256, 3, 600).is_err());
+    }
+    #[test]
+    fn same_length_second_edit_after_hash_refuses_and_other_connection_can_save() {
+        let (root, mut db, track, new, length) = setup();
+        let mut other = Catalog::open(root.path().join("catalog.sqlite")).unwrap();
+        let result =
+            db.reconcile_source_checked(&track, new, length, Some(&peaks()), false, || {
+                other.set_hot_cue(track.id, track.sha256, 2, 400).unwrap();
+                // Same byte length, different contents and explicit later mtime.
+                let modified = std::fs::metadata(&track.path).unwrap().modified().unwrap();
+                std::fs::write(&track.path, b"bad tags").unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(&track.path)
+                    .unwrap()
+                    .set_modified(modified + std::time::Duration::from_secs(2))
+                    .unwrap();
+            });
+        assert!(result.unwrap_err().to_string().contains("changed again"));
+        assert_eq!(db.read_track(track.id).unwrap().unwrap(), track);
+        assert_eq!(
+            db.hot_cues(track.id, track.sha256).unwrap()[..2],
+            [Some(200), Some(400)]
+        );
+    }
+    #[test]
+    fn reconciliation_preserves_imported_snapshot_verbatim() {
+        let (_root, mut db, track, new, length) = setup();
+        let snapshot = crate::LibrarySnapshot {
+            tracks: vec![crate::LibraryTrack {
+                title: "Vendor title".into(),
+                location: track.path.clone(),
+                key: Some("F minor".into()),
+                ..Default::default()
+            }],
+            roots: vec![],
+        };
+        db.import_library(&snapshot).unwrap();
+        let before = db.library_snapshot().unwrap();
+        db.reconcile_source(&track, new, length, Some(&peaks()), false)
+            .unwrap();
+        assert_eq!(db.library_snapshot().unwrap(), before);
+    }
+    #[test]
+    fn read_only_and_older_catalog_cannot_reconcile() {
+        let (root, mut db, track, new, length) = setup();
+        let mut readonly = Catalog::open_read_only(root.path().join("catalog.sqlite")).unwrap();
+        assert!(
+            readonly
+                .reconcile_source(&track, new, length, Some(&peaks()), false)
+                .is_err()
+        );
+        db.connection
+            .pragma_update(None, "user_version", 13)
+            .unwrap();
+        assert!(matches!(
+            db.reconcile_source(&track, new, length, Some(&peaks()), false),
+            Err(CatalogError::UnsupportedSchema(13))
+        ));
+        assert_eq!(db.read_track(track.id).unwrap().unwrap(), track);
+        assert_eq!(db.hot_cues(track.id, track.sha256).unwrap()[0], Some(200));
     }
     #[test]
     fn unusable_or_mismatched_waveforms_fail_closed() {

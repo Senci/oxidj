@@ -232,6 +232,10 @@ fn analyze_track_key_with(
     id: TrackId,
     decode: impl FnOnce(&Path) -> Result<Option<Key>, TempoAnalysisError>,
 ) -> Result<Option<Key>, TempoAnalysisError> {
+    crate::waveform::reconcile_track_source(catalog, id, true).map_err(|e| match e {
+        crate::WaveformAnalysisError::SourceUnreadable => TempoAnalysisError::SourceUnreadable,
+        other => TempoAnalysisError::Catalog(other.to_string()),
+    })?;
     let track = catalog
         .read_track(id)
         .map_err(catalog_error)?
@@ -267,6 +271,10 @@ pub fn analyze_track_tempo(
     range: (u32, u32),
 ) -> Result<TempoOutcome, TempoAnalysisError> {
     options(range)?;
+    crate::waveform::reconcile_track_source(catalog, id, true).map_err(|e| match e {
+        crate::WaveformAnalysisError::SourceUnreadable => TempoAnalysisError::SourceUnreadable,
+        other => TempoAnalysisError::Catalog(other.to_string()),
+    })?;
     let track = catalog
         .read_track(id)
         .map_err(catalog_error)?
@@ -323,6 +331,7 @@ pub fn analyze_catalog_tempo(
     if db.symlink_metadata().is_err() {
         return Err(TempoAnalysisError::MissingCatalog);
     }
+    drop(Catalog::open_read_only(db).map_err(catalog_error)?);
     let mut catalog = Catalog::open(db).map_err(catalog_error)?;
     let mut unavailable_library_audio = 0;
     let ids = match track {
@@ -608,8 +617,7 @@ mod saved_key_tests {
             analyze_track_key_with(&mut c, id, |_| panic!("current key must not decode")),
             Ok(None)
         );
-        let mut changed = std::fs::read(&file).unwrap();
-        changed.extend(b"different bytes");
+        let changed = super::tests::click_wav(120.0);
         std::fs::write(&file, changed).unwrap();
         let mut decoded = false;
         assert_eq!(

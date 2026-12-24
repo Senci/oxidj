@@ -281,7 +281,8 @@ mod tests {
         let size = (bytes.len() as u32 - 8).to_le_bytes();
         bytes[4..8].copy_from_slice(&size);
         std::fs::write(&path, bytes).unwrap();
-        analyze_track_waveform(&mut catalog, old.id, true).unwrap();
+        crate::tempo::analyze_track_tempo(&mut catalog, old.id, crate::DEFAULT_TEMPO_RANGE)
+            .unwrap();
         let new = catalog.read_track(old.id).unwrap().unwrap();
         assert_eq!(new.sha256, oxidj_library::file_sha256(&path).unwrap().0);
         assert_ne!(new.sha256, old.sha256);
@@ -467,7 +468,7 @@ mod tests {
             ),
             (
                 add("changed.wav", &wav(&tone(), 22_050), Some([0; 32])),
-                WaveformAnalysisError::Catalog("invalid track reference: OxiDJ cannot check whether the audio changed, because this track was never analysed.".into()),
+                WaveformAnalysisError::Catalog("OxiDJ cannot check whether the audio changed, because this track was never analysed.".into()),
             ),
             (
                 add("low-rate.wav", &wav(&[1, 2, 3, 4], 4_000), None),

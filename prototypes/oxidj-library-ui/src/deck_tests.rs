@@ -889,6 +889,7 @@ fn deck_catalog_with_bpm(root: &Path, seconds: f32, bpm: f64) -> PathBuf {
     db
 }
 
+mod edited_tags;
 mod verification_regression;
 
 #[test]
@@ -1748,6 +1749,47 @@ fn deck_palettes_are_warm_and_cool_with_contrast_in_both_themes() {
                 .any(|(s, r)| s == "B" && b.contains_rect(*r) && r.height() > b.height() * 0.5)
         );
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn edited_tags_f5_keeps_real_pad_and_source_identity() {
+    let (root, mut h) = fresh("edited-tags-f5", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    let old = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+    let mut bytes = std::fs::read(&old.path).unwrap();
+    bytes.extend(b"JUNK\x04\0\0\0tags");
+    let size = (bytes.len() as u32 - 8).to_le_bytes();
+    bytes[4..8].copy_from_slice(&size);
+    std::fs::write(&old.path, bytes).unwrap();
+    h.tap(egui::Key::F5);
+    h.wait_cues();
+    let new = h
+        .app
+        .catalog
+        .as_ref()
+        .unwrap()
+        .read_track(old.id)
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        new.sha256, old.sha256,
+        "F5 should reconcile a tag-only file edit"
+    );
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(
+        h.app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cues(old.id, new.sha256)
+            .unwrap()[3],
+        Some(5_000)
+    );
+    drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
 
