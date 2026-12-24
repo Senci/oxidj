@@ -41,7 +41,7 @@ pub use oxidj_core::TrackId;
 pub use tempo_store::{LibraryComputedGrid, StoredBeatGrid, TEMPO_GRID_FORMAT_VERSION, TempoBasis};
 pub use waveform_store::{StoredWaveform, VendorWaveform, WAVEFORM_FORMAT_VERSION};
 
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 const MIGRATION_LIST: &[M<'static>] = &[
     M::up(
         "CREATE TABLE tracks (\
@@ -202,6 +202,15 @@ const MIGRATION_LIST: &[M<'static>] = &[
             track_id INTEGER PRIMARY KEY REFERENCES tracks(id),\
             source_sha256 BLOB NOT NULL CHECK (length(source_sha256) = 32),\
             beat_one_ms REAL NOT NULL CHECK (beat_one_ms >= 0)\
+        );",
+    ),
+    M::up(
+        "CREATE TABLE track_hot_cues (\
+            track_id INTEGER NOT NULL REFERENCES tracks(id),\
+            slot INTEGER NOT NULL CHECK (slot BETWEEN 1 AND 8),\
+            position_ms INTEGER NOT NULL CHECK (position_ms >= 0),\
+            source_sha256 BLOB NOT NULL CHECK (length(source_sha256) = 32),\
+            PRIMARY KEY (track_id, slot)\
         );",
     ),
 ];
@@ -457,6 +466,16 @@ impl Catalog {
             if version >= 10 {
                 connection
                     .prepare("SELECT track_position,token FROM library_track_identity LIMIT 0")?;
+            }
+            if version >= 11 {
+                connection.prepare(
+                    "SELECT track_id,source_sha256,beat_one_ms FROM track_grid_corrections LIMIT 0",
+                )?;
+            }
+            if version >= 12 {
+                connection.prepare(
+                    "SELECT track_id,slot,position_ms,source_sha256 FROM track_hot_cues LIMIT 0",
+                )?;
             }
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;
