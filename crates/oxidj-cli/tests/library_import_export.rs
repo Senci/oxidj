@@ -9,6 +9,353 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 #[test]
+fn imported_only_export_bytes_are_frozen_for_folder_playlist_work() {
+    let dir = scratch();
+    let catalog = dir.join("catalog.sqlite");
+    let mut db = oxidj_library::Catalog::open(&catalog).unwrap();
+    db.import_library(&oxidj_library::LibrarySnapshot {
+        tracks: vec![oxidj_library::LibraryTrack {
+            title: "Baseline & title".into(),
+            artist: Some("Artist".into()),
+            duration_seconds: 10,
+            tempo_hundredths_bpm: 12000,
+            location: "file://localhost/Contents/A%20track.wav".into(),
+            ..Default::default()
+        }],
+        roots: vec![oxidj_library::LibraryNode::Playlist {
+            name: "Baseline".into(),
+            members: vec![0, 0],
+        }],
+    })
+    .unwrap();
+    drop(db);
+    let xml = dir.join("baseline.xml");
+    let result = cli(&[
+        s("catalog"),
+        s("export-library-xml"),
+        s("--catalog"),
+        catalog.as_os_str(),
+        s("--output"),
+        xml.as_os_str(),
+    ]);
+    assert!(result.status.success(), "{result:?}");
+    println!("Baseline: {}", xml.display());
+    assert_eq!(
+        std::fs::read(xml).unwrap(),
+        include_bytes!("fixtures/v30-imported-baseline.xml")
+    );
+}
+
+#[test]
+fn folder_playlist_cli_export_escapes_paths_omits_unused_and_keeps_catalog_identity() {
+    use oxidj_library::{
+        Catalog, FileTags, LibraryNode, LibrarySnapshot, LibraryTrack, PlaylistTrack, TempoBasis,
+    };
+    let dir = scratch();
+    let catalog = dir.join("catalog.sqlite");
+    let mut db = Catalog::open(&catalog).unwrap();
+    db.import_library(&LibrarySnapshot {
+        tracks: vec![LibraryTrack {
+            title: "Imported".into(),
+            location: "file://localhost/Contents/I.wav".into(),
+            duration_seconds: 10,
+            ..Default::default()
+        }],
+        roots: vec![LibraryNode::Folder {
+            name: "Nested".into(),
+            children: vec![],
+        }],
+    })
+    .unwrap();
+    let mut selected = Vec::new();
+    for (n, name) in ["Unused.wav", "Space % # & ü.wav", "Not analyzed.wav"]
+        .iter()
+        .enumerate()
+    {
+        let path = dir.join(name);
+        let id = db
+            .insert_track(
+                &format!("own-{n}"),
+                path.to_str().unwrap(),
+                [n as u8; 32],
+                12,
+            )
+            .unwrap()
+            .id;
+        selected.push(PlaylistTrack::Catalog {
+            id,
+            sha256: [n as u8; 32],
+            metadata: FileTags {
+                title: Some(name.to_string()),
+                artist: Some("Folder artist".into()),
+                ..Default::default()
+            },
+        });
+    }
+    let empty = db
+        .create_playlist_with_tracks("Empty", &selected[..1], None)
+        .unwrap();
+    let own_guard = db
+        .imported_track_guard(1, &db.library_navigation().unwrap().tracks[1])
+        .unwrap();
+    db.remove_guarded_nested_playlist_member(&empty, &own_guard, 0)
+        .unwrap();
+    let id = if let PlaylistTrack::Catalog { id, .. } = selected[1] {
+        id
+    } else {
+        unreachable!()
+    };
+    db.store_computed_beat_grid(
+        id,
+        [1; 32],
+        TempoBasis {
+            sample_rate: 44100,
+            duration_ms: 90000,
+            range_min_bpm: 70,
+            range_max_bpm: 180,
+        },
+        &oxidj_core::tempo::TempoGrid::new(
+            120.0,
+            (0..180).map(|i| 100 + 500 * i).collect(),
+            0.9,
+            "synthetic",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    db.set_grid_correction(id, [1; 32], 125.0).unwrap();
+    let folder = db
+        .library_navigation()
+        .unwrap()
+        .folder_guard(&[0])
+        .unwrap()
+        .clone();
+    let imported = PlaylistTrack::Imported(
+        db.imported_track_guard(0, &db.library_navigation().unwrap().tracks[0])
+            .unwrap(),
+    );
+    db.create_playlist_with_tracks(
+        "Mixed",
+        &[
+            selected[1].clone(),
+            imported,
+            selected[2].clone(),
+            selected[1].clone(),
+        ],
+        Some(&folder),
+    )
+    .unwrap();
+    let raw = dir.join("Space % # & ü.wav").to_str().unwrap().to_string();
+    assert!(
+        matches!(db.computed_beat_grid_for_library_location(&raw).unwrap(), oxidj_library::LibraryComputedGrid::Found(g) if g.track_id == id)
+    );
+    assert!(
+        db.vendor_waveforms_for_locations(&[&raw])
+            .unwrap()
+            .is_empty()
+    );
+    drop(db);
+    // Give the catalog real stored audio facts without requiring the source to
+    // remain present at export time. No export filesystem reads are needed.
+    let seeded = Command::new("python3").args(["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('INSERT INTO audio_facts VALUES(?,90.4,44100,1,16,0)', (int(sys.argv[2]),)); c.commit()"]).arg(&catalog).arg(id.as_u64().to_string()).status().unwrap();
+    assert!(seeded.success());
+    let xml = dir.join("own.xml");
+    let out = cli(&[
+        s("catalog"),
+        s("export-library-xml"),
+        s("--catalog"),
+        catalog.as_os_str(),
+        s("--output"),
+        xml.as_os_str(),
+    ]);
+    let report = stdout(&out);
+    assert!(report.contains("FolderTrack 2:"), "{report}");
+    assert!(report.contains("ComputedGridWritten: 1"), "{report}");
+    assert!(report.contains("SkippedNotAnalyzed: 1"), "{report}");
+    let text = std::fs::read_to_string(&xml).unwrap();
+    assert!(!text.contains("Unused.wav"));
+    assert!(
+        text.contains("Space%20%25%20%23%20%26%20%C3%BC.wav"),
+        "{text}"
+    );
+    assert!(
+        text.contains("TotalTime=\"90\" AverageBpm=\"120.00\""),
+        "{text}"
+    );
+    assert!(text.contains("Inizio=\"0.125\""), "{text}");
+    let tree = decode(text.as_bytes());
+    let p = |name: &str, ids: &[&str]| {
+        Node::Playlist(name.into(), ids.iter().map(|s| s.to_string()).collect())
+    };
+    assert_eq!(tree.tracks.len(), 3);
+    assert_eq!(
+        tree.root,
+        Node::Folder(
+            "ROOT".into(),
+            vec![
+                Node::Folder("Nested".into(), vec![p("Mixed", &["2", "1", "3", "2"])]),
+                p("Empty", &[])
+            ]
+        )
+    );
+    let listed = stdout(&cli(&[
+        s("catalog"),
+        s("list-library-tracks"),
+        s("--catalog"),
+        catalog.as_os_str(),
+    ]));
+    assert!(!listed.contains("Unused"));
+    assert!(listed.contains("2\tSpace % # & ü.wav"), "{listed}");
+    // The exported IDs must also address the right stored rows after compaction.
+    let result = cli(&[
+        s("catalog"),
+        s("create-library-playlist"),
+        s("--catalog"),
+        catalog.as_os_str(),
+        s("--name"),
+        s("From CLI"),
+        s("--track-ids"),
+        s("2,3,2"),
+    ]);
+    assert!(result.status.success(), "{result:?}");
+    let db = Catalog::open_read_only(&catalog).unwrap();
+    assert_eq!(
+        db.library_snapshot().unwrap().roots.last(),
+        Some(&LibraryNode::Playlist {
+            name: "From CLI".into(),
+            members: vec![2, 3, 2]
+        })
+    );
+    drop(db);
+    let bad = dir.join("drive.xml");
+    let result = cli(&[
+        s("catalog"),
+        s("export-library-xml"),
+        s("--catalog"),
+        catalog.as_os_str(),
+        s("--output"),
+        bad.as_os_str(),
+        s("--drive"),
+        s("D"),
+    ]);
+    assert!(result.status.success(), "{result:?}");
+    let report = stdout(&result);
+    assert!(
+        report.contains("2 tracks are not on the exported drive and were left out:"),
+        "{report}"
+    );
+    assert!(report.contains("Space % # & ü.wav"));
+    let tree = decode(&std::fs::read(&bad).unwrap());
+    assert_eq!(tree.tracks.len(), 1);
+    assert_eq!(
+        get(&tree.tracks[0], "Location"),
+        "file://localhost/D:/Contents/I.wav"
+    );
+}
+
+#[test]
+fn own_device_paths_use_shared_import_root_and_skip_other_devices() {
+    use oxidj_library::*;
+    let dir = scratch();
+    let catalog = dir.join("catalog.sqlite");
+    let mut db = Catalog::open(&catalog).unwrap();
+    db.import_library(&LibrarySnapshot {
+        tracks: vec![LibraryTrack {
+            title: "Imported".into(),
+            location: "file://localhost/Contents/I.wav".into(),
+            duration_seconds: 10,
+            ..Default::default()
+        }],
+        roots: vec![],
+    })
+    .unwrap();
+    db.insert_track("vendor", "/run/media/test/USB/Contents/I.wav", [8; 32], 1)
+        .unwrap();
+    let mut picks = vec![];
+    for (n, path) in [
+        "/run/media/test/USB/Loose/Space % # & ü.wav",
+        "/run/media/test/OTHER/Other.wav",
+        "/home/test/Native.wav",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let id = db
+            .insert_track(&format!("own-{n}"), path, [n as u8; 32], 1)
+            .unwrap()
+            .id;
+        picks.push(PlaylistTrack::Catalog {
+            id,
+            sha256: [n as u8; 32],
+            metadata: Default::default(),
+        });
+    }
+    db.create_playlist_with_tracks(
+        "Own",
+        &[
+            picks[0].clone(),
+            picks[1].clone(),
+            picks[0].clone(),
+            picks[2].clone(),
+        ],
+        None,
+    )
+    .unwrap();
+    drop(db);
+    for drive in [None, Some("E")] {
+        let xml = dir.join(if drive.is_some() {
+            "drive.xml"
+        } else {
+            "native.xml"
+        });
+        let mut args = vec![
+            s("catalog"),
+            s("export-library-xml"),
+            s("--catalog"),
+            catalog.as_os_str(),
+            s("--output"),
+            xml.as_os_str(),
+        ];
+        if let Some(d) = drive {
+            args.extend([s("--drive"), s(d)]);
+        }
+        let out = cli(&args);
+        let report = stdout(&out);
+        let tree = decode(&std::fs::read(xml).unwrap());
+        let location = get(&tree.tracks[1], "Location");
+        assert_eq!(
+            location,
+            format!(
+                "file://localhost{}{}",
+                if drive.is_some() { "/E:" } else { "" },
+                "/Loose/Space%20%25%20%23%20%26%20%C3%BC.wav"
+            )
+        );
+        if drive.is_some() {
+            assert_eq!(tree.tracks.len(), 2);
+            assert!(report.contains("2 tracks are not on the exported drive and were left out: Other.wav, Native.wav"), "{report}");
+            assert_eq!(
+                tree.root,
+                Node::Folder(
+                    "ROOT".into(),
+                    vec![Node::Playlist("Own".into(), vec!["2".into(), "2".into()])]
+                )
+            );
+        } else {
+            assert_eq!(tree.tracks.len(), 4);
+            assert_eq!(
+                get(&tree.tracks[2], "Location"),
+                "file://localhost/Other.wav"
+            );
+            assert_eq!(
+                get(&tree.tracks[3], "Location"),
+                "file://localhost/home/test/Native.wav"
+            );
+        }
+    }
+}
+
+#[test]
 fn export_refuses_unrelated_sqlite_without_modifying_it() {
     let dir = scratch();
     let catalog = dir.join("unrelated.sqlite");

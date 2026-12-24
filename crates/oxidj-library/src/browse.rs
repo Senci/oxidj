@@ -75,6 +75,22 @@ impl Catalog {
         .collect()
     }
 
+    pub(crate) fn own_track_for_location(
+        &self,
+        location: &str,
+    ) -> Result<Option<TrackId>, CatalogError> {
+        use rusqlite::OptionalExtension;
+        let id: Option<i64> = self.connection.query_row(
+            "SELECT o.track_id FROM library_own_tracks o JOIN library_tracks t ON t.position=o.track_position WHERE t.location=?1",
+            [location], |r| r.get(0),
+        ).optional()?;
+        id.map(|id| {
+            TrackId::new(id as u64)
+                .map_err(|_| CatalogError::InvalidRecord("invalid own-track identity"))
+        })
+        .transpose()
+    }
+
     /// Imported-library position of each audio reference, for every track that
     /// has one. Same rule as the per-track lookups: the exact location first,
     /// else one unambiguous device-relative `/Contents/` suffix.

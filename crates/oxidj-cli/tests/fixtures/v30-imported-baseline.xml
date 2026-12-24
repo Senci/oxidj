@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<DJ_PLAYLISTS Version="1.0.0">
+  <PRODUCT Name="OxiDJ" Version="0.1.0" Company="OxiDJ"/>
+  <COLLECTION Entries="1">
+    <TRACK TrackID="1" Name="Baseline &amp; title" Artist="Artist" TotalTime="10" AverageBpm="120.00" Location="file://localhost/Contents/A%20track.wav"/>
+  </COLLECTION>
+  <PLAYLISTS>
+    <NODE Type="0" Name="ROOT" Count="1">
+      <NODE Type="1" Name="Baseline" KeyType="0" Entries="2">
+        <TRACK Key="1"/>
+        <TRACK Key="1"/>
+      </NODE>
+    </NODE>
+  </PLAYLISTS>
+</DJ_PLAYLISTS>

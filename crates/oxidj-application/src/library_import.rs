@@ -185,9 +185,14 @@ pub struct LibraryExportReport {
     pub zero_duration_tracks: usize,
     /// The written bytes re-parsed with the XML preview and matched the catalog.
     pub preview_verified: bool,
-    /// With `computed_grids`: one decision per library track, in collection
-    /// order; empty otherwise. Carries no names or paths.
+    /// With `computed_grids`: one decision per collection track. Otherwise one
+    /// per used own track (their grids are always considered), in collection order.
     pub computed_grids: Vec<ComputedGridDecision>,
+    /// Collection positions (one-based) and exact exported locations of folder tracks.
+    pub own_tracks: Vec<(usize, String)>,
+    /// Visible titles omitted because an absolute native path cannot name the
+    /// exported drive. Membership occurrences are omitted with the track.
+    pub left_out_tracks: Vec<String>,
 }
 
 /// Below this analyser confidence a computed grid is not exported; the same
@@ -270,15 +275,26 @@ fn export_computed_bpm(grid: &oxidj_core::tempo::TempoGrid) -> f64 {
 /// a constant tempo starting at the first beat, with re-anchors to limit
 /// BPM serialization drift. Fill a missing average BPM; vendor grids are
 /// never replaced or merged.
+#[cfg(test)]
 fn add_computed_grids(
     catalog: &Catalog,
     snapshot: &mut LibrarySnapshot,
+) -> Result<Vec<ComputedGridDecision>, LibraryWorkflowError> {
+    add_selected_computed_grids(catalog, snapshot, |_| true)
+}
+
+fn add_selected_computed_grids(
+    catalog: &Catalog,
+    snapshot: &mut LibrarySnapshot,
+    selected: impl Fn(usize) -> bool,
 ) -> Result<Vec<ComputedGridDecision>, LibraryWorkflowError> {
     use oxidj_library::LibraryComputedGrid as Lookup;
     snapshot
         .tracks
         .iter_mut()
-        .map(|track| {
+        .enumerate()
+        .filter(|(index, _)| selected(*index))
+        .map(|(_, track)| {
             if !track.beat_grid.is_empty() {
                 return Ok(ComputedGridDecision::VendorKept);
             }
@@ -1162,6 +1178,7 @@ pub fn create_library_playlist(
         return Err(fail("catalog does not exist"));
     }
     let mut opened = Catalog::open(catalog).map_err(|e| LibraryWorkflowError(e.to_string()))?;
+    let members = resolve_export_members(&opened, &members)?;
     opened
         .create_library_playlist(name, &members)
         .map_err(|e| LibraryWorkflowError(e.to_string()))
@@ -1206,6 +1223,7 @@ pub fn append_library_playlist_members(
         }
     }
     let mut opened = Catalog::open(catalog).map_err(|e| LibraryWorkflowError(e.to_string()))?;
+    let members = resolve_export_members(&opened, &members)?;
     opened
         .append_library_playlist_members(name, &members)
         .map_err(|e| LibraryWorkflowError(e.to_string()))
@@ -1281,8 +1299,10 @@ pub fn remove_library_playlist_member(
             return Err(fail("catalog holds no imported tracks"));
         }
     }
-    Catalog::open(catalog)
-        .map_err(|e| LibraryWorkflowError(e.to_string()))?
+    let mut opened = Catalog::open(catalog).map_err(|e| LibraryWorkflowError(e.to_string()))?;
+    let expected = resolve_export_members(&opened, &expected)?;
+    let member = resolve_export_members(&opened, &[member])?[0];
+    opened
         .remove_library_playlist_member(name, &expected, index, member)
         .map_err(|e| LibraryWorkflowError(e.to_string()))
 }
@@ -1325,8 +1345,9 @@ pub fn reorder_library_playlist_members(
             return Err(fail("catalog holds no imported tracks"));
         }
     }
-    Catalog::open(catalog)
-        .map_err(|e| LibraryWorkflowError(e.to_string()))?
+    let mut opened = Catalog::open(catalog).map_err(|e| LibraryWorkflowError(e.to_string()))?;
+    let members = resolve_export_members(&opened, &members)?;
+    opened
         .reorder_library_playlist_members(name, &members)
         .map_err(|e| LibraryWorkflowError(e.to_string()))
 }
@@ -1341,15 +1362,189 @@ pub fn list_library_tracks(
     }
     let opened =
         Catalog::open_read_only(catalog).map_err(|e| LibraryWorkflowError(e.to_string()))?;
-    let snapshot = opened
-        .library_snapshot()
-        .map_err(|e| LibraryWorkflowError(e.to_string()))?;
+    let (snapshot, _, _) = export_snapshot(&opened)?;
     Ok(snapshot
         .tracks
         .into_iter()
         .enumerate()
         .map(|(position, track)| (position + 1, track.title, track.artist))
         .collect())
+}
+
+fn resolve_export_members(
+    catalog: &Catalog,
+    members: &[usize],
+) -> Result<Vec<usize>, LibraryWorkflowError> {
+    if catalog
+        .own_track_ids()
+        .map_err(|e| LibraryWorkflowError(e.to_string()))?
+        .is_empty()
+    {
+        // Preserve the established validation and diagnostics for imported libraries.
+        return Ok(members.to_vec());
+    }
+    let (_, _, order) = export_snapshot(catalog)?;
+    members
+        .iter()
+        .map(|p| {
+            order
+                .get(*p)
+                .copied()
+                .ok_or_else(|| fail("export track ID is out of range"))
+        })
+        .collect()
+}
+
+/// Collection for export: imported rows first, then only playlist-used own
+/// rows. Remap every occurrence (including duplicates and nested playlists).
+fn export_snapshot(
+    catalog: &Catalog,
+) -> Result<(LibrarySnapshot, HashSet<usize>, Vec<usize>), LibraryWorkflowError> {
+    let mut snapshot = catalog
+        .library_snapshot()
+        .map_err(|e| LibraryWorkflowError(e.to_string()))?;
+    let own = catalog
+        .own_track_ids()
+        .map_err(|e| LibraryWorkflowError(e.to_string()))?;
+    fn used(nodes: &[LibraryNode], positions: &mut HashSet<usize>) {
+        for node in nodes {
+            match node {
+                LibraryNode::Folder { children, .. } => used(children, positions),
+                LibraryNode::Playlist { members, .. } => positions.extend(members),
+            }
+        }
+    }
+    let mut positions = HashSet::new();
+    used(&snapshot.roots, &mut positions);
+    let order: Vec<_> = (0..snapshot.tracks.len())
+        .filter(|p| !own.contains_key(p))
+        .chain((0..snapshot.tracks.len()).filter(|p| own.contains_key(p) && positions.contains(p)))
+        .collect();
+    let remap: HashMap<_, _> = order
+        .iter()
+        .enumerate()
+        .map(|(new, old)| (*old, new))
+        .collect();
+    fn remap_nodes(nodes: &mut [LibraryNode], map: &HashMap<usize, usize>) {
+        for node in nodes {
+            match node {
+                LibraryNode::Folder { children, .. } => remap_nodes(children, map),
+                LibraryNode::Playlist { members, .. } => {
+                    for p in members {
+                        *p = map[p];
+                    }
+                }
+            }
+        }
+    }
+    remap_nodes(&mut snapshot.roots, &remap);
+    let own_positions = order
+        .iter()
+        .enumerate()
+        .filter(|(_, old)| own.contains_key(old))
+        .map(|(new, _)| new)
+        .collect();
+    snapshot.tracks = order.iter().map(|&p| snapshot.tracks[p].clone()).collect();
+    Ok((snapshot, own_positions, order))
+}
+
+fn mount_root(path: &str) -> Option<&str> {
+    let prefix = if path.starts_with("/run/media/") {
+        "/run/media/"
+    } else if path.starts_with("/media/") {
+        "/media/"
+    } else {
+        return None;
+    };
+    let rest = &path[prefix.len()..];
+    let (user, rest) = rest.split_once('/')?;
+    let (label, _) = rest.split_once('/')?;
+    if user.is_empty() || label.is_empty() {
+        return None;
+    }
+    Some(&path[..prefix.len() + user.len() + 1 + label.len()])
+}
+
+/// Pure path-text mapping: never stat a removable drive during export.
+fn own_export_location(
+    path: &str,
+    imported_root: Option<&str>,
+    drive: Option<DriveLetter>,
+) -> Option<String> {
+    let below = |root: &str| path.strip_prefix(root).filter(|p| p.starts_with('/'));
+    let root = imported_root
+        .filter(|root| below(root).is_some())
+        .or_else(|| mount_root(path));
+    if let Some(root) = root {
+        if drive.is_some() && imported_root.is_some_and(|imported| imported != root) {
+            return None;
+        }
+        let uri = location_uri(below(root)?).0;
+        return Some(match drive {
+            Some(DriveLetter(d)) => format!(
+                "file://localhost/{d}:{}",
+                uri.strip_prefix("file://localhost").unwrap()
+            ),
+            None => uri,
+        });
+    }
+    if drive.is_some() || !Path::new(path).is_absolute() {
+        return None;
+    }
+    Some(location_uri(path).0)
+}
+
+fn imported_device_root(catalog: &Catalog) -> Result<Option<String>, LibraryWorkflowError> {
+    let positions = catalog
+        .library_positions()
+        .map_err(|e| LibraryWorkflowError(e.to_string()))?;
+    let own = catalog
+        .own_track_ids()
+        .map_err(|e| LibraryWorkflowError(e.to_string()))?;
+    let mut roots = HashSet::new();
+    for track in catalog
+        .list_tracks()
+        .map_err(|e| LibraryWorkflowError(e.to_string()))?
+    {
+        if positions
+            .get(&track.id)
+            .is_some_and(|p| !own.contains_key(p))
+            && let Some((root, _)) = track.path.split_once("/Contents/")
+        {
+            roots.insert(root.to_string());
+        }
+    }
+    Ok(if roots.len() == 1 {
+        roots.into_iter().next()
+    } else {
+        None
+    })
+}
+
+fn omit_export_tracks(snapshot: &mut LibrarySnapshot, omitted: &HashSet<usize>) {
+    let map: HashMap<_, _> = (0..snapshot.tracks.len())
+        .filter(|p| !omitted.contains(p))
+        .enumerate()
+        .map(|(new, old)| (old, new))
+        .collect();
+    fn walk(nodes: &mut [LibraryNode], map: &HashMap<usize, usize>) {
+        for node in nodes {
+            match node {
+                LibraryNode::Folder { children, .. } => walk(children, map),
+                LibraryNode::Playlist { members, .. } => {
+                    *members = members.iter().filter_map(|p| map.get(p).copied()).collect();
+                }
+            }
+        }
+    }
+    walk(&mut snapshot.roots, &map);
+    snapshot.tracks = snapshot
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(p, _)| !omitted.contains(p))
+        .map(|(_, t)| t.clone())
+        .collect();
 }
 
 /// Export a catalog's imported library as a NEW Rekordbox XML file, without edits.
@@ -1374,9 +1569,33 @@ pub fn export_library_xml(
     }
     let opened =
         Catalog::open_read_only(catalog).map_err(|e| LibraryWorkflowError(e.to_string()))?;
-    let mut snapshot = opened
-        .library_snapshot()
-        .map_err(|e| LibraryWorkflowError(e.to_string()))?;
+    let (mut snapshot, own_positions, _) = export_snapshot(&opened)?;
+    let root = if own_positions.is_empty() {
+        None
+    } else {
+        imported_device_root(&opened)?
+    };
+    let locations: HashMap<_, _> = own_positions
+        .iter()
+        .map(|&p| {
+            (
+                p,
+                own_export_location(&snapshot.tracks[p].location, root.as_deref(), drive),
+            )
+        })
+        .collect();
+    let omitted: HashSet<_> = locations
+        .iter()
+        .filter(|(_, l)| l.is_none())
+        .map(|(&p, _)| p)
+        .collect();
+    let left_out_tracks = snapshot
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(p, _)| omitted.contains(p))
+        .map(|(_, t)| t.title.clone())
+        .collect();
     if snapshot.tracks.is_empty() && snapshot.roots.is_empty() {
         return Err(fail("catalog holds no imported library"));
     }
@@ -1391,16 +1610,23 @@ pub fn export_library_xml(
             track.duration_seconds = duration.round().clamp(1.0, f64::from(u32::MAX)) as u32;
         }
     }
+    let decisions = add_selected_computed_grids(&opened, &mut snapshot, |p| {
+        !omitted.contains(&p) && (computed_grids || own_positions.contains(&p))
+    })?;
+    let mut own_tracks = Vec::new();
+    for (p, track) in snapshot.tracks.iter_mut().enumerate() {
+        if let Some(Some(location)) = locations.get(&p) {
+            track.location = location.clone();
+            let new_position = p - omitted.iter().filter(|&&old| old < p).count();
+            own_tracks.push((new_position + 1, location.clone()));
+        }
+    }
+    omit_export_tracks(&mut snapshot, &omitted);
     let zero_duration_tracks = snapshot
         .tracks
         .iter()
         .filter(|t| t.duration_seconds == 0)
         .count();
-    let decisions = if computed_grids {
-        add_computed_grids(&opened, &mut snapshot)?
-    } else {
-        Vec::new()
-    };
     drop(opened);
     let (tracks, roots) = xml_library(&snapshot, drive)?;
     let bytes = oxidj_rekordbox::write_library_xml(&tracks, &roots)
@@ -1418,6 +1644,8 @@ pub fn export_library_xml(
         zero_duration_tracks,
         preview_verified: true,
         computed_grids: decisions,
+        own_tracks,
+        left_out_tracks,
     })
 }
 
@@ -1462,6 +1690,45 @@ mod tests {
                 sort_order: 1,
             }],
         }
+    }
+
+    #[test]
+    fn own_path_mapping_covers_device_roots_mounts_native_and_other_drives() {
+        let d = DriveLetter::parse("D");
+        let special = "/mnt/stick/Loose/Space % # & ü.wav";
+        assert_eq!(
+            own_export_location(special, Some("/mnt/stick"), None).unwrap(),
+            "file://localhost/Loose/Space%20%25%20%23%20%26%20%C3%BC.wav"
+        );
+        assert_eq!(
+            own_export_location(special, Some("/mnt/stick"), d).unwrap(),
+            "file://localhost/D:/Loose/Space%20%25%20%23%20%26%20%C3%BC.wav"
+        );
+        assert_eq!(
+            own_export_location("/run/media/test/USB/Loose/A.wav", None, d).unwrap(),
+            "file://localhost/D:/Loose/A.wav"
+        );
+        assert_eq!(
+            own_export_location("/media/test/USB/Loose/A.wav", None, None).unwrap(),
+            "file://localhost/Loose/A.wav"
+        );
+        assert_eq!(
+            own_export_location("/home/test/A.wav", None, None).unwrap(),
+            "file://localhost/home/test/A.wav"
+        );
+        assert_eq!(own_export_location("/home/test/A.wav", None, d), None);
+        assert_eq!(
+            own_export_location(
+                "/run/media/test/OTHER/A.wav",
+                Some("/run/media/test/USB"),
+                d
+            ),
+            None
+        );
+        assert_eq!(
+            own_export_location("/mnt/stick-other/A.wav", Some("/mnt/stick"), d),
+            None
+        );
     }
 
     #[test]

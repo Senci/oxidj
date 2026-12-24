@@ -360,6 +360,9 @@ impl Catalog {
         Ok(match self.local_track_for_library_location(location)? {
             LocalMatch::Found(id) => match self.computed_beat_grid(id)? {
                 Some(stored) => LibraryComputedGrid::Found(stored),
+                None if self.own_track_for_location(location)?.is_some() => {
+                    LibraryComputedGrid::NotAnalyzed
+                }
                 None => self.same_identity_suffix_grid(location, id)?,
             },
             LocalMatch::NoMatch => LibraryComputedGrid::NoMatch,
@@ -496,6 +499,10 @@ impl Catalog {
         &self,
         location: &str,
     ) -> Result<LocalMatch, CatalogError> {
+        // Own rows resolve exclusively through their durable catalog identity.
+        if let Some(id) = self.own_track_for_location(location)? {
+            return Ok(LocalMatch::Found(id));
+        }
         let Some(wanted) = super::waveform_store::decoded_path(location) else {
             return Ok(LocalMatch::NoMatch);
         };

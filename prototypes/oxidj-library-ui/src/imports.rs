@@ -923,7 +923,7 @@ impl LibraryApp {
                     .iter()
                     .filter(|d| **d == oxidj_application::ComputedGridDecision::Written)
                     .count();
-                let grids = if computed {
+                let grids = if computed || !report.own_tracks.is_empty() {
                     format!(" {written} computed beat grids added.")
                 } else {
                     String::new()
@@ -937,6 +937,13 @@ impl LibraryApp {
                     report.counts.playlists,
                     report.counts.memberships,
                 );
+                if !report.left_out_tracks.is_empty() {
+                    self.notice += &format!(
+                        " {} tracks are not on the exported drive and were left out: {}",
+                        report.left_out_tracks.len(),
+                        report.left_out_tracks.join(", ")
+                    );
+                }
                 true
             }
             Err(error) => {
