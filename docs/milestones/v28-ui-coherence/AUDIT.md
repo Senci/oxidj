@@ -38,6 +38,17 @@ Source references are to `prototypes/oxidj-library-ui/src` at that commit.
 | 21 | No undo for playlist edits. | `view.rs:990` | Fix: undo the last edit (Ctrl+Z); removal still asks first |
 | 22 | A dragged track shows only a cursor. Playlists are not drop targets. | `view.rs:246` | Fix: label at the pointer, drop on a playlist |
 
+## Outcome
+
+- High impact 1–12: fixed.
+- Medium 13–17 and 19–22: fixed, with limits. The XML editor, custom palette and
+  design previews keep their own windows. A few fixed text sizes remain where
+  space is fixed, such as chip letters and 10 px mixer knob labels.
+- **18 (Settings tabs, limiter placement): not done.** It blocks no task, so it
+  came after the library, playlist and mixer work.
+- Found while building and fixed: mixer knobs, faders and assign buttons were
+  14–22 px, and muted deck text on Tokyo Day read at 4.0:1.
+
 ## Left out, with the reason
 
 - **Playlists of tracks added from a folder.** Playlist entries point at imported
