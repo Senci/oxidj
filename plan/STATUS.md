@@ -1,6 +1,6 @@
 # Project Status
 
-## Folder tracks in playlists (v30) — pending independent review
+## Folder tracks in playlists (v30) — independently approved
 
 `feature/folder-tracks-playlists-v30`, task `t_5688ed1a`: folder-only catalogs
 can create root or nested playlists and add mixed imported/folder selections by
@@ -44,8 +44,10 @@ Import refuses before writing while any playlist or folder exists. An empty tree
 may reclaim unused own metadata rows in the import transaction, never catalog
 tracks. Synthetic library, actual-egui and CLI export regressions cover rollback,
 stale identity, 1,000 missing files, hidden selection, Undo and escaped paths.
-Final `cargo xtask ci-full` evidence belongs in the handoff commit body; review
-is still pending. [Milestone evidence and capture index](../docs/milestones/v30-folder-playlists/README.md).
+Independent review approved `f4bcce001b532bd158f7da1fe123007459ff2a5c`:
+`cargo xtask ci-full` exit 0, `ci=ok test=ok ui-test=ok deny=ok [all pass]`;
+UI: 490 passed, 4 ignored. Publication and installation are tracked separately in
+`t_71e013d1`. [Milestone evidence and capture index](../docs/milestones/v30-folder-playlists/README.md).
 No push, merge, install, new vendor/hardware qualification or real-music accuracy
 claim is part of this milestone. Saved local hot-cue XML export remains deferred.
 

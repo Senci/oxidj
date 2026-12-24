@@ -1,7 +1,8 @@
-# v30 Folder tracks in playlists — pending independent review
+# v30 Folder tracks in playlists — independently approved
 
 Branch: `feature/folder-tracks-playlists-v30`; task: `t_5688ed1a`.
-Implementation commits: `0512b93` through `ae8a389`. No push, merge or install.
+Approved implementation head: `f4bcce001b532bd158f7da1fe123007459ff2a5c`.
+Publication and installation are tracked separately in `t_71e013d1`.
 
 ## Behavior
 
@@ -52,7 +53,9 @@ not a new Rekordbox, hardware or real-music accuracy qualification.
 
 The final-tree `cargo xtask ci-full` log is `target/v30-final-ci-full.log` (local,
 not committed). Its actual exit status and gate summary are recorded in the
-handoff commit body. Independent review is pending.
+handoff commit body. Independent review approved the implementation head above:
+`target/v30-review-ci-full.log`, exit 0,
+`ci=ok test=ok ui-test=ok deny=ok [all pass]`; UI: 490 passed, 4 ignored.
 
 Regression entry points include:
 
