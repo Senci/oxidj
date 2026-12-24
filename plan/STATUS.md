@@ -1,20 +1,25 @@
 # Project Status
 
-## Saved local hot cues (v29) — local candidate
+## Saved local hot cues (v29) — implementation pending review
 
 `feature/saved-hot-cues-v29`: local pads restore and save through an ordered,
 source-bound background worker; same-track decks share edits immediately.
 Imported cues retain precedence and stay read-only. Failed saves remain visible
 as session-only edits; capture-mode catalogs never receive cue writes. Ctrl+Z
 restores the latest local cue clear without consuming playlist undo; newer
-playlist edits undo first. No audio-callback or schema change in this slice.
+playlist edits undo first. Schema 12 adds the source-bound hot-cue table; the
+audio callback is unchanged.
+Implementation is pending independent review; it is not released or installed.
+Schema 12 adds `track_hot_cues`. Shift-click or Shift+1–8 clears your cue;
+imported cues stay read-only and take precedence. Saved-cue XML export is deferred.
+The required fresh Night, Day and pad-menu captures remain outstanding; see
+[the capture notes](../docs/milestones/v29-saved-hot-cues/README.md).
 
-Synthetic production-egui tests: `saved_cues` — 9 passed; full UI suite —
-456 passed, 4 ignored. `cargo xtask ci` exited 0:
+Synthetic production-egui saved-cue tests passed 16/16 before subsequent focused
+regressions; each subsequent code commit passed `cargo xtask ci` with
 `=> ci summary: layers=ok fmt=ok clippy=ok check=ok  [all pass]`.
-The optional standalone UI strict-Clippy check exposed existing lint debt;
-new saved-cue lint findings were corrected. No private catalog access,
-push, install, Kanban action or vendor/hardware qualification.
+The final `ci-full` and independent review remain outstanding. No private catalog
+access, push, install or vendor/hardware qualification.
 
 ## UI coherence pass (v28) — independently approved, 2026-12-24
 
