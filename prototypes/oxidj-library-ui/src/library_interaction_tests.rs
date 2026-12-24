@@ -1,6 +1,9 @@
 //! Actual production multi-frame browsing, drop, and keyboard interactions.
 use super::*;
 
+#[path = "saved_key_tests.rs"]
+mod saved_key_tests;
+
 #[test]
 fn folder_only_export_widget_reports_tracks_left_off_drive() {
     use oxidj_library::{FileTags, PlaylistTrack};

@@ -924,6 +924,9 @@ fn track_row(
     if missing {
         tip.push(format!("File not found: {}", row.path));
     }
+    if let Some(key) = row.key_suggestion {
+        tip.push(format!("{} — {key}", row.cell(4)));
+    }
     if row.computed {
         tip.push("~ BPM estimated by OxiDJ".into());
     }

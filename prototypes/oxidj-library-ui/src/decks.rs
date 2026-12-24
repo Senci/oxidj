@@ -232,6 +232,7 @@ pub(crate) struct DeckTrack {
     pub(crate) computed_bpm: Option<f64>,
     pub(crate) computed: Result<Option<crate::track_waveform::ComputedTempo>, String>,
     pub(crate) source_sha256: [u8; 32],
+    pub(crate) key_suggestion: Option<oxidj_core::key::Key>,
 }
 
 impl DeckTrack {
@@ -285,6 +286,7 @@ impl DeckTrack {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             key: None,
+            key_suggestion: None,
             path: PathBuf::from(&item.track.path),
             duration_ms,
             peaks,
@@ -309,7 +311,8 @@ impl DeckTrack {
             Some(artist) if !artist.is_empty() => format!("{} – {artist}", row.title),
             _ => row.title.clone(),
         };
-        self.key = row.key.clone();
+        self.key = row.key.as_ref().map(|_| row.cell(4));
+        self.key_suggestion = row.key_suggestion;
     }
 
     /// The fit when the grid is constant for its source: what SYNC and the
@@ -3356,7 +3359,7 @@ impl LibraryApp {
             layout.sync[d] = Some(sync_r);
             layout.key_lock[d] = Some(lock_r);
             let key = deck.track.as_ref().and_then(|t| t.key.as_deref());
-            let key: String = key.unwrap_or("—").chars().take(6).collect();
+            let key: String = key.unwrap_or("—").replace(" (OxiDJ suggestion)", " OxiDJ?");
             let remaining = deck
                 .track
                 .as_ref()
@@ -3378,6 +3381,20 @@ impl LibraryApp {
                 key_g = small(key, tokens.muted_text);
             }
             let info = sync_r.bottom() + spare;
+            if let Some(track) = &deck.track
+                && let Some(suggestion) = track.key_suggestion
+            {
+                let tip = format!(
+                    "{} — {suggestion}",
+                    track.key.as_deref().unwrap_or("OxiDJ key suggestion")
+                );
+                ui.interact(
+                    Rect::from_min_size(pos2(pitch_left, info), key_g.size()),
+                    ui.scope_id().with(("key-suggestion", d)),
+                    Sense::hover(),
+                )
+                .on_hover_text(tip);
+            }
             let time_y = if grid.tall { info + line } else { info };
             ui.painter()
                 .galley(pos2(pitch_left, info), key_g, tokens.muted_text);

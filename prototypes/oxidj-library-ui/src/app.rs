@@ -742,6 +742,7 @@ impl LibraryApp {
             }
         }
         self.check_undo();
+        self.reload_keys();
         self.rebuild_rows();
         self.refresh_decks();
     }

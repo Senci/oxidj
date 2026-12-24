@@ -247,7 +247,8 @@ fn analysis_notice_is_fully_painted_without_overlapping_audio() {
     for width in [800.0, 1440.0] {
         let mut shell = Shell::new(&db, width);
         shell.screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 600.0));
-        shell.app.notice = "Track 1: No reliable beat grid; Key suggestion: A minor".into();
+        shell.app.notice =
+            "Track 1: No reliable beat grid; OxiDJ key suggestion: 8A (A minor)".into();
         shell.ctx.data_mut(|data| {
             data.insert_temp(
                 egui::Id::unique("test-audio-status"),
@@ -826,7 +827,7 @@ fn more_menu_reaches_catalog_import_and_xml_controls() {
         let tree = nodes(&out);
         for label in [
             "Add music… Ctrl+O",
-            "Analyze tracks without BPM (3)",
+            "Analyze unanalyzed tracks (3)",
             "Reload library F5",
             "Import Rekordbox PDB…",
             "Export catalog XML…",
@@ -1086,14 +1087,17 @@ fn tempo_completion_displays_musical_key_suggestion() {
     .unwrap();
     let out = shell.settle();
     assert!(
-        shell.app.notice.contains("Key suggestion: A minor"),
+        shell
+            .app
+            .notice
+            .contains("OxiDJ key suggestion: 8A (A minor)"),
         "{}",
         shell.app.notice
     );
     assert!(
         texts(&out)
             .iter()
-            .any(|(text, _)| text.contains("Key suggestion: A minor"))
+            .any(|(text, _)| text.contains("OxiDJ key suggestion: 8A (A minor)"))
     );
     std::fs::remove_dir_all(root).unwrap();
 }

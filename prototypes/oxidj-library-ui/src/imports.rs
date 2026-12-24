@@ -560,7 +560,9 @@ impl LibraryApp {
             .catalog
             .iter()
             .filter(|row| {
-                row.bpm.is_none() && row.availability == Some(TrackAvailability::Available)
+                (row.bpm.is_none()
+                    || (row.key.as_deref().is_none_or(|k| k.trim().is_empty()) && !row.key_result))
+                    && row.availability == Some(TrackAvailability::Available)
             })
             .filter_map(|row| row.id)
             .collect()
@@ -679,7 +681,10 @@ impl LibraryApp {
             None => "Beat grid outcome unavailable".to_owned(),
         };
         let key = match report.keys.first().map(|(_, r)| r) {
-            Some(Ok(Some(key))) => format!("Key suggestion: {key}"),
+            Some(Ok(Some(key))) => format!(
+                "OxiDJ key suggestion: {} ({key})",
+                key.camelot().unwrap_or("—")
+            ),
             Some(Ok(None)) => "No confident key suggestion".to_owned(),
             Some(Err(error)) => format!("Key analysis failed: {error}"),
             None => "Key outcome unavailable".to_owned(),

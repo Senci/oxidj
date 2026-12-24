@@ -1209,7 +1209,11 @@ impl LibraryApp {
         if !row.computed {
             facts.push(("BPM", row.cell(3)));
         }
-        facts.push(("Imported key", dash(&row.key)));
+        if let Some(key) = row.key_suggestion {
+            facts.push(("OxiDJ key suggestion", format!("{} — {key}", row.cell(4))));
+        } else {
+            facts.push(("Imported key", dash(&row.key)));
+        }
         facts.push(("Duration", row.cell(5)));
         // B2c: computed BPM (OxiDJ analysis), only when a current grid is stored.
         let tempo = item.as_ref().and_then(|item| {
