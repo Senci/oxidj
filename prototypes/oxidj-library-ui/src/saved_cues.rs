@@ -49,17 +49,20 @@ struct Session {
     saved: [Option<u32>; PADS],
     // Tri-state: untouched / explicitly cleared / locally set. A late restore
     // must not erase edits made while hashing, even after a save refusal.
-    edits: [Option<Option<u32>>; PADS],
+    edits: [Option<(u64, Option<u32>)>; PADS],
+    // The first refused restore discards the old cache, not edits accepted
+    // while it was in flight or later session-only edits on repeated reloads.
+    rejected_before: Option<u64>,
     error: Option<String>,
 }
 
 enum Request {
-    Load(Key),
+    Load(Key, u64),
     Change(Key, usize, Option<u32>),
 }
 
 enum Reply {
-    Loaded(Key, Result<[Option<u32>; PADS], String>),
+    Loaded(Key, u64, Result<[Option<u32>; PADS], String>),
     Changed(Key, Result<(), String>),
 }
 
@@ -95,7 +98,8 @@ pub(crate) struct SavedCues {
     undo_clear: Option<UndoClear>,
     playlist_order: u64,
     #[cfg(test)]
-    pub(crate) gate: Option<std::sync::Arc<std::sync::Barrier>>,
+    pub(crate) gate:
+        std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<std::sync::Barrier>>>>,
 }
 
 /// Refuse unknown/stale identities rather than attaching a cue to different
@@ -130,7 +134,7 @@ fn source_catalog(key: &Key, readonly: bool) -> Result<(Catalog, TrackId), Strin
 
 fn execute(request: Request) -> Reply {
     match request {
-        Request::Load(key) => {
+        Request::Load(key, order) => {
             let result = (|| {
                 let (catalog, id) = source_catalog(&key, true)?;
                 let mut pads = [None; PADS];
@@ -141,7 +145,7 @@ fn execute(request: Request) -> Reply {
                 }
                 Ok(pads)
             })();
-            Reply::Loaded(key, result)
+            Reply::Loaded(key, order, result)
         }
         Request::Change(key, slot, value) => {
             let result = (|| {
@@ -184,15 +188,18 @@ impl SavedCues {
             let (tx, requests) = mpsc::channel();
             let (replies, rx) = mpsc::channel();
             #[cfg(test)]
-            let gate = self.gate.take();
+            let gate = self.gate.clone();
             let join = std::thread::Builder::new()
                 .name("oxidj-saved-cues".into())
                 .spawn(move || {
-                    #[cfg(test)]
-                    if let Some(gate) = gate {
-                        gate.wait();
-                    }
                     for request in requests {
+                        #[cfg(test)]
+                        {
+                            let held = gate.lock().unwrap().take();
+                            if let Some(held) = held {
+                                held.wait();
+                            }
+                        }
                         // Keep draining accepted writes even if the UI has closed.
                         let _ = replies.send(execute(request));
                     }
@@ -226,7 +233,7 @@ impl SavedCues {
                 let imported = deck.track.as_ref().and_then(|t| t.hot_cue(slot + 1));
                 let value = imported
                     .map(|c| c.start_ms)
-                    .or_else(|| session.edits[slot].unwrap_or(session.saved[slot]));
+                    .or_else(|| session.edits[slot].map_or(session.saved[slot], |(_, value)| value));
                 deck.pads[slot] = value.map(f64::from).filter(|ms| *ms <= deck.duration());
             }
             deck.saved_cues.note = session
@@ -277,7 +284,8 @@ impl LibraryApp {
         };
         self.decks.decks[deck].saved_cues.key = Some(key.clone());
         self.saved_cues.sessions.entry(key.clone()).or_default();
-        if let Err(error) = self.saved_cues.send(Request::Load(key.clone())) {
+        let order = NEXT_EDIT.fetch_add(1, Ordering::Relaxed);
+        if let Err(error) = self.saved_cues.send(Request::Load(key.clone(), order)) {
             self.saved_cues.sessions.get_mut(&key).unwrap().error = Some(error);
         }
         self.saved_cues.apply(&key, &mut self.decks.decks);
@@ -314,7 +322,8 @@ impl LibraryApp {
                     order: edit.order,
                 });
             }
-            self.saved_cues.sessions.get_mut(&key).unwrap().edits[edit.slot] = Some(edit.value);
+            self.saved_cues.sessions.get_mut(&key).unwrap().edits[edit.slot] =
+                Some((edit.order, edit.value));
             if let Err(error) =
                 self.saved_cues
                     .send(Request::Change(key.clone(), edit.slot, edit.value))
@@ -343,11 +352,28 @@ impl LibraryApp {
             };
             self.saved_cues.pending -= 1;
             let key = match reply {
-                Reply::Loaded(key, result) => {
+                Reply::Loaded(key, order, result) => {
                     let session = self.saved_cues.sessions.get_mut(&key).unwrap();
                     match result {
-                        Ok(pads) => session.saved = pads,
-                        Err(error) => session.error = Some(error),
+                        Ok(pads) => {
+                            session.saved = pads;
+                            session.rejected_before = None;
+                        }
+                        Err(error) => {
+                            session.saved = [None; PADS];
+                            let cutoff = *session.rejected_before.get_or_insert(order);
+                            for edit in &mut session.edits {
+                                if edit.is_some_and(|(order, _)| order < cutoff) {
+                                    *edit = None;
+                                }
+                            }
+                            if self.saved_cues.undo_clear.as_ref().is_some_and(|undo| {
+                                undo.key == key && undo.order < cutoff
+                            }) {
+                                self.saved_cues.undo_clear = None;
+                            }
+                            session.error = Some(error);
+                        }
                     }
                     key
                 }

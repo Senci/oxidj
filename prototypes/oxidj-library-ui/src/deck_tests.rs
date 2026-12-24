@@ -1823,6 +1823,30 @@ fn saved_cues_clear_ctrl_z_restores_real_pad_and_preserves_playlist_undo() {
 }
 
 #[test]
+fn saved_cues_repeated_shift_clear_on_empty_pad_preserves_undo() {
+    let (root, mut h) = fresh("saved-cue-empty-clear", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.select_and_load("a-120.wav", egui::Key::B);
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    for _ in 0..2 {
+        h.key(egui::Key::Num4, egui::Modifiers::SHIFT);
+        h.wait_cues();
+        assert_eq!(h.deck(0).pads[3], None);
+        assert_eq!(h.deck(1).pads[3], None);
+    }
+    h.key(egui::Key::Z, egui::Modifiers::COMMAND);
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(h.deck(1).pads[3], Some(5_000.0));
+    let track = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+    assert_eq!(h.app.catalog.as_ref().unwrap().hot_cue(track.id, track.sha256, 4).unwrap(), Some(5_000));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn saved_cues_same_track_edits_follow_event_order_not_deck_order() {
     let (root, mut h) = fresh("saved-cue-event-order", 20.0);
     h.select_and_load("a-120.wav", egui::Key::A);
@@ -1981,6 +2005,44 @@ fn saved_cues_failed_writes_remain_session_only_and_do_not_claim_success() {
 }
 
 #[test]
+fn saved_cues_same_process_reload_rejects_cached_cues_after_source_change() {
+    use std::io::Write as _;
+    let (root, mut h) = fresh("saved-cue-reload-mismatch", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.select_and_load("a-120.wav", egui::Key::B);
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    let track = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&track.path)
+        .unwrap()
+        .write_all(&[0])
+        .unwrap();
+
+    h.tap(egui::Key::F5);
+    h.wait_cues();
+    for d in 0..2 {
+        assert_eq!(h.deck(d).pads[3], None, "old source cue on deck {d}");
+        assert_eq!(h.deck(d).pads[0], Some(2_000.0));
+        assert!(h.deck(d).saved_cues.note.as_deref().unwrap().contains("audio source changed"));
+    }
+    // New edits remain visible but cannot be saved against the stale identity.
+    h.seek(0, 7_000.0);
+    h.click(h.layout().pads[0].unwrap()[4].center());
+    h.wait_cues();
+    assert_eq!(h.deck(1).pads[4], Some(7_000.0));
+    assert_eq!(
+        h.app.catalog.as_ref().unwrap().hot_cue(track.id, track.sha256, 4).unwrap(),
+        Some(5_000)
+    );
+    assert_eq!(h.app.catalog.as_ref().unwrap().hot_cue(track.id, track.sha256, 5).unwrap(), None);
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn saved_cues_hash_mismatch_refuses_restore_and_write_without_losing_session_edits() {
     use std::io::Write as _;
     let (root, mut h) = fresh("saved-cue-hash-mismatch", 20.0);
@@ -2050,7 +2112,7 @@ struct HeldCues(Option<std::sync::Arc<std::sync::Barrier>>);
 impl HeldCues {
     fn new(h: &mut Harness) -> Self {
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-        h.app.saved_cues.gate = Some(barrier.clone());
+        *h.app.saved_cues.gate.lock().unwrap() = Some(barrier.clone());
         Self(Some(barrier))
     }
 
@@ -2081,7 +2143,9 @@ fn saved_cues_held_worker_preserves_edits_clears_and_replacement_identity() {
     let mut held = HeldCues::new(&mut h);
     h.select_and_load("a-120.wav", egui::Key::A);
     assert!(!h.app.saved_cues.is_idle());
-    // Clear before restore, then set a different slot while I/O is held.
+    // Set then clear before restore, then edit another slot while I/O is held.
+    // Clearing an already empty, not-yet-restored pad is intentionally a no-op.
+    h.tap(egui::Key::Num4);
     h.key(egui::Key::Num4, egui::Modifiers::SHIFT);
     h.seek(0, 7_000.0);
     h.click(h.layout().pads[0].unwrap()[4].center());

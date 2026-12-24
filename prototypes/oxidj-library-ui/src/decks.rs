@@ -765,9 +765,9 @@ impl Deck {
                 .as_ref()
                 .and_then(|t| t.hot_cue(index + 1))
                 .is_none()
+            && let Some(previous) = self.pads[index].take()
         {
-            let previous = self.pads[index].take();
-            self.saved_cues.change(index, previous, None);
+            self.saved_cues.change(index, Some(previous), None);
         }
     }
 
