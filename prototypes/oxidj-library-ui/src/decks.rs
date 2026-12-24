@@ -3854,7 +3854,7 @@ fn pad_button(
     }
     let g = painter.layout_no_wrap(n.to_string(), crate::theme::small_font(), ink);
     painter.galley(rect.center() - g.size() / 2.0, g, ink);
-    response.on_hover_text(name)
+    response
 }
 
 /// Deck letters loaded with track `id` (table badges).

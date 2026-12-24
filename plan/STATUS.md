@@ -3,7 +3,9 @@
 ## Saved local hot cues (v29) — implementation pending review
 
 `feature/saved-hot-cues-v29`: local pads restore and save through an ordered,
-source-bound background worker; same-track decks share edits immediately.
+source-bound background worker; verified same-track decks share accepted edits.
+Conditional edits remain deck-local until accepted; refused ones stay session-only
+on their originating deck. A stopped worker releases outstanding load checks.
 Imported cues retain precedence and stay read-only. Failed saves remain visible
 as session-only edits; capture-mode catalogs never receive cue writes. Ctrl+Z
 restores the latest local cue clear without consuming playlist undo; newer
@@ -12,14 +14,18 @@ audio callback is unchanged.
 Implementation is pending independent review; it is not released or installed.
 Schema 12 adds `track_hot_cues`. Shift-click or Shift+1–8 clears your cue;
 imported cues stay read-only and take precedence. Saved-cue XML export is deferred.
-The required fresh Night, Day and pad-menu captures remain outstanding; see
-[the capture notes](../docs/milestones/v29-saved-hot-cues/README.md).
+Each real load and F5 hides cached cues until its own audio check completes;
+ordinary refresh preserves playing-deck cues even if the file disappears.
+Pads set during verification remain usable and use conditional background writes:
+a previously saved cue wins its slot, and a pending clear cannot delete it.
+The FIFO worker drains accepted changes on shutdown.
 
-Synthetic production-egui saved-cue tests passed 16/16 before subsequent focused
-regressions; each subsequent code commit passed `cargo xtask ci` with
-`=> ci summary: layers=ok fmt=ok clippy=ok check=ok  [all pass]`.
-The final `ci-full` and independent review remain outstanding. No private catalog
-access, push, install or vendor/hardware qualification.
+Synthetic production-egui checks: 14 held-verification/order regressions and
+18 existing saved-cue tests passed; the conditional-insert storage test also
+passed with concurrent catalog connections. The final-tree gate is recorded in
+the handoff commit; independent review is pending. Inspected Night, Day and
+pad-menu captures are [included here](../docs/milestones/v29-saved-hot-cues/README.md).
+No private catalog access, push, install or vendor/hardware qualification.
 
 ## UI coherence pass (v28) — independently approved, 2026-12-24
 

@@ -891,6 +891,38 @@ fn deck_catalog_with_bpm(root: &Path, seconds: f32, bpm: f64) -> PathBuf {
 
 mod verification_regression;
 
+#[test]
+fn pad_has_one_helpful_tooltip_and_keeps_its_accessible_name() {
+    let (root, mut h) = fresh("pad-tooltip", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    let out = h.settle();
+    let name = "Deck A hot cue 4 (empty)";
+    assert_eq!(node(&out, name).role(), accesskit::Role::Button);
+    let pos = h.layout().pads[0].unwrap()[3].center();
+    h.frame_with(vec![egui::Event::PointerMoved(pos)], Default::default());
+    let mut found = false;
+    for _ in 0..50 {
+        let out = h.frame_with(vec![], Default::default());
+        let painted = texts(&out);
+        assert!(
+            !painted.iter().any(|(t, _)| t == name),
+            "accessible name must not create a second tooltip"
+        );
+        if painted
+            .iter()
+            .any(|(t, _)| t == "Empty hot cue; click to set and save")
+        {
+            found = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(found, "helpful pad tooltip must be shown");
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 struct Harness {
     ctx: egui::Context,
     app: LibraryApp,
