@@ -294,6 +294,8 @@ impl LibraryApp {
 
     /// Arrows, Home/End, Page keys, Enter, Ctrl+A, Delete, F2 and Alt+arrows.
     /// They act while nothing else owns the keyboard, or while a row does.
+    /// Only the first one in a frame counts, and none in a frame with a click:
+    /// the others could act on a row that was not meant.
     fn table_keys(
         &mut self,
         ctx: &egui::Context,
@@ -304,6 +306,7 @@ impl LibraryApp {
         let focus = ctx.memory(|m| m.focused());
         let row_focus = self.table.focused.filter(|(id, _)| focus == Some(*id));
         if self.capture_preset.is_some()
+            || !self.keys_free
             || self.keyboard_owner(ctx).is_some()
             || (focus.is_some() && row_focus.is_none())
         {
@@ -313,6 +316,11 @@ impl LibraryApp {
         let current = row_focus.map(|(_, key)| key).or(self.primary());
         let at = current.and_then(|key| order.iter().position(|k| *k == key));
         let (step, extend, action) = ctx.input_mut(|i| {
+            let clicked = i.events.iter().any(is_click);
+            let mut first = None;
+            i.events.retain(|event| {
+                table_key(event).is_none_or(|key| !clicked && *first.get_or_insert(key) == key)
+            });
             if members.is_some() {
                 for (key, step) in [(Key::ArrowUp, -1), (Key::ArrowDown, 1)] {
                     if i.consume_key(Modifiers::ALT, key) {
@@ -412,7 +420,8 @@ impl LibraryApp {
         let members = playlist.as_ref().map(|p| p.1.as_slice());
         let visible = self.visible_rows(members);
         let order: Vec<u64> = visible.iter().map(|&i| self.row_key(i, members)).collect();
-        let mut action = self.table_keys(ui.ctx(), &order, members);
+        let mut key_action = self.table_keys(ui.ctx(), &order, members);
+        let mut action = None;
         let total = members.map_or(self.rows.catalog.len(), <[usize]>::len);
         let title = playlist.as_ref().map_or("All tracks", |p| p.0.as_str());
         if let Some(pressed) = self.action_bar(ui, tokens, title, members, visible.len(), total) {
@@ -575,6 +584,8 @@ impl LibraryApp {
             }
         }
         if let Some((key, response)) = clicked {
+            // The selection changes after the key was handled: drop the key.
+            key_action = None;
             if response.clicked() {
                 let modifiers = ui.input(|i| i.modifiers);
                 let how = if modifiers.shift {
@@ -594,6 +605,7 @@ impl LibraryApp {
                 self.pick(key, Pick::Only, &order, members);
             }
             if response.drag_started() {
+                self.load_request = None;
                 self.dragging_track = Some(match members {
                     Some(members) => TrackSource::Imported(members[key as usize]),
                     None => TrackSource::Catalog(key),
@@ -603,7 +615,7 @@ impl LibraryApp {
         if empty {
             self.empty_table(ui, tokens, total);
         }
-        if let Some(action) = action {
+        if let Some(action) = action.or(key_action) {
             self.table_action(ui.ctx(), action);
         }
     }
@@ -691,6 +703,42 @@ impl LibraryApp {
                 }
             },
         );
+    }
+}
+
+/// A mouse button or an assistive click: it can change what is selected.
+pub(crate) fn is_click(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::PointerButton { .. } | egui::Event::AccessKitActionRequest(_)
+    )
+}
+
+/// The press of a key that belongs to the track table.
+pub(crate) fn table_key(event: &egui::Event) -> Option<(egui::Key, egui::Modifiers)> {
+    use egui::Key;
+    match event {
+        egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } if matches!(
+            key,
+            Key::ArrowUp
+                | Key::ArrowDown
+                | Key::PageUp
+                | Key::PageDown
+                | Key::Home
+                | Key::End
+                | Key::Enter
+                | Key::Delete
+                | Key::F2
+        ) || (*key == Key::A && modifiers.command) =>
+        {
+            Some((*key, *modifiers))
+        }
+        _ => None,
     }
 }
 

@@ -26,7 +26,6 @@ impl eframe::App for LibraryApp {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        self.order_selection_input(raw_input);
         self.deck_input_hook(ctx, raw_input);
     }
 }
@@ -53,9 +52,7 @@ impl LibraryApp {
     /// track table filling whatever space the visible panels leave.
     pub(crate) fn ui(&mut self, root_ui: &mut egui::Ui) {
         let ctx = &root_ui.ctx().clone();
-        if !self.held_input.is_empty() {
-            ctx.request_repaint();
-        }
+        self.keys_free = self.keyboard_owner(ctx).is_none();
         if self.capture_preset.is_none() {
             self.handle_settings_shortcuts(ctx);
             self.handle_theme_shortcuts(ctx);
@@ -230,6 +227,7 @@ impl LibraryApp {
             .frame(egui::Frame::central_panel(&style).inner_margin(0))
             .show(root_ui, |ui| self.track_table(ui, tokens));
         self.finish_track_drop(ctx, tokens);
+        self.finish_load_request(ctx);
         // D2: this frame's deck controls go to the audio engine; D4: the
         // mixer is in the path only while visible (else exact unity bypass).
         self.decks.range = crate::decks::tempo_range(self.settings.tempo_range);

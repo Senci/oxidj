@@ -56,8 +56,13 @@ Source references are to `prototypes/oxidj-library-ui/src` at that commit.
   confirmed with Enter, "Add this folder" added the folder listed before.
 - Found in the second review and fixed: when a click and a key arrived in one slow
   frame, A, B, Enter, Delete, F2 or Alt+arrow could act on the track selected
-  before the click. A held A, B or Enter loaded again and again. The Remove dialog
-  did not name its track.
+  before the click. Now A and B load the selection made just before them. If one
+  frame leaves open which track is meant, the key does nothing and has to be
+  pressed again. A first fix that held input back for the next frame broke undo
+  while typing and Ctrl+click; it is gone, input is never held or reordered.
+- Found in the same round and fixed: a held A, B or Enter loaded again and again;
+  Enter in a text field could also load a track; the Remove dialog did not name
+  its track.
 
 ## Left out, with the reason
 

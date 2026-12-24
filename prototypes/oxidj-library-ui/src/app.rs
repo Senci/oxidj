@@ -223,8 +223,11 @@ pub(crate) struct LibraryApp {
     pub(crate) imported_member: Option<usize>,
     pub(crate) selected_imported: Option<usize>,
     pub(crate) dragging_track: Option<TrackSource>,
-    /// Input that waits for the next frame, see [`LibraryApp::order_selection_input`].
-    pub(crate) held_input: Vec<egui::Event>,
+    /// Deck asked for with A or B in this frame, see [`LibraryApp::finish_load_request`].
+    pub(crate) load_request: Option<usize>,
+    /// Nothing owned the keyboard when this frame began. A field or dialog that
+    /// closes on Enter has already used that key.
+    pub(crate) keys_free: bool,
     pub(crate) imported_navigation:
         Result<std::sync::Arc<oxidj_library::LibraryNavigation>, String>,
     /// M8/D1 deck area (silent transport until D2).
@@ -486,7 +489,8 @@ impl LibraryApp {
             imported_member: None,
             selected_imported: None,
             dragging_track: None,
-            held_input: Vec::new(),
+            load_request: None,
+            keys_free: true,
             imported_navigation: Err("Imported playlists have not been loaded".into()),
             decks: Default::default(),
             artwork_cache: if readonly {

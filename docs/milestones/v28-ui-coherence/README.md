@@ -8,9 +8,10 @@ Task `t_857234ea`, branch `ui/coherence-v28`. Findings and decisions: [AUDIT.md]
   shows the result count. The library and playlists share one table, filter and
   details panel. `~` marks a BPM computed by OxiDJ; imported values stay preferred.
 - **Loading:** Enter or double-click loads a free deck and never replaces a
-  playing one. A, B, drag and the right-click menu choose the deck. After a slow
-  frame, clicks and keys still act in the order they were made; holding a load
-  key loads once.
+  playing one. A, B, drag and the right-click menu choose the deck. Holding a load
+  key loads once. If a click and a key reach the app in the same slow frame, A or
+  B after the click loads the clicked track; in any unclear case, and for the
+  table keys, the key does nothing and can be pressed again.
 - **Playlists:** multi-select, add, create, remove, move, rename, drop on a
   playlist name, and undo of the last edit (Ctrl+Z). Undo restores the exact
   earlier order in one step, or changes nothing and says why.
