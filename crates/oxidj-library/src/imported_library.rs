@@ -126,10 +126,26 @@ pub struct RootPlaylistGuard {
 }
 
 /// Identity and observed state of a selected nested playlist and its ancestors.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NestedRenameGuard {
     chain: Vec<NestedIdentity>,
     members: Vec<usize>,
+}
+
+impl NestedRenameGuard {
+    /// Library positions of the playlist's tracks, in order.
+    pub fn members(&self) -> &[usize] {
+        &self.members
+    }
+}
+
+impl From<RootPlaylistGuard> for NestedRenameGuard {
+    fn from(root: RootPlaylistGuard) -> Self {
+        Self {
+            chain: vec![(root.id, root.token, root.index, root.name)],
+            members: root.members,
+        }
+    }
 }
 
 /// Navigation snapshot paired with the displayed identity chains of all playlists.
@@ -525,6 +541,96 @@ impl Catalog {
         let mut updated = guard.clone();
         updated.members.swap(index, destination);
         Ok(updated)
+    }
+
+    /// Take an edit back: give the playlist its earlier `name` (`None` keeps
+    /// it) and exact `members`, in one transaction. `guard` is the identity the
+    /// edit returned and `tracks` are the tracks it touched; if either is no
+    /// longer the same, nothing changes.
+    pub fn restore_guarded_playlist(
+        &mut self,
+        guard: &NestedRenameGuard,
+        tracks: &[ImportedTrackGuard],
+        name: Option<&str>,
+        members: &[usize],
+    ) -> Result<(), CatalogError> {
+        use rusqlite::OptionalExtension;
+        let changed = || CatalogError::InvalidRecord("the playlist changed since this edit");
+        // Every added or dropped membership must belong to a checked track.
+        let count = |list: &[usize], track| list.iter().filter(|&&m| m == track).count();
+        if guard.members.iter().chain(members).any(|&m| {
+            count(&guard.members, m) != count(members, m) && !tracks.iter().any(|t| t.position == m)
+        }) {
+            return Err(CatalogError::InvalidRecord(
+                "a restored track was not part of this edit",
+            ));
+        }
+        if let Some(name) = name {
+            validate_library_playlist_name(name)?;
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let path: Vec<_> = guard.chain.iter().map(|n| n.2).collect();
+        let names: Vec<_> = guard.chain.iter().map(|n| n.3.clone()).collect();
+        let chain = nested_chain(&tx, &path, &names).map_err(|error| match error {
+            CatalogError::InvalidRecord(_) => changed(),
+            other => other,
+        })?;
+        let id = chain.last().ok_or_else(changed)?.0;
+        if chain != guard.chain || nested_members(&tx, id)? != guard.members {
+            return Err(changed());
+        }
+        for track in tracks {
+            let row: Option<ImportedTrackRow> = tx.query_row(
+                "SELECT i.token,t.title,t.location,t.artist,t.album,t.tempo_hundredths_bpm,t.duration_seconds,t.musical_key FROM library_tracks t JOIN library_track_identity i ON i.track_position=t.position WHERE t.position=?1",
+                [to_i64(track.position)?], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)),
+            ).optional()?;
+            let v = &track.visible;
+            if row
+                != Some((
+                    track.token.clone(),
+                    v.title.clone(),
+                    v.location.clone(),
+                    v.artist.clone(),
+                    v.album.clone(),
+                    i64::from(v.tempo_hundredths_bpm),
+                    i64::from(v.duration_seconds),
+                    v.key.clone(),
+                ))
+            {
+                return Err(CatalogError::InvalidRecord(
+                    "a track of this edit changed since",
+                ));
+            }
+        }
+        if let Some(name) = name {
+            let taken: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM library_nodes WHERE parent_id IS (SELECT parent_id FROM library_nodes WHERE id=?1) AND name=?2 AND id<>?1)",
+                rusqlite::params![id, name],
+                |r| r.get(0),
+            )?;
+            if taken {
+                return Err(CatalogError::InvalidRecord(
+                    "the earlier name is used by another playlist or folder",
+                ));
+            }
+            tx.execute(
+                "UPDATE library_nodes SET name=?1 WHERE id=?2",
+                rusqlite::params![name, id],
+            )?;
+        }
+        if members != guard.members {
+            tx.execute("DELETE FROM library_members WHERE node_id=?1", [id])?;
+            let mut insert = tx.prepare(
+                "INSERT INTO library_members(node_id,position,track_position) VALUES(?1,?2,?3)",
+            )?;
+            for (at, &member) in members.iter().enumerate() {
+                insert.execute(rusqlite::params![id, to_i64(at)?, to_i64(member)?])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Remove one nested membership after revalidating ancestry, membership and track identity.
@@ -2225,6 +2331,85 @@ mod tests {
                 .is_err()
         );
         assert_eq!(catalog.library_snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn restore_puts_back_the_exact_order_or_changes_nothing() {
+        let mut catalog = Catalog::open(path()).unwrap();
+        let mut original = snapshot();
+        let order = vec![0, 1, 0, 2, 1];
+        if let LibraryNode::Folder { children, .. } = &mut original.roots[1]
+            && let LibraryNode::Playlist { members, .. } = &mut children[0]
+        {
+            *members = order.clone();
+        }
+        catalog.import_library(&original).unwrap();
+        let find = |catalog: &Catalog| {
+            let (nav, guards) = catalog.guarded_library_navigation().unwrap();
+            let guard = guards.into_iter().find(|g| g.0 == [1, 0]).unwrap().1;
+            (nav, guard)
+        };
+        let (nav, before) = find(&catalog);
+        let track = |catalog: &Catalog, at: usize| {
+            catalog
+                .imported_track_guard(order[at], &nav.tracks[order[at]])
+                .unwrap()
+        };
+        // First, middle, last and scattered selections, with duplicates.
+        for removed in [
+            vec![0],
+            vec![2],
+            vec![4],
+            vec![0, 2, 4],
+            vec![0, 1, 2, 3, 4],
+        ] {
+            let mut guard = find(&catalog).1;
+            let mut tracks = vec![];
+            for &at in removed.iter().rev() {
+                tracks.push(track(&catalog, at));
+                guard = catalog
+                    .remove_guarded_nested_playlist_member(&guard, &tracks[tracks.len() - 1], at)
+                    .unwrap();
+            }
+            assert_ne!(catalog.library_snapshot().unwrap(), original);
+            catalog
+                .restore_guarded_playlist(&guard, &tracks, None, before.members())
+                .unwrap();
+            assert_eq!(catalog.library_snapshot().unwrap(), original, "{removed:?}");
+        }
+        // Refusals: every one leaves the edited playlist as it is.
+        let first = track(&catalog, 0);
+        let edited = catalog
+            .remove_guarded_nested_playlist_member(&before, &first, 0)
+            .unwrap();
+        let shown = catalog.library_snapshot().unwrap();
+        let refused = |catalog: &mut Catalog, tracks: &[ImportedTrackGuard], name, why: &str| {
+            let result = catalog.restore_guarded_playlist(&edited, tracks, name, &order);
+            assert!(result.unwrap_err().to_string().contains(why), "{why}");
+            assert_eq!(catalog.library_snapshot().unwrap(), shown, "{why}");
+        };
+        let tracks = [first];
+        refused(&mut catalog, &[], None, "not part of this edit");
+        refused(&mut catalog, &tracks, Some("Alpha"), "used by another");
+        catalog.connection.execute_batch("CREATE TEMP TRIGGER fail_restore BEFORE INSERT ON library_members WHEN NEW.position=3 BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+        refused(&mut catalog, &tracks, Some("Earlier"), "injected");
+        catalog
+            .connection
+            .execute_batch("DROP TRIGGER fail_restore; UPDATE library_track_identity SET token=randomblob(16) WHERE track_position=0;")
+            .unwrap();
+        refused(&mut catalog, &tracks, None, "a track of this edit changed");
+        // The same names and tracks, but another playlist or parent folder.
+        for node in [edited.chain[1].0, edited.chain[0].0] {
+            let fresh = track(&catalog, 0);
+            catalog
+                .connection
+                .execute(
+                    "UPDATE library_node_identity SET token=randomblob(16) WHERE node_id=?1",
+                    [node],
+                )
+                .unwrap();
+            refused(&mut catalog, &[fresh], None, "the playlist changed");
+        }
     }
 
     #[test]

@@ -404,6 +404,121 @@ fn undo_is_refused_after_the_playlist_changed_elsewhere() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The same visible library with other playlist identities, as after a
+/// replacement by another program.
+fn replace_identities(db: &std::path::Path, table: &str) {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute(&format!("UPDATE {table} SET token=randomblob(16)"), [])
+        .unwrap();
+}
+
+#[test]
+fn undoing_a_removal_restores_the_exact_order() {
+    let (root, db) = library("v28-undo-order");
+    let mut shell = Shell::new(&db, 1440.0);
+    // A duplicate, so equal tracks at two places are told apart.
+    shell.app.select_playlist(vec![0, 0]);
+    plain(&mut shell, egui::Key::Home);
+    shell.app.open_add_dialog();
+    shell.settle();
+    plain(&mut shell, egui::Key::Enter);
+    let before = [0, 1, 2, 3, 0];
+    assert_eq!(members(&shell, &[0, 0]), before, "{}", shell.app.notice);
+    for (at, left) in [
+        (vec![0], vec![1, 2, 3, 0]),
+        (vec![2], vec![0, 1, 3, 0]),
+        (vec![0, 2, 4], vec![1, 3]),
+    ] {
+        for (n, &row) in at.iter().enumerate() {
+            let rect = text_rects(&mut shell, &format!("Song {}", before[row]));
+            let rect = rect[usize::from(row == 4)];
+            let modifiers = if n == 0 { Default::default() } else { CTRL };
+            click_with(&mut shell, rect.center(), modifiers);
+        }
+        plain(&mut shell, egui::Key::Delete);
+        plain(&mut shell, egui::Key::Enter);
+        assert_eq!(members(&shell, &[0, 0]), left, "{}", shell.app.notice);
+        press(&mut shell, egui::Key::Z, CTRL);
+        assert_eq!(members(&shell, &[0, 0]), before, "{}", shell.app.notice);
+    }
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn undo_never_touches_a_replacement_that_looks_the_same() {
+    for (path, name) in [(vec![1], "Late"), (vec![0, 0], "Warm-up")] {
+        for edit in ["rename", "addition", "removal"] {
+            for reload in [false, true] {
+                for table in ["library_node_identity", "library_track_identity"] {
+                    // A rename does not depend on any track.
+                    let refused = edit != "rename" || table == "library_node_identity";
+                    let case = format!("{name} {edit} reload={reload} {table}");
+                    let (root, db) = library("v28-undo-replaced");
+                    let mut shell = Shell::new(&db, 1440.0);
+                    let original = members(&shell, &path);
+                    shell.app.select_playlist(path.clone());
+                    plain(&mut shell, egui::Key::Home);
+                    match edit {
+                        "rename" => {
+                            shell.app.open_rename_dialog();
+                            shell.settle();
+                            shell.app.catalog_rename_name = "Renamed".into();
+                        }
+                        "addition" => shell.app.open_add_dialog(),
+                        _ => shell.app.open_remove_dialog(),
+                    }
+                    shell.settle();
+                    plain(&mut shell, egui::Key::Enter);
+                    let undo = format!("Undo playlist {edit} (Ctrl+Z)");
+                    assert!(has(&shell.settle(), &undo), "{case}: {}", shell.app.notice);
+                    let edited = Catalog::open_read_only(&db).unwrap();
+                    let edited = edited.library_snapshot().unwrap();
+                    replace_identities(&db, table);
+                    if reload {
+                        shell.app.reload();
+                        let offered = has(&shell.settle(), &undo);
+                        assert_eq!(offered, table != "library_node_identity", "{case}");
+                    }
+                    press(&mut shell, egui::Key::Z, CTRL);
+                    let notice = shell.app.notice.clone();
+                    if refused {
+                        assert!(notice.starts_with("Undo refused"), "{case}: {notice}");
+                        let now = Catalog::open_read_only(&db).unwrap();
+                        assert_eq!(now.library_snapshot().unwrap(), edited, "{case}");
+                    } else {
+                        assert_eq!(notice, "Playlist rename undone", "{case}");
+                        assert_eq!(members(&shell, &path), original, "{case}");
+                    }
+                    drop(shell);
+                    std::fs::remove_dir_all(root).unwrap();
+                }
+            }
+        }
+    }
+}
+
+/// Every place the track table shows `text`, top to bottom.
+fn text_rects(shell: &mut Shell, text: &str) -> Vec<Rect> {
+    let out = shell.settle();
+    let table = shell.table();
+    let mut rects: Vec<_> = texts(&out)
+        .into_iter()
+        .filter(|(t, r)| {
+            (t == text || t.ends_with(&format!(" · {text}"))) && table.contains(r.center())
+        })
+        .map(|(_, r)| r)
+        .collect();
+    rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    rects
+}
+
+/// A widget with this accessible name is shown.
+fn has(out: &egui::FullOutput, name: &str) -> bool {
+    nodes(out).iter().any(|n| n.1.as_deref() == Some(name))
+}
+
 #[test]
 fn new_playlist_takes_every_selected_track() {
     let (root, db) = library("v28-create");

@@ -96,25 +96,17 @@ pub(crate) struct RemovePending {
     items: Vec<(usize, usize, ImportedTrackGuard)>,
 }
 
-enum Reverse {
-    /// Take the last tracks off again.
-    Added(usize),
-    /// Put `(position, library position)` back, ascending.
-    Removed(Vec<(usize, usize)>),
-    Moved {
-        from: usize,
-        to: usize,
-    },
-    Renamed(String),
-}
-
-/// How to take back the last playlist edit, and the state it must find.
+/// The state before the last playlist edit, with the identities that edit
+/// left behind. Never re-captured: a replaced playlist or track is refused.
 pub(crate) struct Undo {
     pub(crate) label: &'static str,
     path: Vec<usize>,
-    name: String,
+    guard: NestedRenameGuard,
+    tracks: Vec<ImportedTrackGuard>,
+    name: Option<String>,
     members: Vec<usize>,
-    reverse: Reverse,
+    /// The library was reloaded and no longer shows this playlist state.
+    pub(crate) stale: bool,
 }
 
 impl LibraryApp {
@@ -236,27 +228,29 @@ impl LibraryApp {
 
     /// After an edit: reload, keep the open playlist editable, remember how to
     /// take the edit back.
-    fn finish_edit(&mut self, path: &[usize], undo: Option<(&'static str, Reverse)>) {
+    fn finish_edit(&mut self, undo: Option<Undo>) {
+        self.undo = undo;
         self.reload();
         let _ = self.capture_playlist_guards();
-        self.undo = undo.and_then(|(label, reverse)| {
-            let (name, members) = self.playlist_at(path)?;
-            Some(Undo {
-                label,
-                path: path.to_vec(),
-                name,
-                members,
-                reverse,
-            })
-        });
+    }
+
+    /// An Undo step survives a reload only for the very playlist it edited.
+    pub(crate) fn check_undo(&mut self) {
+        let guards = &self.navigation_playlist_guards;
+        if let Some(undo) = &mut self.undo {
+            undo.stale = !guards
+                .iter()
+                .any(|(path, guard)| *path == undo.path && *guard == undo.guard);
+        }
     }
 
     /// Append tracks one by one; on a refusal, says how many were added.
+    /// Also returns the playlist's identity after the last addition.
     fn append_all(
         &mut self,
         mut guard: NestedRenameGuard,
         tracks: &[ImportedTrackGuard],
-    ) -> (usize, Option<String>) {
+    ) -> (NestedRenameGuard, usize, Option<String>) {
         for (done, track) in tracks.iter().enumerate() {
             let appended = self.catalog_file().and_then(|db| {
                 db.append_guarded_nested_playlist_member(&guard, track)
@@ -264,10 +258,10 @@ impl LibraryApp {
             });
             match appended {
                 Ok(next) => guard = next,
-                Err(error) => return (done, Some(error)),
+                Err(error) => return (guard, done, Some(error)),
             }
         }
-        (tracks.len(), None)
+        (guard, tracks.len(), None)
     }
 
     /// Add tracks to a playlist; reports and keeps an undo step.
@@ -277,9 +271,18 @@ impl LibraryApp {
         guard: NestedRenameGuard,
         guards: &[ImportedTrackGuard],
     ) -> bool {
-        let (added, error) = self.append_all(guard, guards);
+        let members = guard.members().to_vec();
+        let (guard, added, error) = self.append_all(guard, guards);
         if added > 0 {
-            self.finish_edit(path, Some(("addition", Reverse::Added(added))));
+            self.finish_edit(Some(Undo {
+                label: "addition",
+                path: path.to_vec(),
+                guard,
+                tracks: guards[..added].to_vec(),
+                name: None,
+                members,
+                stale: false,
+            }));
         }
         match error {
             None => self.notice = format!("{} added to playlist", tracks(added)),
@@ -391,14 +394,24 @@ impl LibraryApp {
         let Some(to) = from.checked_add_signed(step).filter(|to| *to < len) else {
             return;
         };
-        let moved = self.playlist_guard(&path).and_then(|guard| {
-            self.catalog_file()?
-                .move_guarded_nested_playlist_member(&guard, &track, from, to)
-                .map_err(edit_error)
+        let moved = self.playlist_guard(&path).and_then(|before| {
+            let after = self
+                .catalog_file()?
+                .move_guarded_nested_playlist_member(&before, &track, from, to)
+                .map_err(edit_error)?;
+            Ok((before, after))
         });
         match moved {
-            Ok(_) => {
-                self.finish_edit(&path, Some(("move", Reverse::Moved { from: to, to: from })));
+            Ok((before, guard)) => {
+                self.finish_edit(Some(Undo {
+                    label: "move",
+                    path,
+                    guard,
+                    tracks: vec![track.clone()],
+                    name: None,
+                    members: before.members().to_vec(),
+                    stale: false,
+                }));
                 self.imported_member = Some(to);
                 self.selected_imported = Some(member);
                 self.selected_imported_guard = Some(track);
@@ -413,78 +426,24 @@ impl LibraryApp {
         let Some(undo) = self.undo.take() else {
             return;
         };
-        match self.reverse(&undo) {
+        let restored = self.catalog_file().and_then(|db| {
+            db.restore_guarded_playlist(
+                &undo.guard,
+                &undo.tracks,
+                undo.name.as_deref(),
+                &undo.members,
+            )
+            .map_err(edit_error)
+        });
+        self.finish_edit(None);
+        match restored {
             Ok(()) => {
-                self.finish_edit(&undo.path, None);
                 self.imported_member = None;
                 self.selected_imported = None;
                 self.notice = format!("Playlist {} undone", undo.label);
             }
-            Err(error) => {
-                self.finish_edit(&undo.path, None);
-                self.notice = format!("Undo refused: {error}");
-            }
+            Err(error) => self.notice = format!("Undo refused: {error}. Nothing was changed."),
         }
-    }
-
-    fn reverse(&mut self, undo: &Undo) -> Result<(), String> {
-        let (name, mut members) = self.playlist_at(&undo.path).ok_or("the playlist is gone")?;
-        if name != undo.name || members != undo.members {
-            return Err("the playlist changed since".into());
-        }
-        let mut guard = self.playlist_guard(&undo.path)?;
-        let text = edit_error;
-        let identity = |app: &Self, member| {
-            app.track_guard(member)
-                .ok_or_else(|| "a track changed since".to_owned())
-        };
-        match &undo.reverse {
-            Reverse::Added(count) => {
-                for _ in 0..*count {
-                    let member = members.pop().ok_or("the playlist changed since")?;
-                    let track = identity(self, member)?;
-                    guard = self
-                        .catalog_file()?
-                        .remove_guarded_nested_playlist_member(&guard, &track, members.len())
-                        .map_err(text)?;
-                }
-            }
-            Reverse::Removed(items) => {
-                for &(at, member) in items {
-                    let track = identity(self, member)?;
-                    let db = self.catalog_file()?;
-                    guard = db
-                        .append_guarded_nested_playlist_member(&guard, &track)
-                        .map_err(text)?;
-                    if at < members.len() {
-                        guard = db
-                            .move_guarded_nested_playlist_member(&guard, &track, members.len(), at)
-                            .map_err(text)?;
-                    }
-                    members.insert(at.min(members.len()), member);
-                }
-            }
-            Reverse::Moved { from, to } => {
-                let member = *members.get(*from).ok_or("the playlist changed since")?;
-                let track = identity(self, member)?;
-                self.catalog_file()?
-                    .move_guarded_nested_playlist_member(&guard, &track, *from, *to)
-                    .map_err(text)?;
-            }
-            Reverse::Renamed(old) => {
-                let db = self.catalog_file()?;
-                if let [index] = undo.path[..] {
-                    let guard = db
-                        .root_playlist_guard(index, &name, &members)
-                        .map_err(text)?;
-                    db.rename_guarded_root_playlist(&guard, old).map_err(text)?;
-                } else {
-                    db.rename_guarded_nested_playlist(&guard, old)
-                        .map_err(text)?;
-                }
-            }
-        }
-        Ok(())
     }
 
     // ------------------------------------------------------------- dialogs
@@ -681,14 +640,12 @@ impl LibraryApp {
             let (found, members) = self.playlist_at(&path)?;
             (found == name.trim() && members == [first]).then_some(path)
         });
-        let Some((path, guard)) =
-            found.and_then(|p| Some((p.clone(), self.playlist_guard(&p).ok()?)))
-        else {
+        let Some(guard) = found.and_then(|path| self.playlist_guard(&path).ok()) else {
             self.notice = "Playlist created, but only the first track could be added".into();
             return;
         };
-        let (added, error) = self.append_all(guard, &rest);
-        self.finish_edit(&path, None);
+        let (_, added, error) = self.append_all(guard, &rest);
+        self.finish_edit(None);
         self.notice = match error {
             None => format!("Playlist created with {} tracks", added + 1),
             Some(error) => format!(
@@ -729,9 +686,10 @@ impl LibraryApp {
                     .map(|&at| at as usize)
                     .eq(items.iter().map(|i| i.0));
             let mut error = (!same).then(|| "the selection changed".to_owned());
+            let members = guard.members().to_vec();
             let mut removed = Vec::new();
             // From the end, so earlier positions stay valid.
-            for (at, member, track) in items.iter().rev() {
+            for (at, _, track) in items.iter().rev() {
                 if error.is_some() {
                     break;
                 }
@@ -742,14 +700,22 @@ impl LibraryApp {
                 match result {
                     Ok(next) => {
                         guard = next;
-                        removed.insert(0, (*at, *member));
+                        removed.push(track.clone());
                     }
                     Err(refused) => error = Some(refused),
                 }
             }
             let count = removed.len();
             if count > 0 {
-                self.finish_edit(&path, Some(("removal", Reverse::Removed(removed))));
+                self.finish_edit(Some(Undo {
+                    label: "removal",
+                    path,
+                    guard,
+                    tracks: removed,
+                    name: None,
+                    members,
+                    stale: false,
+                }));
                 self.imported_member = None;
                 self.selected_imported = None;
                 self.notice = format!("{} removed from playlist", tracks(count));
@@ -794,18 +760,25 @@ impl LibraryApp {
             );
             let result = self.catalog_file().and_then(|db| {
                 match (root, nested) {
-                    (Some(guard), _) => db.rename_guarded_root_playlist(&guard, &new).map(|_| ()),
-                    (None, Some(guard)) => {
-                        db.rename_guarded_nested_playlist(&guard, &new).map(|_| ())
-                    }
+                    (Some(guard), _) => db
+                        .rename_guarded_root_playlist(&guard, &new)
+                        .map(NestedRenameGuard::from),
+                    (None, Some(guard)) => db.rename_guarded_nested_playlist(&guard, &new),
                     _ => return Err("the playlist is no longer selected".to_owned()),
                 }
                 .map_err(edit_error)
             });
             match result {
-                Ok(()) => {
-                    let path = self.imported_playlist.clone().unwrap_or_default();
-                    self.finish_edit(&path, Some(("rename", Reverse::Renamed(old))));
+                Ok(guard) => {
+                    self.finish_edit(Some(Undo {
+                        label: "rename",
+                        path: self.imported_playlist.clone().unwrap_or_default(),
+                        members: guard.members().to_vec(),
+                        guard,
+                        tracks: vec![],
+                        name: Some(old),
+                        stale: false,
+                    }));
                     self.notice = "Playlist renamed".into();
                     done = true;
                 }

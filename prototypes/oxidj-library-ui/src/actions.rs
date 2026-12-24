@@ -102,7 +102,7 @@ impl LibraryApp {
                         playable,
                         Action::Add,
                     );
-                    if let Some(undo) = &self.undo {
+                    if let Some(undo) = self.undo.as_ref().filter(|undo| !undo.stale) {
                         let name = format!("Undo playlist {} (Ctrl+Z)", undo.label);
                         if tool_button(ui, tokens, Icon::Undo, word("Undo"), &name, true).clicked()
                         {

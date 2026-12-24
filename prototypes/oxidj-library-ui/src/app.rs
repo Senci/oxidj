@@ -726,6 +726,7 @@ impl LibraryApp {
                 self.load_error = Some(e.clone());
             }
         }
+        self.check_undo();
         self.rebuild_rows();
         self.refresh_decks();
     }
