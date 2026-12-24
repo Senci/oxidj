@@ -1524,6 +1524,16 @@ impl Catalog {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let own_tracks: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM library_own_tracks)",
+            [],
+            |row| row.get(0),
+        )?;
+        if own_tracks {
+            return Err(CatalogError::InvalidRecord(
+                "catalog already contains folder-track playlists; import into a new catalog",
+            ));
+        }
         let existing: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM library_tracks) OR EXISTS(SELECT 1 FROM library_nodes)",
             [],
@@ -2497,6 +2507,26 @@ mod tests {
             ))
         ));
         assert_eq!(catalog.library_snapshot().unwrap(), snapshot());
+    }
+
+    #[test]
+    fn import_refuses_existing_folder_playlists_without_changing_them() {
+        let path = path();
+        let mut catalog = Catalog::open(&path).unwrap();
+        catalog.connection.execute_batch("INSERT INTO tracks(id,path,sha256,byte_length) VALUES(1,'/synthetic/a.wav',zeroblob(32),1); INSERT INTO library_tracks(position,title,tempo_hundredths_bpm,duration_seconds,location) VALUES(0,'A',0,0,'file://localhost/synthetic/a.wav'); INSERT INTO library_own_tracks VALUES(0,1); INSERT INTO library_nodes VALUES(1,NULL,0,'Mine',0); INSERT INTO library_members VALUES(1,0,0);").unwrap();
+        let before = catalog.library_snapshot().unwrap();
+        assert!(matches!(
+            catalog.import_library(&snapshot()),
+            Err(CatalogError::InvalidRecord(
+                "catalog already contains folder-track playlists; import into a new catalog"
+            ))
+        ));
+        assert_eq!(catalog.library_snapshot().unwrap(), before);
+        let count: i64 = catalog
+            .connection
+            .query_row("SELECT count(*) FROM library_own_tracks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]
