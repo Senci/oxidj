@@ -33,7 +33,7 @@ pub const SHORTCUTS: [(&str, &str); 29] = [
     ("Alt+↑ ↓", "Move the track in its playlist"),
     ("Delete", "Remove from the playlist"),
     ("F2", "Rename the playlist"),
-    ("Ctrl+Z", "Undo the last playlist edit"),
+    ("Ctrl+Z", "Undo a hot-cue clear or the last playlist edit"),
     ("Space", "Play or pause the active deck"),
     (
         "Tab",
@@ -44,7 +44,7 @@ pub const SHORTCUTS: [(&str, &str); 29] = [
     ("1 – 8", "Hot-cue pads of the active deck"),
     (
         "Shift+1 – 8 / Shift-click",
-        "Clear a session hot cue (imported cues are read-only)",
+        "Clear a local hot cue (Ctrl+Z restores; imported cues are read-only)",
     ),
     ("+ / −, wheel", "Zoom the deck waveform (1–8 bars)"),
     ("Ctrl+B", "Show or hide Library"),

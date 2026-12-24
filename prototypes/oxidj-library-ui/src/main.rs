@@ -28,6 +28,7 @@ mod waveform_analysis;
 mod f02_playlist_member_insert_oracle;
 mod playlist_ops;
 mod playlists;
+mod saved_cues;
 mod settings;
 #[cfg(test)]
 mod settings_tests;

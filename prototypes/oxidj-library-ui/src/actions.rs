@@ -262,7 +262,7 @@ impl LibraryApp {
         if add && !self.busy() {
             self.open_import_dialog();
         }
-        if undo {
+        if undo && !self.undo_saved_cue_clear() {
             self.undo_playlist_edit();
         }
         if help {

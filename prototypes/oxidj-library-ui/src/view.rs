@@ -60,6 +60,7 @@ impl LibraryApp {
             self.handle_library_shortcuts(ctx);
             self.handle_deck_keys(ctx);
         }
+        self.pump_saved_cues(Some(ctx));
         self.decks.pump();
         self.pump_capture_preset(ctx);
         if let Some(p) = &self.capture_preset {
@@ -228,6 +229,7 @@ impl LibraryApp {
             .show(root_ui, |ui| self.track_table(ui, tokens));
         self.finish_track_drop(ctx, tokens);
         self.finish_load_request(ctx);
+        self.pump_saved_cues(Some(ctx));
         // D2: this frame's deck controls go to the audio engine; D4: the
         // mixer is in the path only while visible (else exact unity bypass).
         self.decks.range = crate::decks::tempo_range(self.settings.tempo_range);

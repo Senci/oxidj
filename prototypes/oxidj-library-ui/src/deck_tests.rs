@@ -948,6 +948,15 @@ impl Harness {
         self.settle();
     }
 
+    fn wait_cues(&mut self) {
+        let start = std::time::Instant::now();
+        while !self.app.saved_cues.is_idle() {
+            assert!(start.elapsed().as_secs() < 10, "cue I/O did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.settle();
+        }
+    }
+
     fn settle(&mut self) -> Frame {
         self.frame_with(vec![], Default::default());
         self.frame_with(vec![], Default::default())
@@ -970,6 +979,19 @@ impl Harness {
 
     fn click(&mut self, pos: Pos2) -> Frame {
         self.press(pos, egui::PointerButton::Primary)
+    }
+
+    fn clear_pad_menu(&mut self, deck: usize, slot: usize) {
+        let out = self.press(
+            self.layout().pads[deck].unwrap()[slot].center(),
+            egui::PointerButton::Secondary,
+        );
+        let menu = texts(&out)
+            .into_iter()
+            .find(|(text, _)| text == "Clear hot cue")
+            .unwrap()
+            .1;
+        self.click(menu.center());
     }
 
     fn drag(&mut self, from: Pos2, to: Pos2) -> Frame {
@@ -1692,6 +1714,421 @@ fn deck_palettes_are_warm_and_cool_with_contrast_in_both_themes() {
                 .any(|(s, r)| s == "B" && b.contains_rect(*r) && r.height() > b.height() * 0.5)
         );
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_cues_real_pad_survives_application_restart() {
+    let (root, mut h) = fresh("saved-cue-restart", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    let db = h.app.db_path.clone();
+    let catalog = Catalog::open(&db).unwrap();
+    let track = track_of(&catalog, "a-120.wav").track;
+    let start = std::time::Instant::now();
+    while catalog.hot_cue(track.id, track.sha256, 4).unwrap() != Some(5_000)
+        && start.elapsed().as_secs() < 3
+    {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.settle();
+    }
+    assert_eq!(
+        catalog.hot_cue(track.id, track.sha256, 4).unwrap(),
+        Some(5_000)
+    );
+    drop(catalog);
+    drop(h);
+    let mut h = Harness::new(db);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    let start = std::time::Instant::now();
+    while h.deck(0).pads[3].is_none() && start.elapsed().as_secs() < 3 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.settle();
+    }
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_cues_clear_ctrl_z_restores_real_pad_and_preserves_playlist_undo() {
+    let (root, mut h) = fresh("saved-cue-undo", 20.0);
+    let catalog = h.app.catalog.as_mut().unwrap();
+    let navigation = catalog.library_navigation().unwrap();
+    let guard = catalog
+        .imported_track_guard(0, &navigation.tracks[0])
+        .unwrap();
+    catalog
+        .create_guarded_playlist("Before", &guard, None)
+        .unwrap();
+    h.app.reload();
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.select_and_load("a-120.wav", egui::Key::B);
+    h.app.select_playlist(vec![0]);
+    h.tap(egui::Key::F2);
+    h.app.catalog_rename_name = "After".into();
+    h.tap(egui::Key::Enter);
+    assert_eq!(h.app.open_playlist().unwrap().0, "After");
+    assert!(h.app.undo.is_some());
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    h.clear_pad_menu(1, 3);
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], None);
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    h.key(egui::Key::Z, ctrl);
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(h.deck(1).pads[3], Some(5_000.0));
+    assert_eq!(
+        h.app.open_playlist().unwrap().0,
+        "After",
+        "cue undo must not consume playlist undo"
+    );
+    h.key(egui::Key::Z, ctrl);
+    assert_eq!(h.app.open_playlist().unwrap().0, "Before");
+
+    // A newer playlist edit takes Ctrl+Z first, without losing the cue clear.
+    h.clear_pad_menu(0, 3);
+    h.tap(egui::Key::F2);
+    h.app.catalog_rename_name = "Newest".into();
+    h.tap(egui::Key::Enter);
+    h.key(egui::Key::Z, ctrl);
+    assert_eq!(h.app.open_playlist().unwrap().0, "Before");
+    assert_eq!(h.deck(0).pads[3], None);
+    h.key(egui::Key::Z, ctrl);
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    let db = h.app.db_path.clone();
+    let catalog = Catalog::open(&db).unwrap();
+    let track = track_of(&catalog, "a-120.wav").track;
+    assert_eq!(
+        catalog.hot_cue(track.id, track.sha256, 4).unwrap(),
+        Some(5_000)
+    );
+    drop(catalog);
+    drop(h);
+    let mut h = Harness::new(db);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_cues_same_track_edits_follow_event_order_not_deck_order() {
+    let (root, mut h) = fresh("saved-cue-event-order", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.select_and_load("a-120.wav", egui::Key::B);
+    // Two edits accepted between frame drains: A is the last action, despite
+    // B being visited last by the frame pump.
+    h.app.decks.decks[1].seek(7_000.0);
+    h.app.decks.decks[1].pad(3);
+    h.app.decks.decks[0].seek(5_000.0);
+    h.app.decks.decks[0].pad(3);
+    h.settle();
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(h.deck(1).pads[3], Some(5_000.0));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_cues_capture_keeps_pad_edits_session_only() {
+    let (root, h) = fresh("saved-cue-readonly", 20.0);
+    let db = h.app.db_path.clone();
+    drop(h);
+    let mut h = Harness::new(db.clone());
+    h.app = LibraryApp::new_capture(
+        db.clone(),
+        ThemeMode::TokyoNight,
+        ThemeMode::TokyoNight.tokens(),
+    );
+    h.app.show_decks = true;
+    h.settle();
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    let catalog = Catalog::open_read_only(&db).unwrap();
+    let track = track_of(&catalog, "a-120.wav").track;
+    assert_eq!(
+        catalog.hot_cue(track.id, track.sha256, 4).unwrap(),
+        None,
+        "capture must not save cues"
+    );
+    drop(catalog);
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_cues_new_import_takes_priority_on_reload() {
+    let (root, mut h) = fresh("saved-cue-import-priority", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    // Model a refreshed imported snapshot in this synthetic fixture. The app
+    // must re-seed imported pads without editing that imported row itself.
+    let sql = rusqlite::Connection::open(&h.app.db_path).unwrap();
+    sql.execute("INSERT INTO library_cues(track_position,position,hot_cue,start_ms,name) VALUES(0,5,4,6500,'Imported priority')", []).unwrap();
+    h.app.reload();
+    assert_eq!(h.deck(0).pads[3], Some(6_500.0));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_cues_clear_syncs_both_decks_and_survives_restart() {
+    let (root, mut h) = fresh("saved-cue-clear", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.select_and_load("a-120.wav", egui::Key::B);
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    assert_eq!(h.deck(1).pads[3], Some(5_000.0));
+    h.wait_cues();
+    h.clear_pad_menu(1, 3);
+    assert_eq!(h.deck(0).pads[3], None);
+    assert_eq!(h.deck(1).pads[3], None);
+    h.wait_cues();
+    let db = h.app.db_path.clone();
+    let catalog = Catalog::open(&db).unwrap();
+    let track = track_of(&catalog, "a-120.wav").track;
+    assert_eq!(catalog.hot_cue(track.id, track.sha256, 4).unwrap(), None);
+    // Imported pads stay read-only, including their separate local storage.
+    h.press(
+        h.layout().pads[0].unwrap()[0].center(),
+        egui::PointerButton::Secondary,
+    );
+    assert_eq!(h.deck(0).pads[0], Some(2_000.0));
+    assert_eq!(catalog.hot_cue(track.id, track.sha256, 1).unwrap(), None);
+    h.tap(egui::Key::Escape);
+    drop(catalog);
+    drop(h);
+    let mut h = Harness::new(db);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], None);
+    assert_eq!(h.deck(0).pads[0], Some(2_000.0));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_cues_failed_writes_remain_session_only_and_do_not_claim_success() {
+    let (root, mut h) = fresh("saved-cue-write-failure", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    let db = h.app.db_path.clone();
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    sql.execute_batch("CREATE TRIGGER refuse_cue_set BEFORE INSERT ON track_hot_cues BEGIN SELECT RAISE(ABORT,'injected cue save failure'); END; CREATE TRIGGER refuse_cue_clear BEFORE DELETE ON track_hot_cues BEGIN SELECT RAISE(ABORT,'injected cue clear failure'); END;").unwrap();
+    h.clear_pad_menu(0, 3);
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], None);
+    assert!(
+        h.deck(0)
+            .saved_cues
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("injected cue clear failure")
+    );
+    h.seek(0, 7_000.0);
+    h.click(h.layout().pads[0].unwrap()[4].center());
+    h.wait_cues();
+    h.select_and_load("a-120.wav", egui::Key::B);
+    h.wait_cues();
+    for d in 0..2 {
+        assert_eq!(h.deck(d).pads[3], None);
+        assert_eq!(h.deck(d).pads[4], Some(7_000.0));
+        assert!(
+            h.deck(d)
+                .saved_cues
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("session-only")
+        );
+    }
+    let catalog = Catalog::open(&db).unwrap();
+    let track = track_of(&catalog, "a-120.wav").track;
+    assert_eq!(
+        catalog.hot_cue(track.id, track.sha256, 4).unwrap(),
+        Some(5_000)
+    );
+    assert_eq!(catalog.hot_cue(track.id, track.sha256, 5).unwrap(), None);
+    drop(catalog);
+    drop(h);
+    let mut h = Harness::new(db);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(h.deck(0).pads[4], None);
+    drop(h);
+    drop(sql);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_cues_hash_mismatch_refuses_restore_and_write_without_losing_session_edits() {
+    use std::io::Write as _;
+    let (root, mut h) = fresh("saved-cue-hash-mismatch", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    let db = h.app.db_path.clone();
+    let path = root.join("audio/a-120.wav");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(&[0])
+        .unwrap();
+    h.seek(0, 7_000.0);
+    h.click(h.layout().pads[0].unwrap()[4].center());
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[4], Some(7_000.0));
+    assert!(
+        h.deck(0)
+            .saved_cues
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("audio source changed")
+    );
+    let catalog = Catalog::open(&db).unwrap();
+    let track = track_of(&catalog, "a-120.wav").track;
+    assert_eq!(
+        catalog.hot_cue(track.id, track.sha256, 4).unwrap(),
+        Some(5_000)
+    );
+    assert_eq!(catalog.hot_cue(track.id, track.sha256, 5).unwrap(), None);
+    drop(catalog);
+    drop(h);
+    let mut h = Harness::new(db);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    assert_eq!(
+        h.deck(0).pads[3],
+        None,
+        "do not restore cues onto changed audio"
+    );
+    assert_eq!(h.deck(0).pads[4], None);
+    assert_eq!(
+        h.deck(0).pads[0],
+        Some(2_000.0),
+        "imported rows remain separate"
+    );
+    assert!(
+        h.deck(0)
+            .saved_cues
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("audio source changed")
+    );
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+// Release before Harness::drop even if an assertion panics, so the real worker
+// can finish and join instead of stranding the test process on the barrier.
+struct HeldCues(Option<std::sync::Arc<std::sync::Barrier>>);
+
+impl HeldCues {
+    fn new(h: &mut Harness) -> Self {
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        h.app.saved_cues.gate = Some(barrier.clone());
+        Self(Some(barrier))
+    }
+
+    fn release(&mut self) {
+        if let Some(barrier) = self.0.take() {
+            barrier.wait();
+        }
+    }
+}
+
+impl Drop for HeldCues {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+#[test]
+fn saved_cues_held_worker_preserves_edits_clears_and_replacement_identity() {
+    let (root, mut h) = fresh("saved-cue-held-worker", 20.0);
+    let id = h.id_of("a-120.wav");
+    let track = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+    h.app
+        .catalog
+        .as_mut()
+        .unwrap()
+        .set_hot_cue(track.id, track.sha256, 4, 4_500)
+        .unwrap();
+    let mut held = HeldCues::new(&mut h);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    assert!(!h.app.saved_cues.is_idle());
+    // Clear before restore, then set a different slot while I/O is held.
+    h.key(egui::Key::Num4, egui::Modifiers::SHIFT);
+    h.seek(0, 7_000.0);
+    h.click(h.layout().pads[0].unwrap()[4].center());
+    h.app.load_deck(1, id);
+    h.wait_audio();
+    assert_eq!(h.deck(1).pads[3], None);
+    assert_eq!(h.deck(1).pads[4], Some(7_000.0));
+    h.select_and_load("b-124.wav", egui::Key::A);
+    h.app.decks.decks[0].toggle_play();
+    h.settle();
+    let before = h.deck(0).position_ms;
+    h.settle();
+    assert!(
+        h.deck(0).position_ms > before,
+        "frames/audio progress while cue I/O waits"
+    );
+    held.release();
+    h.wait_cues();
+    assert!(
+        h.deck(0)
+            .track
+            .as_ref()
+            .unwrap()
+            .path
+            .ends_with("b-124.wav")
+    );
+    assert_eq!(h.deck(0).pads[0], Some(1_088.0));
+    assert_eq!(
+        h.deck(0).pads[4],
+        None,
+        "late replies must not edit a replacement track"
+    );
+    assert_eq!(
+        h.deck(1).pads[3],
+        None,
+        "late restore must not resurrect a clear"
+    );
+    assert_eq!(h.deck(1).pads[4], Some(7_000.0));
+    let catalog = Catalog::open(&h.app.db_path).unwrap();
+    assert_eq!(catalog.hot_cue(track.id, track.sha256, 4).unwrap(), None);
+    assert_eq!(
+        catalog.hot_cue(track.id, track.sha256, 5).unwrap(),
+        Some(7_000)
+    );
+    drop(catalog);
+    drop(held);
+    drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
 
