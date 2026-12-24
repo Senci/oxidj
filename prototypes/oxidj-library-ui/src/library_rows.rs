@@ -226,8 +226,13 @@ pub(crate) struct Rows {
     /// Bumped whenever the rows change.
     pub(crate) generation: u64,
     tags: HashMap<u64, Option<FileTags>>,
+    // Keep the last display text until replacement tags (including no tags)
+    // arrive. Stale entries never suppress a background reread.
+    stale_tags: std::collections::HashSet<u64>,
     keys: HashMap<u64, oxidj_library::StoredKey>,
     tag_job: Option<Receiver<TagBatch>>,
+    #[cfg(test)]
+    pub(crate) tag_gate: Option<std::sync::Arc<std::sync::Barrier>>,
 }
 
 #[cfg(test)]
@@ -258,7 +263,7 @@ impl LibraryApp {
     }
 
     pub(crate) fn invalidate_track_tags(&mut self, id: u64) {
-        self.rows.tags.remove(&id);
+        self.rows.stale_tags.insert(id);
         // Reject stale batches read before source reconciliation.
         self.rows.tag_job = None;
         if let Ok(track_id) = oxidj_core::TrackId::new(id) {
@@ -353,7 +358,8 @@ impl LibraryApp {
             .filter(|(item, row)| {
                 (row.imported.is_none() || row.own)
                     && item.availability == TrackAvailability::Available
-                    && !self.rows.tags.contains_key(&item.track.id.as_u64())
+                    && (!self.rows.tags.contains_key(&item.track.id.as_u64())
+                        || self.rows.stale_tags.contains(&item.track.id.as_u64()))
             })
             .map(|(item, _)| (item.track.id.as_u64(), PathBuf::from(&item.track.path)))
             .collect();
@@ -361,9 +367,15 @@ impl LibraryApp {
             return;
         }
         let (tx, rx) = channel();
+        #[cfg(test)]
+        let gate = self.rows.tag_gate.take();
         let worker = std::thread::Builder::new()
             .name("oxidj-file-tags".into())
             .spawn(move || {
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    gate.wait();
+                }
                 for batch in wanted.chunks(64) {
                     let tags = batch
                         .iter()
@@ -386,7 +398,10 @@ impl LibraryApp {
         let done = loop {
             match rx.try_recv() {
                 Ok(batch) => {
-                    found |= batch.iter().any(|(_, tags)| tags.is_some());
+                    found |= !batch.is_empty();
+                    for (id, _) in &batch {
+                        self.rows.stale_tags.remove(id);
+                    }
                     self.rows.tags.extend(batch);
                 }
                 Err(TryRecvError::Empty) => break false,
@@ -400,6 +415,18 @@ impl LibraryApp {
         }
         if found {
             self.rebuild_rows();
+            // Names only: do not reload audio/cues, reset transport, or restore
+            // a key suggestion hidden by a failed source check.
+            for deck in &mut self.decks.decks {
+                if let Some(track) = &mut deck.track {
+                    track.rename_from(
+                        self.rows
+                            .catalog
+                            .iter()
+                            .find(|row| row.id == Some(track.id)),
+                    );
+                }
+            }
         } else if done {
             self.start_tag_job();
         }

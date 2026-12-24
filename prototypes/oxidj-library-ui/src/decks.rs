@@ -302,14 +302,22 @@ impl DeckTrack {
         }
     }
 
-    /// Show title, artist and key as the library does.
-    pub(crate) fn name_from(&mut self, row: Option<&crate::library_rows::Row>) {
+    /// Update display text without touching source-verified preparation/transport.
+    pub(crate) fn rename_from(&mut self, row: Option<&crate::library_rows::Row>) {
         let Some(row) = row else {
             return;
         };
         self.name = match &row.artist {
             Some(artist) if !artist.is_empty() => format!("{} – {artist}", row.title),
             _ => row.title.clone(),
+        };
+    }
+
+    /// Show title, artist and key as the library does.
+    pub(crate) fn name_from(&mut self, row: Option<&crate::library_rows::Row>) {
+        self.rename_from(row);
+        let Some(row) = row else {
+            return;
         };
         self.key = row.key.as_ref().map(|_| row.cell(4));
         self.key_suggestion = row.key_suggestion;

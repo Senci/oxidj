@@ -788,6 +788,61 @@ fn edited_tags_different_audio_and_missing_waveform_refuse_real_widgets() {
     }
 }
 #[test]
+fn edited_tags_loaded_names_refresh_without_resetting_decks() {
+    let (root, db, old) = fixture("retag-deck-names", "flac");
+    retag(Path::new(&old.path), "Previous title", false);
+    let mut h = Harness::new(db);
+    h.select_and_load("prepared.flac", egui::Key::A);
+    h.select_and_load("prepared.flac", egui::Key::B);
+    wait_jobs(&mut h);
+    h.seek(0, 1750.0);
+    h.seek(1, 3250.0);
+    let positions = [h.deck(0).position_ms, h.deck(1).position_ms];
+    for title in ["Fresh title", ""] {
+        let previous = h.app.rows.catalog[0].title.clone();
+        retag(Path::new(&old.path), title, false);
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+        h.app.rows.tag_gate = Some(gate.clone());
+        let mut held = HeldCues(Some(gate));
+        h.tap(egui::Key::F5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while h.app.busy() || !h.app.saved_cues.is_idle() {
+            h.settle();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            h.app.rows.catalog[0].title, previous,
+            "keep old table text during the tag read"
+        );
+        assert_eq!(h.app.rows.imported[0].title, previous);
+        for deck in 0..2 {
+            assert_eq!(h.deck(deck).track.as_ref().unwrap().name, previous);
+            assert_eq!(h.deck(deck).position_ms, positions[deck]);
+        }
+        held.release();
+        wait_jobs(&mut h);
+        let expected = if title.is_empty() {
+            "prepared.flac"
+        } else {
+            title
+        };
+        assert_eq!(h.app.rows.catalog[0].title, expected);
+        assert_eq!(h.app.rows.imported[0].title, expected);
+        for deck in 0..2 {
+            assert_eq!(h.deck(deck).track.as_ref().unwrap().name, expected);
+            assert_eq!(h.deck(deck).position_ms, positions[deck]);
+            assert_eq!(
+                h.deck(deck).track.as_ref().unwrap().key_suggestion,
+                Some(Key::Minor(5))
+            );
+        }
+    }
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn edited_tags_analyze_inflight_move_keeps_pad_edits_across_restart() {
     let (root, db, old) = fixture("analyze-inflight-cues", "flac");
     let mut h = Harness::new(db.clone());
