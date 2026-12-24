@@ -67,6 +67,8 @@ pub const SLIDER_LABEL_WIDTH: f32 = 60.0;
 /// load, D1).
 pub(crate) struct Loaded {
     track: u64,
+    /// Imported cues and loops, or why they could not be read.
+    cues: Result<Vec<oxidj_library::LibraryCue>, String>,
     /// `Ok(None)` = not analysed; `Err` = unreadable/stale row (reason shown).
     pub(crate) computed: Result<Option<WaveformPeaks>, String>,
     vendor: Result<Vec<VendorWaveform>, String>,
@@ -246,8 +248,13 @@ impl Loaded {
                 }),
             _ => Ok(None),
         };
+        let cues = catalog.ok_or_else(unavailable).and_then(|db| {
+            db.cues_for_locations(&[&item.track.path, &uri])
+                .map_err(|e| e.to_string())
+        });
         Loaded {
             track: id,
+            cues,
             computed,
             vendor,
             grid,
@@ -294,6 +301,16 @@ impl TrackWaveformPanel {
     ) -> Option<(f64, f32)> {
         let tempo = self.load(catalog, item).tempo.as_ref().ok()?.as_ref()?;
         Some((tempo.bpm, tempo.confidence))
+    }
+
+    /// Imported cues and loops of the selected `item`.
+    pub(crate) fn cues(
+        &mut self,
+        catalog: Option<&Catalog>,
+        item: &TrackDetails,
+    ) -> Result<&[oxidj_library::LibraryCue], &str> {
+        let cues = &self.load(catalog, item).cues;
+        cues.as_deref().map_err(String::as_str)
     }
 
     /// Waveform section for the selected `item`.

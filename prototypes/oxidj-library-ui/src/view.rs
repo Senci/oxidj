@@ -586,8 +586,8 @@ impl LibraryApp {
                 ui.separator();
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if let Some((label, done, total, live)) = progress {
-                    self.progress_row(ui, tokens, label, done, total, live);
+                if let Some((label, done, total, stop)) = progress {
+                    self.progress_row(ui, tokens, label, done, total, stop);
                     return;
                 }
                 if !self.notice.is_empty() && notice_width > ui.available_width() && notice_width <= full_width {
@@ -625,9 +625,12 @@ impl LibraryApp {
         label: &str,
         done: usize,
         total: usize,
-        live: bool,
+        stop: crate::imports::Stop,
     ) {
-        let text = if total > 0 {
+        use crate::imports::Stop;
+        let text = if stop == Stop::Requested {
+            "Stopping after the current file".to_owned()
+        } else if total > 0 {
             format!("{label} · {done}/{total}")
         } else {
             format!("{label}…")
@@ -648,7 +651,7 @@ impl LibraryApp {
             ui.painter().rect_filled(rect, 3.0, tokens.border);
             ui.painter().rect_filled(filled, 3.0, tokens.primary);
         }
-        if live && total > 0 && ui.button("Stop").clicked() {
+        if stop == Stop::Possible && ui.button("Stop").clicked() {
             self.cancel_job();
         }
     }
@@ -1322,10 +1325,10 @@ impl LibraryApp {
         }
     }
 
-    /// Display imported cue metadata verbatim from the catalog. Lookup follows
-    /// the same path/URI matching used by decks and is read-only.
+    /// Display imported cue metadata verbatim from the catalog. It is read once
+    /// per selected track and reload, with the same path/URI matching as decks.
     fn show_imported_cues(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         item: &TrackDetails,
         tokens: theme::ColorTokens,
@@ -1334,19 +1337,10 @@ impl LibraryApp {
             title: "Imported cues & loops",
         }
         .show(ui, tokens);
-        let cues = match self.catalog.as_ref() {
-            Ok(catalog) => {
-                let (uri, _) = oxidj_application::location_uri(&item.track.path);
-                match catalog.cues_for_locations(&[&item.track.path, &uri]) {
-                    Ok(cues) => cues,
-                    Err(error) => {
-                        ui.label(format!("Cue metadata unavailable: {error}"));
-                        return;
-                    }
-                }
-            }
-            Err(_) => {
-                ui.label("Cue metadata unavailable.");
+        let cues = match self.track_waveform.cues(self.catalog.as_ref().ok(), item) {
+            Ok(cues) => cues,
+            Err(error) => {
+                ui.label(format!("Cue metadata unavailable: {error}"));
                 return;
             }
         };

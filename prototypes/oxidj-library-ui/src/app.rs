@@ -593,6 +593,9 @@ impl LibraryApp {
     }
 
     pub(crate) fn handle_theme_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.keyboard_owner(ctx).is_some() {
+            return;
+        }
         let mode = ctx.input(|input| {
             if !input.modifiers.ctrl || !input.modifiers.alt {
                 return None;
@@ -615,6 +618,9 @@ impl LibraryApp {
     /// Ctrl+B navigation, Ctrl+I details, Ctrl+D decks (Ctrl+Alt is the
     /// theme chord, so it is left to [`Self::handle_theme_shortcuts`]).
     pub(crate) fn handle_panel_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.keyboard_owner(ctx).is_some() {
+            return;
+        }
         ctx.input_mut(|input| {
             if input.modifiers.alt {
                 return;

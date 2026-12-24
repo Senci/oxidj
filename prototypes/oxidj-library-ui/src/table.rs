@@ -301,9 +301,7 @@ impl LibraryApp {
         let focus = ctx.memory(|m| m.focused());
         let row_focus = self.table.focused.filter(|(id, _)| focus == Some(*id));
         if self.capture_preset.is_some()
-            || self.settings_ui.open
-            || self.dialog_open()
-            || egui::Popup::is_any_open(ctx)
+            || self.keyboard_owner(ctx).is_some()
             || (focus.is_some() && row_focus.is_none())
         {
             return None;

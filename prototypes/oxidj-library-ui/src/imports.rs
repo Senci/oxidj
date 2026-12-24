@@ -11,6 +11,15 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 /// Audio file types the library reads.
 const AUDIO: [&str; 6] = ["wav", "flac", "mp3", "aiff", "aif", "aifc"];
 
+/// Whether a running job can be stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stop {
+    Possible,
+    /// Asked to stop; the current file is finished first.
+    Requested,
+    Never,
+}
+
 /// Counters shared with a worker.
 #[derive(Default)]
 pub(crate) struct Progress {
@@ -175,31 +184,39 @@ impl LibraryApp {
             || self.pdb_job.is_some()
     }
 
-    /// Running work for the status bar: text, done, total, and whether it can
-    /// be cancelled.
-    pub(crate) fn progress(&self) -> Option<(&'static str, usize, usize, bool)> {
+    /// Running work for the status bar: text, done, total (0 while files are
+    /// still being counted), and whether it can be stopped.
+    pub(crate) fn progress(&self) -> Option<(&'static str, usize, usize, Stop)> {
+        let stop = |cancelled| {
+            if cancelled {
+                Stop::Requested
+            } else {
+                Stop::Possible
+            }
+        };
         let read = |p: &Progress| {
             (
                 p.done.load(Ordering::Relaxed),
                 p.total.load(Ordering::Relaxed),
-                !p.cancel.load(Ordering::Relaxed),
+                stop(p.cancel.load(Ordering::Relaxed)),
             )
         };
         if self.import_job.is_some() {
-            let (done, total, live) = read(&self.import_progress);
-            Some(("Adding music", done, total, live))
+            let (done, total, stop) = read(&self.import_progress);
+            let label = if total == 0 {
+                "Adding music · counting files"
+            } else {
+                "Adding music"
+            };
+            Some((label, done, total, stop))
         } else if let Some(job) = &self.waveform_job {
-            Some((
-                "Drawing waveforms",
-                job.completed(),
-                job.total(),
-                !job.cancelled(),
-            ))
+            let stop = stop(job.cancelled());
+            Some(("Drawing waveforms", job.completed(), job.total(), stop))
         } else if self.tempo_job.is_some() {
-            let (done, total, live) = read(&self.tempo_progress);
-            Some(("Analyzing tracks", done, total, live && total > 0))
+            let (done, total, stop) = read(&self.tempo_progress);
+            Some(("Analyzing tracks", done, total, stop))
         } else if self.pdb_job.is_some() {
-            Some(("Importing Rekordbox library", 0, 0, false))
+            Some(("Importing Rekordbox library", 0, 0, Stop::Never))
         } else {
             None
         }

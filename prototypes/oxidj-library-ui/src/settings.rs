@@ -898,6 +898,9 @@ impl LibraryApp {
     /// widget so a focused text field cannot swallow the chord.
     pub(crate) fn handle_settings_shortcuts(&mut self, ctx: &egui::Context) {
         let open = self.settings_ui.open;
+        if !open && self.window_owns_keyboard(ctx) {
+            return;
+        }
         let (toggle, escape) = ctx.input_mut(|input| {
             let toggle = input.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma);
             let escape =

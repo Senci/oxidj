@@ -1786,7 +1786,10 @@ impl LibraryApp {
         if self.capture_preset.is_some() {
             return;
         }
-        if !self.show_decks || self.settings_ui.open || ctx.memory(|m| m.focused()).is_some() {
+        if !self.show_decks
+            || self.keyboard_owner(ctx).is_some()
+            || ctx.memory(|m| m.focused()).is_some()
+        {
             return;
         }
         let is_tab = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Tab, modifiers, .. } if modifiers.is_none());
@@ -1800,8 +1803,9 @@ impl LibraryApp {
         raw.events.retain(|e| !is_tab(e));
     }
 
-    /// Deck keys (only with the decks shown and Settings closed). Section
-    /// toggles (Ctrl+Shift+1–4, 5 = crossfader) always work; the DJ keys only when no
+    /// Deck keys, only with the decks shown and no dialog or text field owning
+    /// the keyboard. Section toggles (Ctrl+Shift+1–4, 5 = crossfader) also work
+    /// while a button or slider is focused; the DJ keys only when no
     /// widget has keyboard focus, so focused controls keep Space/Enter.
     pub(crate) fn handle_deck_keys(&mut self, ctx: &egui::Context) {
         if std::mem::take(&mut self.decks.pending_tab) && self.show_decks {
@@ -1814,10 +1818,8 @@ impl LibraryApp {
         } else {
             [egui::Key::Q, egui::Key::P]
         };
-        let guarded = !self.show_decks
-            || self.settings_ui.open
-            || ctx.memory(|m| m.focused()).is_some()
-            || ctx.egui_wants_keyboard_input();
+        let owned = !self.show_decks || self.keyboard_owner(ctx).is_some();
+        let guarded = owned || ctx.memory(|m| m.focused()).is_some();
         for (d, key) in cue_keys.into_iter().enumerate() {
             if self.decks.decks[d].cue_held
                 && (guarded || ctx.input(|i| !i.key_down(key) || !i.focused))
@@ -1826,7 +1828,7 @@ impl LibraryApp {
                 self.decks.decks[d].cue_up();
             }
         }
-        if !self.show_decks || self.settings_ui.open {
+        if owned {
             return;
         }
         let chord = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
@@ -1851,7 +1853,7 @@ impl LibraryApp {
                 self.settings.crossfader = !self.settings.crossfader;
             }
         });
-        if ctx.memory(|m| m.focused()).is_some() || ctx.egui_wants_keyboard_input() {
+        if guarded {
             return;
         }
         let none = egui::Modifiers::NONE;

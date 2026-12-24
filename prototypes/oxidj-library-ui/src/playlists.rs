@@ -87,6 +87,12 @@ fn tracks(count: usize) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyboardOwner {
+    Dialog,
+    TextField,
+}
+
 /// Tracks waiting for "Remove?" to be confirmed.
 #[derive(Clone)]
 pub(crate) struct RemovePending {
@@ -149,7 +155,24 @@ impl LibraryApp {
             && (self.imported_root_guard.is_some() || self.imported_nested_guard.is_some())
     }
 
-    /// A dialog owns the keyboard.
+    /// Who takes key presses before the app's own shortcuts do. Every global
+    /// shortcut handler asks this one question.
+    pub(crate) fn keyboard_owner(&self, ctx: &egui::Context) -> Option<KeyboardOwner> {
+        if self.settings_ui.open || self.window_owns_keyboard(ctx) {
+            Some(KeyboardOwner::Dialog)
+        } else if ctx.text_edit_focused() {
+            Some(KeyboardOwner::TextField)
+        } else {
+            None
+        }
+    }
+
+    /// A dialog, the XML editor or an open menu; everything but Settings.
+    pub(crate) fn window_owns_keyboard(&self, ctx: &egui::Context) -> bool {
+        self.dialog_open() || self.show_xml_preview || egui::Popup::is_any_open(ctx)
+    }
+
+    /// One of the library's own dialogs is open.
     pub(crate) fn dialog_open(&self) -> bool {
         self.catalog_append_pending.is_some()
             || self.catalog_create_pending.is_some()

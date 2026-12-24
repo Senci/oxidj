@@ -602,6 +602,207 @@ fn running_analysis_shows_progress_and_stops_on_request() {
 }
 
 #[test]
+fn an_import_can_be_stopped_before_its_first_file_is_done() {
+    let (root, db) = library("v28-stop-import");
+    let mut shell = Shell::new(&db, 800.0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    // The first frame of the job: files are still being counted.
+    shell.app.import_job = Some(rx);
+    shell.app.import_progress = Default::default();
+    let out = shell.frame(vec![], Default::default());
+    let counting = "Adding music · counting files…";
+    assert!(texts(&out).iter().any(|(t, _)| t == counting));
+    let stop = find(&nodes(&out), "Stop").2;
+    assert!(stop.height() >= 24.0 && shell.app.shell.status.unwrap().contains_rect(stop));
+    let out = shell.click(stop.center());
+    assert!(!has(&out, "Stop"));
+    let stopping = "Stopping after the current file";
+    assert!(texts(&out).iter().any(|(t, _)| t == stopping));
+    drop(tx);
+    shell.app.import_job = None;
+    // For real: stopped before anything was read, nothing was changed.
+    let before = shell.app.tracks.len();
+    shell.app.import_root = root.join("audio").display().to_string();
+    shell.app.import();
+    shell.app.cancel_job();
+    wait_import(&mut shell);
+    assert_eq!(shell.app.tracks.len(), before, "{}", shell.app.notice);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Panels, theme, deck sections, zoom, playing decks and the selection.
+fn shortcut_state(shell: &Shell) -> String {
+    let app = &shell.app;
+    format!(
+        "{:?}",
+        (
+            [app.show_nav, app.show_details, app.show_decks],
+            app.theme,
+            (app.settings.sections, app.settings.crossfader),
+            app.settings.zoom_bars,
+            [0, 1].map(|d| (app.decks.decks[d].playing, deck_name(shell, d))),
+            (app.decks.active, app.selection()),
+            (
+                app.picker.is_some(),
+                app.show_shortcuts,
+                app.settings_ui.open
+            ),
+        )
+    )
+}
+
+#[test]
+fn shortcuts_stay_quiet_while_a_dialog_menu_or_text_field_has_the_keyboard() {
+    use egui::Key;
+    let (root, db) = library("v28-shortcut-owner");
+    let mut shell = Shell::new(&db, 1440.0);
+    plain(&mut shell, Key::ArrowDown);
+    plain(&mut shell, Key::Enter);
+    let chord = CTRL | SHIFT;
+    let keys = [
+        (Key::B, CTRL),
+        (Key::I, CTRL),
+        (Key::D, CTRL),
+        (Key::Num2, CTRL | ALT),
+        (Key::Num1, chord),
+        (Key::Num4, chord),
+        (Key::Num5, chord),
+        (Key::O, CTRL),
+        (Key::F1, Default::default()),
+    ];
+    let quiet = |shell: &mut Shell, name: &str, more: &[(Key, egui::Modifiers)]| {
+        let before = shortcut_state(shell);
+        for &(key, modifiers) in keys.iter().chain(more) {
+            press(shell, key, modifiers);
+            assert_eq!(shortcut_state(shell), before, "{name}: {key:?}");
+        }
+    };
+    // DJ keys would also type into a name field, so only the modal cases
+    // without one get them.
+    let dj = [
+        (Key::Q, Default::default()),
+        (Key::Num1, Default::default()),
+    ];
+    let comma = [(Key::Comma, CTRL)];
+    shell.app.open_import_dialog();
+    shell.settle();
+    quiet(&mut shell, "Add music", &comma);
+    shell.app.picker = None;
+    shell.settle();
+    shell.app.select_playlist(vec![0, 0]);
+    plain(&mut shell, Key::Home);
+    shell.app.open_rename_dialog();
+    shell.settle();
+    quiet(&mut shell, "Rename", &comma);
+    shell.app.catalog_rename_open = false;
+    shell.settle();
+    shell.app.open_remove_dialog();
+    shell.settle();
+    quiet(&mut shell, "Remove", &[comma[0], dj[0], dj[1]]);
+    shell.app.catalog_remove_pending = None;
+    let xml = root.join("empty.xml");
+    std::fs::write(&xml, "<DJ_PLAYLISTS/>").unwrap();
+    shell.app.xml_path = xml.display().to_string();
+    shell.app.preview_xml();
+    shell.settle();
+    quiet(&mut shell, "XML editor", &[comma[0], dj[0], dj[1]]);
+    shell.app.show_xml_preview = false;
+    let menu = shell.app.shell.more.unwrap().center();
+    shell.click(menu);
+    quiet(&mut shell, "Main menu", &[comma[0], dj[0], dj[1]]);
+    shell.click(menu);
+    press(&mut shell, Key::F, CTRL);
+    assert!(shell.ctx.text_edit_focused());
+    quiet(&mut shell, "Search", &[]);
+    // Find stays available from any text field, and Escape gives the keys back.
+    press(&mut shell, Key::F, CTRL);
+    assert!(shell.ctx.text_edit_focused());
+    plain(&mut shell, Key::Escape);
+    let before = shell.app.show_nav;
+    press(&mut shell, Key::B, CTRL);
+    assert_ne!(shell.app.show_nav, before);
+    // A cue held when a dialog opens is still released.
+    let cue = key_event(Key::Q, true);
+    shell.frame(vec![cue], Default::default());
+    assert!(shell.app.decks.decks[0].cue_held);
+    shell.app.open_import_dialog();
+    shell.frame(vec![], Default::default());
+    assert!(!shell.app.decks.decks[0].cue_held);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn idle_frames_with_a_selected_track_do_not_read_the_catalog() {
+    for device in [false, true] {
+        let (root, db) = catalog_root("v28-idle-reads");
+        let file = root.join("audio/tone-a.wav").display().to_string();
+        // A device export stores paths from its own root.
+        let location = if device {
+            let folder = root.join("usb/Contents");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::copy(&file, folder.join("tone-u.wav")).unwrap();
+            "/Contents/tone-u.wav".to_owned()
+        } else {
+            oxidj_application::location_uri(&file).0
+        };
+        let mut catalog = Catalog::open(&db).unwrap();
+        catalog.import_audio_directory(root.join("usb")).unwrap();
+        catalog
+            .import_library(&LibrarySnapshot {
+                tracks: vec![LibraryTrack {
+                    title: "Song".into(),
+                    location,
+                    cues: vec![LibraryCue {
+                        hot_cue: Some(1),
+                        start_ms: 100,
+                        end_ms: None,
+                        name: "Drop".into(),
+                        colour: None,
+                    }],
+                    ..Default::default()
+                }],
+                roots: vec![],
+            })
+            .unwrap();
+        drop(catalog);
+        let mut shell = Shell::new(&db, 1440.0);
+        let row = text_rect(&mut shell, "Song").center();
+        shell.click(row);
+        plain(&mut shell, egui::Key::A);
+        assert!(shell.app.decks.decks[0].track.is_some());
+        let shown = texts(&shell.settle());
+        assert!(shown.iter().any(|(t, _)| t == "Drop"), "device={device}");
+        // Any read now fails: every table is gone under its name.
+        let other = rusqlite::Connection::open(&db).unwrap();
+        let mut list = other
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .unwrap();
+        let tables: Vec<String> = list
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        drop(list);
+        for table in &tables {
+            let sql = format!("ALTER TABLE \"{table}\" RENAME TO \"{table}_gone\"");
+            other.execute(&sql, []).unwrap();
+        }
+        for _ in 0..5 {
+            assert_eq!(texts(&shell.settle()), shown, "device={device}");
+        }
+        // The check itself works: a reload does read, and says it failed.
+        shell.app.reload();
+        assert!(shell.app.load_error.is_some());
+        drop(shell);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn shortcut_overview_opens_with_f1_and_fits_the_smallest_window() {
     let (root, db) = library("v28-help");
     let mut shell = Shell::new(&db, 800.0);

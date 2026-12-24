@@ -240,25 +240,27 @@ impl LibraryApp {
     /// Ctrl+O, Ctrl+F, Ctrl+Z, F1 and F5.
     pub(crate) fn handle_library_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
-        if self.settings_ui.open || self.dialog_open() {
+        let owner = self.keyboard_owner(ctx);
+        if owner == Some(crate::playlists::KeyboardOwner::Dialog) {
             return;
         }
-        let typing = ctx.egui_wants_keyboard_input();
-        let (add, find, undo, help, reload) = ctx.input_mut(|i| {
+        // Find works everywhere; the other keys belong to a focused text field.
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            self.focus_search = true;
+        }
+        if owner.is_some() {
+            return;
+        }
+        let (add, undo, help, reload) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::O),
-                i.consume_key(Modifiers::COMMAND, Key::F),
-                // A text field keeps its own undo.
-                !typing && i.consume_key(Modifiers::COMMAND, Key::Z),
+                i.consume_key(Modifiers::COMMAND, Key::Z),
                 i.consume_key(Modifiers::NONE, Key::F1),
                 i.consume_key(Modifiers::NONE, Key::F5),
             )
         });
         if add && !self.busy() {
             self.open_import_dialog();
-        }
-        if find {
-            self.focus_search = true;
         }
         if undo {
             self.undo_playlist_edit();

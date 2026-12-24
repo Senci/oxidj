@@ -553,12 +553,12 @@ impl Catalog {
         let root = std::fs::canonicalize(input_root).unwrap_or_else(|_| input_root.to_path_buf());
         let mut paths = Vec::new();
         let mut complete = true;
-        collect_regular_files(&root, &mut paths, &mut complete);
+        collect_regular_files(&root, &mut paths, &mut complete, cancel);
         paths.sort();
         let total = paths.len();
         let mut report = ImportReport {
-            complete,
-            cancelled: false,
+            complete: complete && !cancel.load(Ordering::Relaxed),
+            cancelled: cancel.load(Ordering::Relaxed),
             outcomes: Vec::new(),
         };
         let mut seen = std::collections::HashSet::new();
@@ -1853,7 +1853,12 @@ fn hex_digest(digest: &[u8; 32]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn collect_regular_files(root: &Path, paths: &mut Vec<PathBuf>, complete: &mut bool) {
+fn collect_regular_files(
+    root: &Path,
+    paths: &mut Vec<PathBuf>,
+    complete: &mut bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) {
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
         Err(_) => {
@@ -1862,6 +1867,10 @@ fn collect_regular_files(root: &Path, paths: &mut Vec<PathBuf>, complete: &mut b
         }
     };
     for entry in entries {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            *complete = false;
+            return;
+        }
         let entry = match entry {
             Ok(entry) => entry,
             Err(_) => {
@@ -1880,7 +1889,7 @@ fn collect_regular_files(root: &Path, paths: &mut Vec<PathBuf>, complete: &mut b
             continue;
         }
         if file_type.is_dir() {
-            collect_regular_files(&entry.path(), paths, complete);
+            collect_regular_files(&entry.path(), paths, complete, cancel);
         } else if file_type.is_file() {
             paths.push(entry.path());
         }
