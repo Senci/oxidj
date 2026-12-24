@@ -219,23 +219,24 @@ mod tests {
             .import_audio_directory(audio.to_str().unwrap())
             .unwrap();
         assert_eq!(report.outcomes[0].status, ImportStatus::Imported);
-        let id = catalog.list_tracks().unwrap()[0].id.as_u64();
+        let before = catalog.list_tracks().unwrap().remove(0);
+        let id = before.id.as_u64();
         std::fs::write(&source, b"source changed").unwrap();
         drop(catalog);
-        let job = Job::start(db, vec![id]).unwrap();
+        let job = Job::start(db.clone(), vec![id]).unwrap();
         let start = Instant::now();
         loop {
             if let Some(result) = job.poll() {
                 let results = result.unwrap();
                 assert_eq!(results.len(), 1);
-                assert!(
-                    results[0]
-                        .1
-                        .as_ref()
-                        .unwrap_err()
-                        .contains("no longer matches"),
-                    "{results:?}"
+                // Source reconciliation attempts decoding before any identity write.
+                assert_eq!(
+                    results[0].1.as_ref().unwrap_err(),
+                    "corrupt or truncated audio"
                 );
+                let unchanged = Catalog::open_read_only(&db).unwrap();
+                assert_eq!(unchanged.read_track(before.id).unwrap().unwrap(), before);
+                assert!(unchanged.read_waveform(before.id).unwrap().is_none());
                 break;
             }
             assert!(
