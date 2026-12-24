@@ -361,7 +361,7 @@ impl LibraryApp {
                     edit_color(ui, "Surface", &mut self.custom_tokens.surface);
                     edit_color(ui, "Text", &mut self.custom_tokens.text);
                     edit_color(ui, "Muted text", &mut self.custom_tokens.muted_text);
-                    self.show_palette_fields(ui, tokens.error);
+                    self.show_palette_fields(ui, theme::ink(tokens.error, tokens));
                 });
             self.show_theme_editor = editor_open;
         }
@@ -572,7 +572,11 @@ impl LibraryApp {
                 #[cfg(test)]
                 let (status, metrics) = ui.ctx().data(|data| data.get_temp::<(String, String)>(egui::Id::unique("test-audio-status")))
                     .map_or((status.clone(), metrics.clone()), |(status, metrics)| (status, Some(metrics)));
-                let colour = if ok { tokens.muted_text } else { tokens.warning };
+                let colour = if ok {
+                    tokens.muted_text
+                } else {
+                    theme::ink(tokens.warning, tokens)
+                };
                 if let Some(metrics) = metrics {
                     ui.label(muted(metrics)).on_hover_text("Latency reported by the output host; peak DSP is the worst callback load since the stream opened.");
                     ui.separator();

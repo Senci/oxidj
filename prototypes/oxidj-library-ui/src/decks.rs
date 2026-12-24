@@ -2165,6 +2165,12 @@ impl LibraryApp {
         let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         layout.area = Some(area);
         let colours = [0, 1].map(|d| deck_colours(self.settings.deck_palette, d, tokens));
+        // Muted text sits on the tinted deck plates here, not on the panel.
+        let plates = colours.map(|c| tokens.background.blend(c.wash));
+        let tokens = ColorTokens {
+            muted_text: crate::theme::ink_over(tokens.muted_text, &plates, tokens),
+            ..tokens
+        };
         let mut y = area.top();
         let take = |h: f32, y: &mut f32| {
             let r = Rect::from_min_size(pos2(area.left(), *y), vec2(width, h));
@@ -2756,6 +2762,16 @@ impl LibraryApp {
             );
             let cue_r = play_r.translate(vec2(0.0, -(cp_h + 3.0)));
             let loops_y = cue_r.top() - 3.0 - LOOP_H;
+            // Beside a tall mixer the row has room above the controls even
+            // where the cover does not fit next to them.
+            let room =
+                Rect::from_min_max(pos2(x, top + META_H + 8.0), pos2(body_right, loops_y - 8.0));
+            let side = room.width().min(room.height());
+            if self.settings.show_artwork && deck.track.is_some() && !show_cover && side >= 64.0 {
+                let slot = Rect::from_min_size(room.min, vec2(side, side));
+                crate::artwork::paint_cover(&painter, slot, &deck.art, c, &tokens);
+                layout.artwork[d] = Some(slot);
+            }
             let at_cue = loaded
                 && (deck.previewing
                     || (!deck.playing && (deck.position_ms - deck.cue_ms).abs() < 1.0));

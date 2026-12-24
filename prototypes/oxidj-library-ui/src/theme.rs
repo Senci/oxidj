@@ -77,10 +77,12 @@ pub fn small_mono() -> egui::FontId {
 pub fn ink_on(fill: Color32) -> Color32 {
     let contrast = |c| crate::decks::contrast(c, fill);
     let dark = Color32::from_rgb(0x10, 0x10, 0x18);
-    if contrast(dark) >= contrast(Color32::WHITE) {
+    if contrast(dark) >= 4.5 {
         dark
-    } else {
+    } else if contrast(Color32::WHITE) >= contrast(Color32::BLACK) {
         Color32::WHITE
+    } else {
+        Color32::BLACK
     }
 }
 
@@ -88,8 +90,13 @@ pub fn ink_on(fill: Color32) -> Color32 {
 /// 4.5:1 on both panel fills. Status colours are tuned as accents, and some
 /// palettes put them near 3.8:1.
 pub fn ink(color: Color32, t: ColorTokens) -> Color32 {
+    ink_over(color, &[t.background, t.surface], t)
+}
+
+/// Like [`ink`], on the given fills.
+pub fn ink_over(color: Color32, fills: &[Color32], t: ColorTokens) -> Color32 {
     let reads = |c: Color32| {
-        [t.background, t.surface]
+        fills
             .iter()
             .all(|fill| crate::decks::contrast(c, *fill) >= 4.5)
     };

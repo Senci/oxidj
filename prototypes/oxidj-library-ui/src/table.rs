@@ -29,7 +29,7 @@ const CELL_INSET: f32 = 6.0;
 
 #[path = "table_columns.rs"]
 mod table_columns;
-use table_columns::{column_dropdown, column_header, fit_column_values};
+use table_columns::{column_dropdown, column_header, columns_reserve, fit_column_values};
 
 /// Everything the visible order depends on.
 #[derive(Clone, PartialEq, Default)]
@@ -333,8 +333,8 @@ impl LibraryApp {
                 (Key::ArrowDown, 1),
                 (Key::PageUp, -page),
                 (Key::PageDown, page),
-                (Key::Home, -(order.len() as isize)),
-                (Key::End, order.len() as isize),
+                (Key::Home, isize::MIN / 2),
+                (Key::End, isize::MAX / 2),
             ] {
                 if i.consume_key(Modifiers::SHIFT, key) {
                     return (Some(step), true, None);
@@ -347,7 +347,7 @@ impl LibraryApp {
             (None, false, enter.then_some(Action::LoadFree))
         });
         if order.is_empty() {
-            return None;
+            return action.filter(|a| *a == Action::Rename);
         }
         match step {
             Some(0) => {
@@ -357,7 +357,9 @@ impl LibraryApp {
             Some(step) => {
                 let next = match at {
                     Some(at) => at.saturating_add_signed(step).min(order.len() - 1),
-                    None if step < 0 => order.len() - 1,
+                    // Up from nowhere starts at the end; Home never does.
+                    None if step < 0 && step > isize::MIN / 2 => order.len() - 1,
+                    None if step > 1 => (step as usize).min(order.len() - 1),
                     None => 0,
                 };
                 let how = if extend { Pick::Range } else { Pick::Only };
@@ -434,8 +436,8 @@ impl LibraryApp {
             .filter(|&&i| columns.visible[i as usize])
             .map(|&i| f32::from(columns.widths[i as usize]))
             .sum::<f32>();
-        // 100 px keep the last column clear of the Columns button.
-        let width = (width + 100.0).max(ui.available_width());
+        // The last column scrolls clear of the Columns button.
+        let width = (width + columns_reserve(table.width())).max(ui.available_width());
         let mut sort_by = None;
         let mut clicked = None;
         let mut focused = None;
@@ -775,6 +777,7 @@ fn track_row(
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &row.title));
     crate::components::row_plate(ui.painter(), &response, selected, look.striped, tokens);
     let missing = row.availability == Some(TrackAvailability::Missing);
+    let mut cut = false;
     let mut x = rect.left();
     for column in columns.order.map(usize::from) {
         if !columns.visible[column] {
@@ -841,22 +844,28 @@ fn track_row(
             (right - left).max(0.0),
             egui::TextStyle::Body,
         );
+        cut |= column == 0 && galley.elided;
         if RIGHT_ALIGNED.contains(&column) {
             left = right - galley.size().x;
         }
         let pos = egui::pos2(left, cell.center().y - galley.size().y / 2.0);
         painter.galley(pos, galley, color);
     }
-    let decks: Vec<&str> = (0..2)
-        .filter(|&d| look.on_decks[d])
-        .map(|d| crate::decks::DECKS[d])
-        .collect();
-    let mut tip = row.cell(10);
-    if !decks.is_empty() {
-        tip += &format!(" · on deck {}", decks.join(" and "));
+    // A tooltip over the list hides the rows below it, so it only comes with
+    // something to explain: a cut title, a missing file or a computed BPM.
+    let mut tip = vec![];
+    if cut {
+        tip.push(row.title.clone());
+    }
+    if missing {
+        tip.push(format!("File not found: {}", row.path));
     }
     if row.computed {
-        tip += " · ~ BPM estimated by OxiDJ";
+        tip.push("~ BPM estimated by OxiDJ".into());
     }
-    response.on_hover_text(format!("{tip} · {}", row.path))
+    if tip.is_empty() {
+        response
+    } else {
+        response.on_hover_text(tip.join("\n"))
+    }
 }

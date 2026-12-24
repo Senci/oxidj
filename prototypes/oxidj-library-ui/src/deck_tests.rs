@@ -1101,7 +1101,19 @@ fn node(out: &Frame, name: &str) -> accesskit::Node {
 fn rotary_drag(h: &mut Harness, name: &str, angles: &[f32]) {
     let out = h.settle();
     let b = node(&out, name).bounds().unwrap();
-    let center = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    // The hit area includes the label, above or below the knob itself.
+    let label = crate::mixer_view::KNOB_LABEL_H / 2.0;
+    let shift = if !name.starts_with("Deck") {
+        0.0 // master and cue knobs sit in the toolbar, label beside them
+    } else if h.app.settings.mixer.knobs_outside {
+        label
+    } else {
+        -label
+    };
+    let center = egui::pos2(
+        ((b.x0 + b.x1) / 2.0) as f32,
+        ((b.y0 + b.y1) / 2.0) as f32 + shift,
+    );
     let point = |degrees: f32| {
         let a = degrees.to_radians();
         center + egui::vec2(a.cos(), a.sin()) * 10.0
@@ -4047,13 +4059,13 @@ fn mixer_keeps_usable_non_overlapping_controls_at_narrow_windows() {
             let out = h.settle();
             let c = at(&out, &format!("Deck {letter} volume"));
             // Vertical fader: drag up for unity, down for closed.
-            h.drag(c, c - egui::vec2(0.0, 200.0));
+            h.drag(c, c - egui::vec2(0.0, 260.0));
             assert_eq!(
                 h.deck(d).volume.0,
                 1.0,
                 "{w}x{ht}: deck {letter} fader dragged up = unity"
             );
-            h.drag(c, c + egui::vec2(0.0, 200.0));
+            h.drag(c, c + egui::vec2(0.0, 260.0));
             assert_eq!(
                 h.deck(d).volume.0,
                 0.0,
@@ -5418,8 +5430,11 @@ fn mixer_v2_default_outside_knobs_full_height_faders_and_crossfader_line() {
             "{size:?}: separator line above the crossfader"
         );
         let t = texts(&out);
-        let label = t.iter().find(|(s, _)| s == "CROSSFADER").expect("label").1;
-        assert!(label.top() > line.unwrap() && label.bottom() < xf.top());
+        // The show/hide toggle sits beside the rail (v28; it had its own row
+        // with a caption, and both were 14 px high).
+        let toggle = l.crossfader_toggle.unwrap();
+        assert!(toggle.top() > line.unwrap() && toggle.right() < xf.left());
+        assert!(toggle.width() >= 24.0 && toggle.height() >= 24.0);
         let end = |s: &str| {
             t.iter()
                 .find(|(x, r)| x == s && r.center().y > xf.top() && r.center().y < xf.bottom())
@@ -5524,7 +5539,7 @@ fn mixer_v2_width_is_a_share_of_the_screen() {
     use crate::settings::{MixerDensity, MixerPrefs};
     let (root, mut h) = fresh("mixv2w", 5.0);
     for (density, share) in [
-        (MixerDensity::Ultra, 0.095),
+        (MixerDensity::Ultra, 0.095_f32),
         (MixerDensity::Compact, 0.11),
         (MixerDensity::Roomy, 0.14),
     ] {
@@ -5538,6 +5553,8 @@ fn mixer_v2_width_is_a_share_of_the_screen() {
             let block = l.trim[1].unwrap().right() - l.trim[0].unwrap().left()
                 + 2.0 * crate::mixer_view::INSET;
             let got = block / width;
+            // v28: never narrower than six 24 px assign buttons.
+            let share = share.max(160.0 / width);
             assert!(
                 (got - share).abs() < 0.003,
                 "{density:?} at {width}: {got:.4} vs {share}"

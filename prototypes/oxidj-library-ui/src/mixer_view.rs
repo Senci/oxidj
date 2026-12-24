@@ -534,7 +534,7 @@ pub(crate) fn mixer_vertical_fader(
     painter.rect_filled(thumb_r, crate::theme::RADIUS, fill);
     painter.rect_stroke(
         thumb_r,
-        3.0,
+        crate::theme::RADIUS,
         Stroke::new(
             1.5_f32,
             if response.has_focus() {
@@ -689,7 +689,7 @@ pub(crate) fn mixer_horizontal_fader(
     painter.rect_filled(thumb_r, crate::theme::RADIUS, fill);
     painter.rect_stroke(
         thumb_r,
-        3.0,
+        crate::theme::RADIUS,
         Stroke::new(
             1.5_f32,
             if response.has_focus() {
@@ -775,7 +775,9 @@ enum KnobShape {
 }
 
 /// Label height of an above/below-labelled knob.
-pub(crate) const KNOB_LABEL_H: f32 = 10.0;
+/// Text of the knob labels: one word in a 34 px column.
+const KNOB_TEXT: f32 = 10.0;
+pub(crate) const KNOB_LABEL_H: f32 = 12.0;
 
 #[allow(clippy::too_many_arguments)]
 fn mixer_rotary_styled(
@@ -815,7 +817,7 @@ fn mixer_rotary_styled(
         LabelAt::Above | LabelAt::Below => {
             let g = ui.painter().layout_no_wrap(
                 label.to_owned(),
-                FontId::proportional(9.0),
+                FontId::proportional(KNOB_TEXT),
                 tokens.muted_text,
             );
             let (label_y, rect) = if label_at == LabelAt::Above {
@@ -840,8 +842,13 @@ fn mixer_rotary_styled(
             rect
         }
     };
+    // The label belongs to the knob: it makes small knobs a full-size target.
+    let hit = match label_at {
+        LabelAt::Above | LabelAt::Below => cell,
+        LabelAt::Left | LabelAt::None => rect,
+    };
     let id = ui.scope_id().with(("mixer-rotary", name));
-    let mut response = ui.interact(rect, id, Sense::click_and_drag());
+    let mut response = ui.interact(hit, id, Sense::click_and_drag());
     if response.clicked() {
         response.request_focus();
     }
@@ -950,7 +957,7 @@ fn mixer_rotary_styled(
         painter.rect_filled(body, crate::theme::RADIUS, fill);
         painter.rect_stroke(
             body,
-            3.0,
+            crate::theme::RADIUS,
             Stroke::new(
                 if response.has_focus() {
                     2.0_f32
@@ -1189,11 +1196,11 @@ const STRIP_H: f32 = 38.0;
 /// Narrowest strip: three knobs and two short meters.
 const STRIP_MIN_W: f32 = 190.0;
 /// Knob diameter-giving height of a top-bar knob (toolbar row is 24 px).
-const BAR_KNOB: f32 = 22.0;
+const BAR_KNOB: f32 = 24.0;
 /// Crossfader area: separator, label row, slider row, assign row.
-const XF_H: f32 = 1.0 + 3.0 + 14.0 + 2.0 + 14.0 + 2.0 + 14.0;
+const XF_H: f32 = 4.0 + 2.0 * crate::theme::CONTROL_HEIGHT + 2.0;
 /// Narrowest mixer block (screen share is clamped to this on tiny windows).
-const MIN_MIXER_W: f32 = 120.0;
+const MIN_MIXER_W: f32 = 160.0;
 /// Optional input-selector and A/B label rows.
 const SEL_H: f32 = 13.0;
 const AB_H: f32 = 14.0;
@@ -1202,7 +1209,7 @@ const OPT_GAP: f32 = 2.0;
 const EQ_GAP: f32 = 6.0;
 const ITEM_GAP: f32 = 1.0;
 /// Headphone-cue icon button.
-const HP_S: f32 = 18.0;
+const HP_S: f32 = 24.0;
 /// Least fader height of the knobs-above configuration.
 const FADER_ABOVE_MIN: f32 = 64.0;
 
@@ -1356,7 +1363,7 @@ impl LibraryApp {
         let stack = stack_h(prefs);
         let (geo, meters) = if prefs.knobs_outside {
             let g = 3.0;
-            let fw = (0.14 * bw).clamp(14.0, 28.0);
+            let fw = (0.14 * bw).clamp(24.0, 28.0);
             let mt = (0.07 * bw).clamp(7.0, 14.0);
             let cw = (bw - 4.0 * g - 2.0 * fw - 2.0 * mt - 2.0) / 2.0;
             let col = |x: f32, w: f32| Rect::from_min_size(pos2(x, ca.top()), vec2(w, ch_h));
@@ -1389,7 +1396,7 @@ impl LibraryApp {
             )
         } else {
             let hw = bw / 2.0;
-            let fw = (0.16 * bw).clamp(16.0, 30.0);
+            let fw = (0.16 * bw).clamp(24.0, 30.0);
             let mt = (0.07 * bw).clamp(7.0, 14.0);
             let strip = |axis: f32| {
                 let fader_top = ca.top() + stack + 4.0;
@@ -1473,7 +1480,7 @@ impl LibraryApp {
             );
             let g = p.layout_no_wrap(
                 "LINE ▾".into(),
-                FontId::proportional(8.5),
+                FontId::proportional(KNOB_TEXT),
                 tokens.muted_text,
             );
             p.galley(r.center() - g.size() / 2.0, g, tokens.muted_text);
@@ -1822,8 +1829,8 @@ impl LibraryApp {
         self.shell.monitor = Some(rects);
     }
 
-    /// Below the faders, under a separator line: show/hide toggle and the
-    /// CROSSFADER label, the A <-> B rail, and the per-channel assign buttons.
+    /// Below the faders, under a separator line: the show/hide toggle beside
+    /// the A <-> B rail, then the per-channel assign buttons.
     fn crossfader_area(
         &mut self,
         ui: &mut Ui,
@@ -1836,14 +1843,13 @@ impl LibraryApp {
             Stroke::new(1.0_f32, tokens.border),
         );
         let on = self.settings.crossfader;
-        let label_row =
-            Rect::from_min_size(pos2(xf.left(), xf.top() + 4.0), vec2(xf.width(), 14.0));
-        let rail_row = Rect::from_min_size(
-            pos2(xf.left(), label_row.bottom() + 2.0),
-            vec2(xf.width(), 14.0),
+        let row = crate::theme::CONTROL_HEIGHT;
+        let icon_r = Rect::from_min_size(pos2(xf.left(), xf.top() + 4.0), vec2(ICON_W, row));
+        let rail_row = Rect::from_min_max(
+            pos2(icon_r.right() + 2.0, icon_r.top()),
+            pos2(xf.right(), icon_r.bottom()),
         );
         let assign_y = rail_row.bottom() + 2.0;
-        let icon_r = Rect::from_min_size(label_row.min, vec2(ICON_W - 6.0, 14.0));
         let response = ui.interact(
             icon_r,
             ui.scope_id().with("crossfader-toggle"),
@@ -1859,7 +1865,7 @@ impl LibraryApp {
         if response.has_focus() {
             painter.rect_stroke(
                 icon_r,
-                3.0,
+                crate::theme::RADIUS,
                 Stroke::new(2.0_f32, tokens.focus),
                 egui::StrokeKind::Inside,
             );
@@ -1895,19 +1901,6 @@ impl LibraryApp {
             self.settings.crossfader = !on;
         }
         layout.crossfader_toggle = Some(icon_r);
-        let g = ui.painter().layout_no_wrap(
-            "CROSSFADER".into(),
-            FontId::monospace(9.0),
-            tokens.muted_text,
-        );
-        ui.painter().galley(
-            pos2(
-                label_row.center().x - g.size().x / 2.0,
-                label_row.center().y - g.size().y / 2.0,
-            ),
-            g,
-            tokens.muted_text,
-        );
         let cy = rail_row.center().y;
         if on {
             let letters = |painter: &egui::Painter, text: &str, x: f32| {
@@ -1941,15 +1934,15 @@ impl LibraryApp {
             let mid = slider_r.center().x;
             ui.painter().add(Shape::line_segment(
                 [
-                    pos2(mid, rail_row.top() + 1.0),
-                    pos2(mid, rail_row.top() + 4.0),
+                    pos2(mid, rail_row.top() + 2.0),
+                    pos2(mid, rail_row.top() + 5.0),
                 ],
                 Stroke::new(1.0_f32, tokens.muted_text),
             ));
             layout.crossfader = Some(slider_r);
         } else {
             let g = ui.painter().layout_no_wrap(
-                "hidden · out of the path".into(),
+                "Crossfader off".into(),
                 crate::theme::small_font(),
                 tokens.muted_text,
             );
@@ -1964,8 +1957,8 @@ impl LibraryApp {
         }
         // Assign A / THRU / B per channel (THRU shown as T: the cells are narrow).
         let crossfader_on = self.decks.crossfader_on;
-        let half = (xf.width() - SPLIT) / 2.0;
-        let btn_w = ((half - 4.0) / 3.0).max(8.0);
+        let half = (xf.width() - 4.0) / 2.0;
+        let btn_w = (half - 2.0) / 3.0;
         for d in 0..2 {
             let letter = DECKS[d];
             let gx = if d == 0 { xf.left() } else { xf.right() - half };
@@ -1980,8 +1973,8 @@ impl LibraryApp {
             .enumerate()
             {
                 let r = Rect::from_min_size(
-                    pos2(gx + k as f32 * (btn_w + 2.0), assign_y),
-                    vec2(btn_w, 14.0),
+                    pos2(gx + k as f32 * (btn_w + 1.0), assign_y),
+                    vec2(btn_w, row),
                 );
                 rects[k] = r;
                 let name = format!("Deck {letter} crossfader assign {word}");

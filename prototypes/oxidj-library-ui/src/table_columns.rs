@@ -21,6 +21,18 @@ fn column_options(ui: &mut egui::Ui, columns: &mut crate::settings::TableColumns
     fit
 }
 
+/// Narrower tables show the Columns button as its arrow alone.
+pub(super) const COLUMNS_WORD_WIDTH: f32 = 560.0;
+
+/// Room the Columns button takes at the right end of the header.
+pub(super) fn columns_reserve(viewport: f32) -> f32 {
+    if viewport >= COLUMNS_WORD_WIDTH {
+        100.0
+    } else {
+        32.0
+    }
+}
+
 pub(super) fn column_dropdown(
     ui: &mut egui::Ui,
     columns: &mut crate::settings::TableColumns,
@@ -29,9 +41,11 @@ pub(super) fn column_dropdown(
 ) {
     // Keep the existing header band and the parent's keyboard focus scope.
     // A child layout here would steal a row or isolate the menu from Tab.
+    let wide = viewport.width() >= COLUMNS_WORD_WIDTH;
+    let width = if wide { 96.0 } else { 28.0 };
     let rect = egui::Rect::from_min_size(
-        egui::pos2(viewport.right() - 96.0, viewport.top()),
-        egui::vec2(96.0, theme::HEADER_HEIGHT),
+        egui::pos2(viewport.right() - width, viewport.top()),
+        egui::vec2(width, theme::HEADER_HEIGHT),
     );
     let response = ui.interact(
         rect,
@@ -49,14 +63,19 @@ pub(super) fn column_dropdown(
             egui::StrokeKind::Inside,
         );
     }
-    ui.painter().text(
-        rect.center() - egui::vec2(7.0, 0.0),
-        egui::Align2::CENTER_CENTER,
-        "Columns",
-        egui::TextStyle::Button.resolve(ui.style()),
-        visuals.text_color(),
+    if wide {
+        ui.painter().text(
+            rect.center() - egui::vec2(7.0, 0.0),
+            egui::Align2::CENTER_CENTER,
+            "Columns",
+            egui::TextStyle::Button.resolve(ui.style()),
+            visuals.text_color(),
+        );
+    }
+    let c = egui::pos2(
+        rect.right() - if wide { 12.0 } else { 14.0 },
+        rect.center().y,
     );
-    let c = egui::pos2(rect.right() - 12.0, rect.center().y);
     ui.painter().add(egui::Shape::convex_polygon(
         vec![
             c + egui::vec2(-3.0, -2.0),
@@ -66,6 +85,7 @@ pub(super) fn column_dropdown(
         visuals.text_color(),
         egui::Stroke::NONE,
     ));
+    let response = response.on_hover_text("Choose columns");
     egui::Popup::menu(&response).show(|ui| {
         if column_options(ui, columns) {
             columns.widths = fit(ui);
@@ -85,7 +105,7 @@ pub(super) fn column_header(
 ) -> Option<usize> {
     let old_clip = ui.clip_rect();
     let mut clip = old_clip;
-    clip.max.x = (clip.max.x - 100.0).max(clip.min.x);
+    clip.max.x = (clip.max.x - columns_reserve(old_clip.width())).max(clip.min.x);
     ui.set_clip_rect(clip);
     ui.painter().rect_filled(rect, 0.0, tokens.surface);
     let drag_id = ui.scope_id().with("column-reorder");

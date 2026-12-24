@@ -115,6 +115,9 @@ assert b.find('COLLECTION').findall('TRACK')[1].find('TEMPO').attrib == {'Inizio
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[path = "ux_tests.rs"]
+mod ux_tests;
+
 #[path = "column_tests.rs"]
 mod column_tests;
 

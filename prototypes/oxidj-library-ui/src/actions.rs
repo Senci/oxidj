@@ -288,7 +288,11 @@ impl LibraryApp {
                     .max_height(height)
                     .auto_shrink([false, true])
                     .show(ui, |ui| shortcut_grid(ui, tokens));
-                ui.button("Close").clicked()
+                let close = ui.button("Close");
+                if ui.memory(|m| m.focused()).is_none() {
+                    close.request_focus();
+                }
+                close.clicked()
             },
         );
         if shown.cancelled || shown.inner {

@@ -95,3 +95,642 @@ fn seed_v28_capture_catalog() {
         oxidj_application::analyze_track_waveform(&mut catalog, track.id, false).unwrap();
     }
 }
+
+/// Ten imported tracks (three with a real file) in a folder playlist and a
+/// top-level one, with the names long enough to need cutting.
+fn library(tag: &str) -> (PathBuf, PathBuf) {
+    let (root, db) = catalog_root(tag);
+    let files = ["tone-a.wav", "tone-b.wav", "tone-c.wav"];
+    let tracks = (0..10)
+        .map(|i| {
+            let path = files.get(i).map_or_else(
+                || format!("/nowhere/file-{i}.wav"),
+                |f| root.join("audio").join(f).display().to_string(),
+            );
+            LibraryTrack {
+                title: format!("Song {i}"),
+                artist: Some(["Mira Vale", "Otto Kern"][i % 2].into()),
+                album: Some("A rather long album name that has to be cut".into()),
+                genre: Some("House".into()),
+                key: Some(format!("{}A", i + 1)),
+                tempo_hundredths_bpm: 12000 + 100 * i as u32,
+                duration_seconds: 100 + i as u32,
+                location: oxidj_application::location_uri(&path).0,
+                ..Default::default()
+            }
+        })
+        .collect();
+    let list = |name: &str, members: &[usize]| LibraryNode::Playlist {
+        name: name.into(),
+        members: members.to_vec(),
+    };
+    Catalog::open(&db)
+        .unwrap()
+        .import_library(&LibrarySnapshot {
+            tracks,
+            roots: vec![
+                LibraryNode::Folder {
+                    name: "Folder".into(),
+                    children: vec![list("Warm-up", &[0, 1, 2, 3])],
+                },
+                list("Late", &[4]),
+            ],
+        })
+        .unwrap();
+    (root, db)
+}
+
+fn members(shell: &Shell, path: &[usize]) -> Vec<usize> {
+    let snapshot = Catalog::open_read_only(&shell.app.db_path)
+        .unwrap()
+        .library_snapshot()
+        .unwrap();
+    match crate::playlists::node_at(&snapshot.roots, path) {
+        Some(LibraryNode::Playlist { members, .. }) => members.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn press(shell: &mut Shell, key: egui::Key, modifiers: egui::Modifiers) -> egui::FullOutput {
+    let event = |pressed| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    shell.frame(vec![event(true)], modifiers);
+    shell.frame(vec![event(false)], Default::default());
+    shell.settle()
+}
+
+fn plain(shell: &mut Shell, key: egui::Key) -> egui::FullOutput {
+    press(shell, key, Default::default())
+}
+
+fn click_with(shell: &mut Shell, pos: Pos2, modifiers: egui::Modifiers) {
+    for pressed in [true, false] {
+        shell.frame(
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                },
+            ],
+            modifiers,
+        );
+    }
+    shell.settle();
+}
+
+fn press_named(shell: &mut Shell, name: &str) -> egui::FullOutput {
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), name).2.center())
+}
+
+const ALT: egui::Modifiers = egui::Modifiers::ALT;
+const SHIFT: egui::Modifiers = egui::Modifiers::SHIFT;
+const CTRL: egui::Modifiers = egui::Modifiers {
+    ctrl: true,
+    command: true,
+    ..egui::Modifiers::NONE
+};
+
+fn deck_name(shell: &Shell, deck: usize) -> Option<&str> {
+    let track = shell.app.decks.decks[deck].track.as_ref()?;
+    Some(track.name.as_str())
+}
+
+#[test]
+fn title_comes_first_and_search_covers_every_shown_fact() {
+    let (root, db) = library("v28-search");
+    let mut shell = Shell::new(&db, 1440.0);
+    let painted = texts(&shell.settle());
+    assert!(painted.iter().any(|(t, _)| t == "Song 0"));
+    assert!(!painted.iter().any(|(t, _)| t == "tone-a.wav"));
+    // Ctrl+F, type, Enter: keyboard only.
+    shell.shortcut(egui::Key::F);
+    let type_text = |shell: &mut Shell, text: &str| {
+        shell.frame(vec![egui::Event::Text(text.into())], Default::default());
+        shell.settle()
+    };
+    let out = type_text(&mut shell, "otto");
+    assert!(texts(&out).iter().any(|(t, _)| t == "1 of 3 tracks"));
+    plain(&mut shell, egui::Key::Enter);
+    let id = shell.app.selected.expect("first result selected");
+    assert_eq!(shell.app.row_of(id).unwrap().title, "Song 1");
+    for (query, hits) in [("song", 3), ("2a", 1), ("tone-c", 1), ("house", 3)] {
+        shell.app.search = query.into();
+        let out = shell.settle();
+        let count = if hits == 3 {
+            "3 tracks".to_owned()
+        } else {
+            format!("{hits} of 3 tracks")
+        };
+        assert!(texts(&out).iter().any(|(t, _)| *t == count), "{query}");
+    }
+    // Nothing found: says so and offers the way out.
+    shell.app.search = "zzz".into();
+    let out = shell.settle();
+    assert!(texts(&out).iter().any(|(t, _)| t == "No tracks match"));
+    press_named(&mut shell, "Clear search and filters");
+    assert!(shell.app.search.is_empty());
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn arrows_and_enter_load_a_free_deck_and_never_replace_a_playing_one() {
+    let (root, db) = library("v28-load");
+    let mut shell = Shell::new(&db, 1440.0);
+    plain(&mut shell, egui::Key::ArrowDown);
+    plain(&mut shell, egui::Key::Enter);
+    assert_eq!(deck_name(&shell, 0), Some("Song 0 – Mira Vale"));
+    // Double-click loads the other, still free deck.
+    let row = text_rect(&mut shell, "Song 1").center();
+    for pressed in [true, false, true, false] {
+        shell.frame(
+            vec![
+                egui::Event::PointerMoved(row),
+                egui::Event::PointerButton {
+                    pos: row,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ],
+            Default::default(),
+        );
+    }
+    shell.settle();
+    assert_eq!(deck_name(&shell, 1), Some("Song 1 – Otto Kern"));
+    for deck in &mut shell.app.decks.decks {
+        deck.playing = true;
+    }
+    plain(&mut shell, egui::Key::ArrowDown);
+    shell.frame(vec![key_event(egui::Key::Enter, true)], Default::default());
+    assert!(
+        shell.app.notice.starts_with("Not loaded: both decks"),
+        "{}",
+        shell.app.notice
+    );
+    assert_eq!(deck_name(&shell, 0), Some("Song 0 – Mira Vale"));
+    assert_eq!(deck_name(&shell, 1), Some("Song 1 – Otto Kern"));
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn right_click_menu_acts_on_the_row_under_the_pointer() {
+    let (root, db) = library("v28-menu");
+    let mut shell = Shell::new(&db, 1440.0);
+    let row = text_rect(&mut shell, "Song 2").center();
+    let out = shell.right_click(row);
+    let tree = nodes(&out);
+    for name in [
+        "Load to deck A",
+        "Analyze BPM, grid and key",
+        "Add to playlist…",
+        "New playlist…",
+        "Copy file path",
+    ] {
+        let item = find(&tree, name).2;
+        assert!(
+            item.height() >= 24.0 && shell.screen.contains_rect(item),
+            "{name}"
+        );
+    }
+    shell.click(find(&tree, "Load to deck B").2.center());
+    assert_eq!(deck_name(&shell, 1), Some("Song 2 – Mira Vale"));
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn several_tracks_are_added_removed_and_undone_together() {
+    let (root, db) = library("v28-multi");
+    let mut shell = Shell::new(&db, 1440.0);
+    let at = |shell: &mut Shell, title: &str| text_rect(shell, title).center();
+    let first = at(&mut shell, "Song 0");
+    shell.click(first);
+    let last = at(&mut shell, "Song 2");
+    click_with(&mut shell, last, SHIFT);
+    let out = shell.settle();
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(t, _)| t == "3 tracks · 3 selected")
+    );
+    let middle = at(&mut shell, "Song 1");
+    click_with(&mut shell, middle, CTRL);
+    assert_eq!(shell.app.selection().len(), 2);
+    // Drop both on a playlist name.
+    let target = playlist_rows(&mut shell, "Late")[0].1.center();
+    let from = at(&mut shell, "Song 0");
+    start_drag(&mut shell, from);
+    release(&mut shell, target);
+    assert_eq!(members(&shell, &[1]), [4, 0, 2], "{}", shell.app.notice);
+    press(&mut shell, egui::Key::Z, CTRL);
+    assert_eq!(members(&shell, &[1]), [4], "{}", shell.app.notice);
+
+    // Playlist, keyboard only from here: select all, delete, confirm, undo.
+    let list = playlist_rows(&mut shell, "Warm-up")[0].1.center();
+    shell.click(list);
+    press(&mut shell, egui::Key::A, CTRL);
+    let out = plain(&mut shell, egui::Key::Delete);
+    assert_eq!(members(&shell, &[0, 0]), [0, 1, 2, 3], "asks first");
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(t, _)| t == "Remove 4 tracks from the playlist?")
+    );
+    plain(&mut shell, egui::Key::Enter);
+    assert!(members(&shell, &[0, 0]).is_empty(), "{}", shell.app.notice);
+    let out = shell.settle();
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(t, _)| t == "This playlist is empty.")
+    );
+    press(&mut shell, egui::Key::Z, CTRL);
+    assert_eq!(members(&shell, &[0, 0]), [0, 1, 2, 3]);
+    // Move down, undo, rename, undo.
+    plain(&mut shell, egui::Key::Home);
+    press(&mut shell, egui::Key::ArrowDown, ALT);
+    assert_eq!(
+        members(&shell, &[0, 0]),
+        [1, 0, 2, 3],
+        "{}",
+        shell.app.notice
+    );
+    press(&mut shell, egui::Key::Z, CTRL);
+    assert_eq!(members(&shell, &[0, 0]), [0, 1, 2, 3]);
+    plain(&mut shell, egui::Key::F2);
+    assert!(shell.app.catalog_rename_open);
+    shell.app.catalog_rename_name = "Opening".into();
+    plain(&mut shell, egui::Key::Enter);
+    assert_eq!(playlist_rows(&mut shell, "Opening").len(), 1);
+    press(&mut shell, egui::Key::Z, CTRL);
+    assert_eq!(playlist_rows(&mut shell, "Warm-up").len(), 1);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn undo_is_refused_after_the_playlist_changed_elsewhere() {
+    let (root, db) = library("v28-undo-stale");
+    let mut shell = Shell::new(&db, 1440.0);
+    let list = playlist_rows(&mut shell, "Late")[0].1.center();
+    shell.click(list);
+    plain(&mut shell, egui::Key::Home);
+    press_named(&mut shell, "Add selected to playlist…");
+    plain(&mut shell, egui::Key::Enter);
+    assert_eq!(members(&shell, &[1]), [4, 4], "{}", shell.app.notice);
+    let mut other = Catalog::open(&db).unwrap();
+    let guard = other.root_playlist_guard(1, "Late", &[4, 4]).unwrap();
+    other.rename_guarded_root_playlist(&guard, "Later").unwrap();
+    drop(other);
+    press(&mut shell, egui::Key::Z, CTRL);
+    assert!(
+        shell.app.notice.starts_with("Undo refused"),
+        "{}",
+        shell.app.notice
+    );
+    assert_eq!(members(&shell, &[1]), [4, 4]);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn new_playlist_takes_every_selected_track() {
+    let (root, db) = library("v28-create");
+    let mut shell = Shell::new(&db, 1440.0);
+    press(&mut shell, egui::Key::A, CTRL);
+    press_named(&mut shell, "Create playlist from selected…");
+    // The name field has the focus.
+    shell.frame(vec![egui::Event::Text("Trio".into())], Default::default());
+    plain(&mut shell, egui::Key::Enter);
+    assert_eq!(members(&shell, &[2]), [0, 1, 2], "{}", shell.app.notice);
+    assert_eq!(shell.app.notice, "Playlist created with 3 tracks");
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn empty_library_offers_the_folder_dialog_and_imports_from_the_keyboard() {
+    let (root, _) = catalog_root("v28-empty");
+    let db = root.join("empty.sqlite");
+    drop(Catalog::open(&db).unwrap());
+    let mut shell = Shell::new(&db, 1000.0);
+    let out = shell.settle();
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(t, _)| t == "Your library is empty")
+    );
+    press_named(&mut shell, "Choose a music folder…");
+    assert!(shell.app.picker.is_some());
+    plain(&mut shell, egui::Key::Escape);
+    assert!(shell.app.picker.is_none(), "Esc closes the dialog");
+    shell.shortcut(egui::Key::O);
+    // Type a path, Enter opens it, Tab to the button, Space presses it.
+    press(&mut shell, egui::Key::A, CTRL);
+    let folder = root.join("audio").display().to_string();
+    shell.frame(vec![egui::Event::Text(folder)], Default::default());
+    let out = plain(&mut shell, egui::Key::Enter);
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(t, _)| t == "3 audio files directly in this folder")
+    );
+    plain(&mut shell, egui::Key::Enter);
+    wait_import(&mut shell);
+    assert_eq!(shell.app.tracks.len(), 3, "{}", shell.app.notice);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn running_analysis_shows_progress_and_stops_on_request() {
+    let (root, db) = library("v28-stop");
+    let mut shell = Shell::new(&db, 1440.0);
+    press(&mut shell, egui::Key::A, CTRL);
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    shell.app.tempo_gate = Some(gate.clone());
+    press_named(&mut shell, "Analyze selected tracks: BPM, grid and key");
+    let out = shell.settle();
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(t, _)| t == "Analyzing tracks · 0/3")
+    );
+    let stop = find(&nodes(&out), "Stop").2;
+    assert!(stop.height() >= 24.0 && shell.app.shell.status.unwrap().contains_rect(stop));
+    shell.click(stop.center());
+    gate.wait();
+    while shell.app.tempo_job.is_some() {
+        shell.settle();
+    }
+    assert!(
+        shell
+            .app
+            .notice
+            .starts_with("Analysis cancelled after 0 of 3 tracks"),
+        "{}",
+        shell.app.notice
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn shortcut_overview_opens_with_f1_and_fits_the_smallest_window() {
+    let (root, db) = library("v28-help");
+    let mut shell = Shell::new(&db, 800.0);
+    shell.screen.max.y = 600.0;
+    let out = plain(&mut shell, egui::Key::F1);
+    let close = find(&nodes(&out), "Close").2;
+    assert!(shell.screen.contains_rect(close), "{close:?}");
+    assert!(texts(&out).iter().any(|(t, _)| t == "Ctrl+Z"));
+    // Deck keys do nothing behind a dialog.
+    plain(&mut shell, egui::Key::Space);
+    assert!(!shell.app.show_shortcuts, "Space presses the focused Close");
+    plain(&mut shell, egui::Key::F1);
+    plain(&mut shell, egui::Key::Escape);
+    assert!(!shell.app.show_shortcuts);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Interactive nodes: name, rect, whether it is enabled.
+fn targets(out: &egui::FullOutput) -> Vec<(String, Rect, bool)> {
+    let update = out.platform_output.accesskit_update.as_ref().unwrap();
+    update
+        .nodes
+        .iter()
+        .filter(|(_, n)| {
+            matches!(
+                n.role(),
+                Role::Button | Role::TextInput | Role::ComboBox | Role::CheckBox | Role::Slider
+            )
+        })
+        .filter_map(|(_, n)| {
+            let r = n.bounds()?;
+            let rect = Rect::from_min_max(
+                Pos2::new(r.x0 as f32, r.y0 as f32),
+                Pos2::new(r.x1 as f32, r.y1 as f32),
+            );
+            let name = n.label().unwrap_or_default().to_owned();
+            Some((name, rect, !n.is_disabled()))
+        })
+        .collect()
+}
+
+fn out_size(out: &egui::FullOutput) -> egui::Vec2 {
+    let far = out.shapes.iter().map(|s| s.clip_rect.max.to_vec2());
+    far.filter(|v| v.is_finite())
+        .fold(egui::Vec2::ZERO, egui::Vec2::max)
+}
+
+/// Every painted shape, with nested groups (frames with a shadow) unpacked.
+fn flat(out: &egui::FullOutput) -> Vec<(Rect, egui::Shape)> {
+    fn add(clip: Rect, shape: &egui::Shape, into: &mut Vec<(Rect, egui::Shape)>) {
+        if let egui::Shape::Vec(parts) = shape {
+            parts.iter().for_each(|part| add(clip, part, into));
+        } else {
+            into.push((clip, shape.clone()));
+        }
+    }
+    let mut all = vec![];
+    for s in &out.shapes {
+        add(s.clip_rect, &s.shape, &mut all);
+    }
+    all
+}
+
+/// Painted text below 4.5:1 against what is painted behind it. Disabled
+/// controls are exempt, like in WCAG.
+fn faint_texts(out: &egui::FullOutput) -> Vec<String> {
+    let disabled: Vec<Rect> = targets(out)
+        .into_iter()
+        .filter(|t| !t.2)
+        .map(|t| t.1.expand(1.0))
+        .collect();
+    let mut fills: Vec<(Rect, egui::Color32)> = vec![];
+    let mut faint = vec![];
+    // Behind a dialog the whole window is dimmed on purpose.
+    let screen = Rect::from_min_size(Pos2::ZERO, out_size(out));
+    let shapes = flat(out);
+    let dimmed = shapes.iter().rposition(|(_, shape)| {
+        matches!(shape, egui::Shape::Rect(r)
+            if r.rect.contains_rect(screen) && (1..255).contains(&r.fill.a()))
+    });
+    for (index, (clip, shape)) in shapes.iter().enumerate() {
+        match shape {
+            egui::Shape::Rect(r) if r.fill.a() > 0 => {
+                fills.push((r.rect.intersect(*clip), r.fill));
+            }
+            egui::Shape::Text(t) if dimmed.is_none_or(|d| index > d) => {
+                let at = t.visual_bounding_rect();
+                if !clip.contains_rect(at) || disabled.iter().any(|d| d.contains(at.center())) {
+                    continue;
+                }
+                let behind = fills
+                    .iter()
+                    .filter(|(r, _)| r.contains(at.center()))
+                    .fold(egui::Color32::BLACK, |under, (_, fill)| under.blend(*fill));
+                let section = t.galley.job.sections.first();
+                let own = section.map_or(t.fallback_color, |s| s.format.color);
+                let ink = t.override_text_color.unwrap_or(own);
+                let ink = if ink == egui::Color32::PLACEHOLDER {
+                    t.fallback_color
+                } else {
+                    ink
+                };
+                if ink.a() < 64 {
+                    continue; // the deck letter watermark
+                }
+                let ratio = crate::decks::contrast(behind.blend(ink), behind);
+                if ratio < 4.5 {
+                    faint.push(format!(
+                        "{:?} {ratio:.2} {ink:?} on {behind:?}",
+                        t.galley.text()
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    faint
+}
+
+#[test]
+fn whole_app_fits_reads_and_can_be_hit_at_five_sizes_in_both_themes() {
+    let (root, db) = library("v28-fit");
+    let mut problems = vec![];
+    for (w, h) in [
+        (800.0, 600.0),
+        (1000.0, 900.0),
+        (1280.0, 720.0),
+        (1440.0, 900.0),
+        (1920.0, 1080.0),
+    ] {
+        for mode in [ThemeMode::TokyoNight, ThemeMode::TokyoDay] {
+            let mut shell = Shell::new(&db, w);
+            shell.screen.max.y = h;
+            shell.app.theme = mode;
+            let list = playlist_rows(&mut shell, "Warm-up")[0].1.center();
+            shell.click(list);
+            plain(&mut shell, egui::Key::Home);
+            plain(&mut shell, egui::Key::A);
+            plain(&mut shell, egui::Key::B);
+            shell.app.decks.decks[0].grid_open = true;
+            for state in ["decks", "mixer", "library", "menu", "add", "picker", "keys"] {
+                shell.app.settings.sections.mixer = state == "mixer";
+                shell.app.show_decks = state != "library";
+                match state {
+                    "menu" => drop(shell.click(shell.app.shell.more.unwrap().center())),
+                    "add" => {
+                        plain(&mut shell, egui::Key::Escape);
+                        shell.app.open_add_dialog();
+                    }
+                    "picker" => {
+                        shell.app.catalog_append_pending = None;
+                        shell.app.import_root = root.display().to_string();
+                        shell.app.open_import_dialog();
+                    }
+                    "keys" => {
+                        shell.app.picker = None;
+                        shell.app.show_shortcuts = true;
+                    }
+                    _ => {}
+                }
+                // Let popups and dialogs finish fading in.
+                for _ in 0..15 {
+                    shell.settle();
+                }
+                let out = shell.settle();
+                let tag = format!("{w}x{h} {mode:?} {state}");
+                problems.extend(faint_texts(&out).into_iter().map(|f| format!("{tag}: {f}")));
+                let s = shell.app.shell.clone();
+                let table = s.table.unwrap();
+                if table.width() < 240.0 || table.height() < 100.0 {
+                    problems.push(format!("{tag}: table {table:?}"));
+                }
+                if !matches!(state, "decks" | "mixer" | "library") {
+                    // A dialog or menu: everything it offers is on screen.
+                    let layer = targets(&out);
+                    for (name, rect, _) in &layer {
+                        let bar = [
+                            s.toolbar, s.actions, s.status, s.nav, s.details, s.decks, s.table,
+                        ];
+                        if bar.iter().flatten().any(|b| b.contains_rect(*rect))
+                            || name.starts_with("Song ")
+                            || crate::table::LABELS.contains(&name.as_str())
+                        {
+                            continue;
+                        }
+                        if rect.left() < 0.0 || rect.right() > w {
+                            problems.push(format!("{tag}: {name:?} off screen {rect:?}"));
+                        }
+                    }
+                    continue;
+                }
+                let all = targets(&out);
+                for (area, bounds) in [
+                    ("toolbar", s.toolbar),
+                    ("actions", s.actions),
+                    ("status", s.status),
+                    ("decks", s.decks),
+                ] {
+                    let Some(bounds) = bounds else { continue };
+                    let inside: Vec<_> = all
+                        .iter()
+                        .filter(|t| bounds.contains(t.1.center()))
+                        // Side-bar rows scrolled out of view under the bar.
+                        .filter(|t| !t.0.starts_with("Playlist ") && !t.0.starts_with("Folder "))
+                        // Deck controls scrolled under the table's bar.
+                        .filter(|t| area == "decks" || !t.0.starts_with("Deck "))
+                        .collect();
+                    for (i, (name, rect, _)) in inside.iter().enumerate() {
+                        // The deck area scrolls vertically in short windows.
+                        let fits = if area == "decks" {
+                            rect.left() >= bounds.left() && rect.right() <= bounds.right()
+                        } else {
+                            bounds.contains_rect(*rect)
+                        };
+                        if !fits {
+                            problems.push(format!("{tag}: {area} clips {name:?} {rect:?}"));
+                        }
+                        if rect.width() < 23.9 || rect.height() < 23.9 {
+                            problems.push(format!("{tag}: small {name:?} {rect:?}"));
+                        }
+                        for (other, r, _) in &inside[i + 1..] {
+                            let both = rect.intersect(*r);
+                            if both.width() > 0.6
+                                && both.height() > 0.6
+                                && !rect.contains_rect(*r)
+                                && !r.contains_rect(*rect)
+                            {
+                                problems
+                                    .push(format!("{tag}: {name:?} overlaps {other:?} {both:?}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    assert!(
+        problems.is_empty(),
+        "{}\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
