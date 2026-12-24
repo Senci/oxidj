@@ -1,5 +1,40 @@
 # Project Status
 
+## Folder tracks in playlists (v30) — pending independent review
+
+`feature/folder-tracks-playlists-v30`, task `t_5688ed1a`: folder-only catalogs
+can create root or nested playlists and add mixed imported/folder selections by
+context menu or drag. Order, duplicate occurrences, move, remove and Undo use
+the existing guarded playlist operations. Hidden selections stay selected in
+table order. The first addition materializes one reusable metadata row in the
+same transaction as membership; catalog ID and SHA-256 bind the operation.
+Schema 13 adds `library_own_tracks`, with migration/preflight/rollback coverage.
+Imported records remain unchanged. All tracks keeps one row per catalog track;
+playlist loading, deck badges, saved cues, analysis and grids retain that identity.
+Missing files remain visible and keep their loaded metadata snapshot.
+
+The title is the loaded tag title or displayed filename; optional unknown tags
+stay absent. Materialization reads no files in its write transaction. BPM/key in
+the UI remain catalog facts, not frozen analysis copies. Export includes only
+own rows used by playlists, after imported tracks, preserving member order and
+duplicates. Imported-only XML has a frozen byte-for-byte regression. Own tracks
+export current eligible computed grids and user corrections without requiring
+`--computed-grids`; ineligible grids are omitted and counted, and key suggestions
+are not exported. A unique imported `/Contents/` device root or conventional
+media mount root permits device-relative locations and `--drive` qualification.
+Otherwise no-drive export uses an encoded native absolute file URI. With a drive,
+unmappable/off-device tracks and their memberships are omitted, with count and
+names reported in CLI and UI; paths are never guessed. Mapping needs no disk access.
+
+Import refuses before writing while any playlist or folder exists. An empty tree
+may reclaim unused own metadata rows in the import transaction, never catalog
+tracks. Synthetic library, actual-egui and CLI export regressions cover rollback,
+stale identity, 1,000 missing files, hidden selection, Undo and escaped paths.
+Final `cargo xtask ci-full` evidence belongs in the handoff commit body; review
+is still pending. [Milestone evidence and capture index](../docs/milestones/v30-folder-playlists/README.md).
+No push, merge, install, new vendor/hardware qualification or real-music accuracy
+claim is part of this milestone. Saved local hot-cue XML export remains deferred.
+
 ## Saved local hot cues (v29) — independently approved
 
 `feature/saved-hot-cues-v29`: local pads restore and save through an ordered,

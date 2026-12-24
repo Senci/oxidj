@@ -126,9 +126,11 @@ fn validate_playlist(tx: &Transaction<'_>, guard: &NestedRenameGuard) -> Result<
         return Err(CatalogError::InvalidRecord("selected playlist is stale"));
     }
     if nested_members(tx, id)? != guard.members {
-        return Err(CatalogError::InvalidRecord(
-            "playlist membership order is stale",
-        ));
+        return Err(CatalogError::InvalidRecord(if path.len() == 1 {
+            "playlist membership order is stale"
+        } else {
+            "selected playlist is stale"
+        }));
     }
     Ok(id)
 }

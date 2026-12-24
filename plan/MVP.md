@@ -2,6 +2,25 @@
 
 Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
 
+## Folder playlists v30 — pending independent review
+
+Folder-only libraries can now create root/nested playlists and mix folder and
+imported tracks through context menus, multi-select and drag, with guarded edits,
+duplicate order and Undo. Schema 13 adds an identity-bound own-track mapping;
+All tracks remains deduplicated and decks keep the catalog's cues/grids/analysis.
+A later library import refuses while any playlist/folder exists; with an empty
+tree only orphan own metadata is reclaimed transactionally, not catalog tracks.
+Export includes only playlist-used own tracks after imported rows and preserves
+imported-only bytes. Own grids use current eligible analysis/corrections without
+the computed-grids opt-in. Device-root paths support `--drive`; native absolute
+paths work without it. With a drive, unmappable/off-device tracks and memberships
+are left out and named in the report, never assigned a guessed path. Optional
+unknown metadata stays absent; the title uses the displayed tag/filename fallback.
+Synthetic real-widget/library/CLI evidence and capture index:
+[docs/milestones/v30-folder-playlists/](../docs/milestones/v30-folder-playlists/README.md).
+Final full-gate results are recorded in the handoff commit. Review remains pending;
+no push, merge, install or new vendor/hardware qualification is claimed.
+
 ## Milestones
 
 | Milestone | Acceptance | Status | Evidence pointer |
