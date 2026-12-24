@@ -611,7 +611,7 @@ impl SavedCues {
                                     .map_err(|e| e.to_string())?
                                     .ok_or("track is missing")?;
                                 let actual = oxidj_library::file_sha256(&key.path)
-                                    .map_err(|e| e.to_string())?;
+                                    .map_err(|_| "source audio could not be read".to_owned())?;
                                 if actual == (before.sha256, before.byte_length) {
                                     if before.sha256 != key.source {
                                         let mut next = key.clone();

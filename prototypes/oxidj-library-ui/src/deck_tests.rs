@@ -889,6 +889,10 @@ fn deck_catalog_with_bpm(root: &Path, seconds: f32, bpm: f64) -> PathBuf {
     db
 }
 
+// Hang guard, not a performance assertion: shared-machine decode/check jobs
+// may be starved by unrelated projects while widget frames remain responsive.
+const ASYNC_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
 mod edited_tags;
 mod verification_regression;
 
@@ -976,7 +980,10 @@ impl Harness {
             .iter()
             .any(|d| matches!(d.audio, DeckAudio::Loading(_)))
         {
-            assert!(start.elapsed().as_secs() < 30, "decode did not finish");
+            assert!(
+                start.elapsed() < ASYNC_TEST_TIMEOUT,
+                "decode did not finish"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
             self.frame_with(vec![], Default::default());
         }
@@ -986,7 +993,10 @@ impl Harness {
     fn wait_cues(&mut self) {
         let start = std::time::Instant::now();
         while !self.app.saved_cues.is_idle() {
-            assert!(start.elapsed().as_secs() < 10, "cue I/O did not finish");
+            assert!(
+                start.elapsed() < ASYNC_TEST_TIMEOUT,
+                "cue I/O did not finish"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
             self.settle();
         }

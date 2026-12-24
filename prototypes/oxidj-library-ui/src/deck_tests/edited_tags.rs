@@ -569,7 +569,7 @@ fn fixture(tag: &str, ext: &str) -> (PathBuf, PathBuf, oxidj_library::TrackRefer
     (root, db, track)
 }
 fn wait_jobs(h: &mut Harness) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    let deadline = std::time::Instant::now() + ASYNC_TEST_TIMEOUT;
     loop {
         h.settle();
         if !h.app.busy() && h.app.saved_cues.is_idle() && !h.app.rows.tags_pending() {

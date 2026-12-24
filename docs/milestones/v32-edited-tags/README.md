@@ -84,13 +84,19 @@ mtime mutation after hashing, and save a cue through another connection.
 Focused verification (full final-commit results are recorded on the card):
 
 - `cargo test -p oxidj-library edited_tags`: exit 0, **8 passed**.
-- `cargo test --manifest-path prototypes/oxidj-library-ui/Cargo.toml edited_tags -- --test-threads=2`:
-  exit 0, **13 passed** at `ff1f29d` (including real-widget priority, Stop,
-  exit/drain and the Analyze in-flight cue/restart regression).
-- Rework focused filters on the subsequent tree: `edited_tags_analyze`, **3 passed**;
-  `edited_tags_stale_list`, **1 passed**; `edited_tags_loaded_names`, **1 passed**.
-  The two reported cue races and held-title regression each failed before their
-  production fix. The final full gate also reruns the complete widget suite.
+- `cargo test --manifest-path prototypes/oxidj-library-ui/Cargo.toml --features jack edited_tags -- --test-threads=2`:
+  exit 0, **16 passed**, including priority, Stop, exit/drain, the Analyze
+  in-flight cue/restart regression, replacement refusal, stale-list fresh load,
+  and held deck-title refresh/removal.
+- Exact missing-file Analyze regression: exit 0, **1 passed** after restoring
+  the plain unreadable-source message. The two reported cue races and held-title
+  regression each failed before their production fix.
+- The first final-commit full gate failed with four UI tests: one message
+  regression and three explicit test deadlines (10/30/90 seconds). Host load
+  average was 64 on 12 available CPUs; all three deadline failures pass in the
+  complete edited-tags rerun above. Per lead authorization, one shared 600-second
+  hang guard now replaces the cue/decode/job helper deadlines; behavioral
+  assertions are unchanged, with no ignored tests or retry loops.
 - `cargo xtask ci`: exit 0,
   `layers=ok fmt=ok clippy=ok check=ok [all pass]`.
 
