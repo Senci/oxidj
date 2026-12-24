@@ -1832,10 +1832,26 @@ fn saved_cues_writes_survive_source_removal_after_load() {
     h.seek(0, 5_000.0);
     h.click(h.layout().pads[0].unwrap()[3].center());
     h.wait_cues();
-    assert_eq!(h.app.catalog.as_ref().unwrap().hot_cue(track.id, track.sha256, 4).unwrap(), Some(5_000));
+    assert_eq!(
+        h.app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cue(track.id, track.sha256, 4)
+            .unwrap(),
+        Some(5_000)
+    );
     h.clear_pad_menu(0, 3);
     h.wait_cues();
-    assert_eq!(h.app.catalog.as_ref().unwrap().hot_cue(track.id, track.sha256, 4).unwrap(), None);
+    assert_eq!(
+        h.app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cue(track.id, track.sha256, 4)
+            .unwrap(),
+        None
+    );
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -1845,8 +1861,12 @@ fn saved_cues_undo_after_track_replacement_never_undoes_playlist() {
     let (root, mut h) = fresh("saved-cue-undo-replacement", 20.0);
     let catalog = h.app.catalog.as_mut().unwrap();
     let navigation = catalog.library_navigation().unwrap();
-    let guard = catalog.imported_track_guard(0, &navigation.tracks[0]).unwrap();
-    catalog.create_guarded_playlist("Before", &guard, None).unwrap();
+    let guard = catalog
+        .imported_track_guard(0, &navigation.tracks[0])
+        .unwrap();
+    catalog
+        .create_guarded_playlist("Before", &guard, None)
+        .unwrap();
     h.app.reload();
     h.select_and_load("a-120.wav", egui::Key::A);
     h.app.select_playlist(vec![0]);
@@ -1885,7 +1905,15 @@ fn saved_cues_repeated_shift_clear_on_empty_pad_preserves_undo() {
     assert_eq!(h.deck(0).pads[3], Some(5_000.0));
     assert_eq!(h.deck(1).pads[3], Some(5_000.0));
     let track = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
-    assert_eq!(h.app.catalog.as_ref().unwrap().hot_cue(track.id, track.sha256, 4).unwrap(), Some(5_000));
+    assert_eq!(
+        h.app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cue(track.id, track.sha256, 4)
+            .unwrap(),
+        Some(5_000)
+    );
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -1992,6 +2020,46 @@ fn saved_cues_clear_syncs_both_decks_and_survives_restart() {
 }
 
 #[test]
+fn saved_cues_retry_failed_slots_and_clear_warning_on_success() {
+    let (root, mut h) = fresh("saved-cue-retry", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    let sql = rusqlite::Connection::open(&h.app.db_path).unwrap();
+    sql.execute_batch("CREATE TRIGGER refuse_cue_set BEFORE INSERT ON track_hot_cues BEGIN SELECT RAISE(ABORT,'injected failure'); END;").unwrap();
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    assert!(h.deck(0).saved_cues.note.is_some());
+    sql.execute_batch("DROP TRIGGER refuse_cue_set;").unwrap();
+    h.seek(0, 7_000.0);
+    h.click(h.layout().pads[0].unwrap()[4].center());
+    h.wait_cues();
+    let track = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+    assert_eq!(
+        h.app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cue(track.id, track.sha256, 4)
+            .unwrap(),
+        Some(5_000)
+    );
+    assert_eq!(
+        h.app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cue(track.id, track.sha256, 5)
+            .unwrap(),
+        Some(7_000)
+    );
+    assert!(h.deck(0).saved_cues.note.is_none());
+    drop(sql);
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn saved_cues_failed_writes_remain_session_only_and_do_not_claim_success() {
     let (root, mut h) = fresh("saved-cue-write-failure", 20.0);
     h.select_and_load("a-120.wav", egui::Key::A);
@@ -2070,7 +2138,14 @@ fn saved_cues_same_process_reload_rejects_cached_cues_after_source_change() {
     for d in 0..2 {
         assert_eq!(h.deck(d).pads[3], None, "old source cue on deck {d}");
         assert_eq!(h.deck(d).pads[0], Some(2_000.0));
-        assert!(h.deck(d).saved_cues.note.as_deref().unwrap().contains("audio source changed"));
+        assert!(
+            h.deck(d)
+                .saved_cues
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("audio source changed")
+        );
     }
     // New edits remain visible but cannot be saved against the stale identity.
     h.seek(0, 7_000.0);
@@ -2078,10 +2153,23 @@ fn saved_cues_same_process_reload_rejects_cached_cues_after_source_change() {
     h.wait_cues();
     assert_eq!(h.deck(1).pads[4], Some(7_000.0));
     assert_eq!(
-        h.app.catalog.as_ref().unwrap().hot_cue(track.id, track.sha256, 4).unwrap(),
+        h.app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cue(track.id, track.sha256, 4)
+            .unwrap(),
         Some(5_000)
     );
-    assert_eq!(h.app.catalog.as_ref().unwrap().hot_cue(track.id, track.sha256, 5).unwrap(), None);
+    assert_eq!(
+        h.app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cue(track.id, track.sha256, 5)
+            .unwrap(),
+        None
+    );
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -2113,7 +2201,10 @@ fn saved_cues_hash_mismatch_refuses_restore_and_write_without_losing_session_edi
         catalog.hot_cue(track.id, track.sha256, 4).unwrap(),
         Some(5_000)
     );
-    assert_eq!(catalog.hot_cue(track.id, track.sha256, 5).unwrap(), Some(7_000));
+    assert_eq!(
+        catalog.hot_cue(track.id, track.sha256, 5).unwrap(),
+        Some(7_000)
+    );
     drop(catalog);
     drop(h);
     let mut h = Harness::new(db);

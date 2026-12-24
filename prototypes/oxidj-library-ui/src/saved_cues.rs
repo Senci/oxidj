@@ -54,16 +54,17 @@ struct Session {
     // while it was in flight or later session-only edits on repeated reloads.
     rejected_before: Option<u64>,
     error: Option<String>,
+    write_errors: [Option<String>; PADS],
 }
 
 enum Request {
     Load(Key, u64),
-    Change(Key, usize, Option<u32>),
+    Change(Key, usize, Option<u32>, u64),
 }
 
 enum Reply {
     Loaded(Key, u64, Result<[Option<u32>; PADS], String>),
-    Changed(Key, Result<(), String>),
+    Changed(Key, usize, u64, Result<(), String>),
 }
 
 struct Worker {
@@ -98,8 +99,7 @@ pub(crate) struct SavedCues {
     undo_clear: Option<UndoClear>,
     playlist_order: u64,
     #[cfg(test)]
-    pub(crate) gate:
-        std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<std::sync::Barrier>>>>,
+    pub(crate) gate: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<std::sync::Barrier>>>>,
 }
 
 /// Refuse unknown/stale identities rather than attaching a cue to different
@@ -146,18 +146,24 @@ fn execute(request: Request, rejected: &mut std::collections::HashSet<Key>) -> R
                 Ok(pads)
             })();
             match &result {
-                Ok(_) => { rejected.remove(&key); }
-                Err(error) if error == "audio source changed; reimport before saving cues" => { rejected.insert(key.clone()); }
+                Ok(_) => {
+                    rejected.remove(&key);
+                }
+                Err(error) if error == "audio source changed; reimport before saving cues" => {
+                    rejected.insert(key.clone());
+                }
                 Err(_) => {}
             }
             Reply::Loaded(key, order, result)
         }
-        Request::Change(key, slot, value) => {
+        Request::Change(key, slot, value, order) => {
             let result = (|| {
                 if rejected.contains(&key) {
                     return Err("audio source changed; reimport before saving cues".into());
                 }
-                if !key.db.is_file() { return Err("catalog is missing".into()); }
+                if !key.db.is_file() {
+                    return Err("catalog is missing".into());
+                }
                 let mut catalog = Catalog::open(&key.db).map_err(|e| e.to_string())?;
                 let id = TrackId::new(key.id).map_err(|e| e.to_string())?;
                 match value {
@@ -168,7 +174,7 @@ fn execute(request: Request, rejected: &mut std::collections::HashSet<Key>) -> R
                 }
                 .map_err(|e| e.to_string())
             })();
-            Reply::Changed(key, result)
+            Reply::Changed(key, slot, order, result)
         }
     }
 }
@@ -242,15 +248,23 @@ impl SavedCues {
             }
             for slot in 0..PADS {
                 let imported = deck.track.as_ref().and_then(|t| t.hot_cue(slot + 1));
-                let value = imported
-                    .map(|c| c.start_ms)
-                    .or_else(|| session.edits[slot].map_or(session.saved[slot], |(_, value)| value));
+                let value = imported.map(|c| c.start_ms).or_else(|| {
+                    session.edits[slot].map_or(session.saved[slot], |(_, value)| value)
+                });
                 deck.pads[slot] = value.map(f64::from).filter(|ms| *ms <= deck.duration());
             }
             deck.saved_cues.note = session
-                .error
-                .as_ref()
-                .map(|error| format!("Cues are session-only: {error}"));
+                .write_errors
+                .iter()
+                .flatten()
+                .next()
+                .map(|error| format!("Cues are session-only: {error}"))
+                .or_else(|| {
+                    session
+                        .error
+                        .as_ref()
+                        .map(|error| format!("Cue restore unavailable: {error}"))
+                });
         }
     }
 }
@@ -276,7 +290,8 @@ impl LibraryApp {
                     .is_none()
                 && deck.pads[undo.slot].is_none()
         }) else {
-            self.notice = "Cannot undo hot cue clear: track is not loaded or pad is occupied".into();
+            self.notice =
+                "Cannot undo hot cue clear: track is not loaded or pad is occupied".into();
             return true;
         };
         deck.saved_cues
@@ -336,11 +351,27 @@ impl LibraryApp {
             }
             self.saved_cues.sessions.get_mut(&key).unwrap().edits[edit.slot] =
                 Some((edit.order, edit.value));
-            if let Err(error) =
-                self.saved_cues
-                    .send(Request::Change(key.clone(), edit.slot, edit.value))
+            let retries: Vec<_> = self.saved_cues.sessions[&key]
+                .write_errors
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, error)| (slot != edit.slot && error.is_some()).then_some(slot))
+                .filter_map(|slot| {
+                    self.saved_cues.sessions[&key].edits[slot]
+                        .map(|(order, value)| (slot, order, value))
+                })
+                .collect();
+            for (slot, order, value) in retries
+                .into_iter()
+                .chain(std::iter::once((edit.slot, edit.order, edit.value)))
             {
-                self.saved_cues.sessions.get_mut(&key).unwrap().error = Some(error);
+                if let Err(error) =
+                    self.saved_cues
+                        .send(Request::Change(key.clone(), slot, value, order))
+                {
+                    self.saved_cues.sessions.get_mut(&key).unwrap().write_errors[slot] =
+                        Some(error);
+                }
             }
             self.saved_cues.apply(&key, &mut self.decks.decks);
         }
@@ -369,6 +400,7 @@ impl LibraryApp {
                     match result {
                         Ok(pads) => {
                             session.saved = pads;
+                            session.error = None;
                             session.rejected_before = None;
                         }
                         Err(error) => {
@@ -379,9 +411,12 @@ impl LibraryApp {
                                     *edit = None;
                                 }
                             }
-                            if self.saved_cues.undo_clear.as_ref().is_some_and(|undo| {
-                                undo.key == key && undo.order < cutoff
-                            }) {
+                            if self
+                                .saved_cues
+                                .undo_clear
+                                .as_ref()
+                                .is_some_and(|undo| undo.key == key && undo.order < cutoff)
+                            {
                                 self.saved_cues.undo_clear = None;
                             }
                             session.error = Some(error);
@@ -389,9 +424,10 @@ impl LibraryApp {
                     }
                     key
                 }
-                Reply::Changed(key, result) => {
-                    if let Err(error) = result {
-                        self.saved_cues.sessions.get_mut(&key).unwrap().error = Some(error);
+                Reply::Changed(key, slot, order, result) => {
+                    let session = self.saved_cues.sessions.get_mut(&key).unwrap();
+                    if session.edits[slot].is_some_and(|(current, _)| current == order) {
+                        session.write_errors[slot] = result.err();
                     }
                     key
                 }
