@@ -227,21 +227,40 @@ pub fn analyze_key_file(path: &Path) -> Result<Option<Key>, TempoAnalysisError> 
 /// Identifies the unchanged estimator implementation, not its display notation.
 pub const KEY_ALGORITHM: &str = "oxidj-chroma-ks-2";
 
+#[cfg(test)]
 fn analyze_track_key_with(
     catalog: &mut Catalog,
     id: TrackId,
     decode: impl FnOnce(&Path) -> Result<Option<Key>, TempoAnalysisError>,
 ) -> Result<Option<Key>, TempoAnalysisError> {
-    crate::waveform::reconcile_track_source(catalog, id, true).map_err(|e| match e {
-        crate::WaveformAnalysisError::SourceUnreadable => TempoAnalysisError::SourceUnreadable,
-        other => TempoAnalysisError::Catalog(other.to_string()),
-    })?;
+    analyze_track_key_checked(catalog, id, decode, &mut reconcile_source)
+}
+
+fn reconcile_source(catalog: &mut Catalog, id: TrackId) -> Result<(), TempoAnalysisError> {
+    crate::waveform::reconcile_track_source(catalog, id, true)
+        .map(|_| ())
+        .map_err(|e| match e {
+            crate::WaveformAnalysisError::SourceUnreadable => TempoAnalysisError::SourceUnreadable,
+            other => TempoAnalysisError::Catalog(other.to_string()),
+        })
+}
+
+fn analyze_track_key_checked(
+    catalog: &mut Catalog,
+    id: TrackId,
+    decode: impl FnOnce(&Path) -> Result<Option<Key>, TempoAnalysisError>,
+    check_source: &mut impl FnMut(&mut Catalog, TrackId) -> Result<(), TempoAnalysisError>,
+) -> Result<Option<Key>, TempoAnalysisError> {
+    check_source(catalog, id)?;
     let track = catalog
         .read_track(id)
         .map_err(catalog_error)?
         .ok_or(TempoAnalysisError::UnknownTrack)?;
     let path = Path::new(&track.path);
     let digest = source_digest(path)?;
+    if digest != track.sha256 {
+        return Err(TempoAnalysisError::SourceChanged);
+    }
     if let Some(saved) = catalog.track_key(id).map_err(catalog_error)?
         && saved.algorithm == KEY_ALGORITHM
         && saved.source_sha256 == digest
@@ -270,17 +289,26 @@ pub fn analyze_track_tempo(
     id: TrackId,
     range: (u32, u32),
 ) -> Result<TempoOutcome, TempoAnalysisError> {
+    analyze_track_tempo_checked(catalog, id, range, &mut reconcile_source)
+}
+
+fn analyze_track_tempo_checked(
+    catalog: &mut Catalog,
+    id: TrackId,
+    range: (u32, u32),
+    check_source: &mut impl FnMut(&mut Catalog, TrackId) -> Result<(), TempoAnalysisError>,
+) -> Result<TempoOutcome, TempoAnalysisError> {
     options(range)?;
-    crate::waveform::reconcile_track_source(catalog, id, true).map_err(|e| match e {
-        crate::WaveformAnalysisError::SourceUnreadable => TempoAnalysisError::SourceUnreadable,
-        other => TempoAnalysisError::Catalog(other.to_string()),
-    })?;
+    check_source(catalog, id)?;
     let track = catalog
         .read_track(id)
         .map_err(catalog_error)?
         .ok_or(TempoAnalysisError::UnknownTrack)?;
     let path = Path::new(&track.path);
     let digest = source_digest(path)?;
+    if digest != track.sha256 {
+        return Err(TempoAnalysisError::SourceChanged);
+    }
     if catalog
         .computed_beat_grid(id)
         .map_err(catalog_error)?
@@ -326,6 +354,19 @@ pub fn analyze_catalog_tempo(
     track: Option<TrackId>,
     range: (u32, u32),
 ) -> Result<TempoReport, TempoAnalysisError> {
+    analyze_catalog_tempo_with_source_check(db, track, range, reconcile_source)
+}
+
+/// Analyze with source reconciliation owned by the caller's ordered I/O worker.
+/// The checker must finish the source move and publish its identity handoff before
+/// returning. Estimation remains on the calling thread, not that I/O worker.
+/// A digest that differs from the checked catalog identity still fails closed.
+pub fn analyze_catalog_tempo_with_source_check(
+    db: impl AsRef<Path>,
+    track: Option<TrackId>,
+    range: (u32, u32),
+    mut check_source: impl FnMut(&mut Catalog, TrackId) -> Result<(), TempoAnalysisError>,
+) -> Result<TempoReport, TempoAnalysisError> {
     options(range)?;
     let db = db.as_ref();
     if db.symlink_metadata().is_err() {
@@ -368,13 +409,18 @@ pub fn analyze_catalog_tempo(
         .map(|id| {
             (
                 *id,
-                analyze_track_key_with(&mut catalog, *id, analyze_key_file),
+                analyze_track_key_checked(&mut catalog, *id, analyze_key_file, &mut check_source),
             )
         })
         .collect();
     let outcomes = ids
         .into_iter()
-        .map(|id| (id, analyze_track_tempo(&mut catalog, id, range)))
+        .map(|id| {
+            (
+                id,
+                analyze_track_tempo_checked(&mut catalog, id, range, &mut check_source),
+            )
+        })
         .collect();
     Ok(TempoReport {
         outcomes,

@@ -613,7 +613,14 @@ impl LibraryApp {
         if ids.is_empty() {
             return;
         }
-        let cue_fence = self.saved_cues.fence();
+        self.pump_saved_cues(None);
+        let sources = match self.saved_cues.analysis_sources(self.db_path.clone()) {
+            Ok(sources) => sources,
+            Err(error) => {
+                self.notice = format!("Analysis failed: {error}");
+                return;
+            }
+        };
         let path = self.db_path.clone();
         let worker_path = path.clone();
         let progress = Arc::new(Progress::default());
@@ -631,18 +638,16 @@ impl LibraryApp {
                 if let Some(gate) = gate {
                     gate.wait();
                 }
-                if let Some(fence) = cue_fence {
-                    let _ = fence.recv();
-                }
                 let mut all = oxidj_application::TempoReport::default();
                 for id in ids {
                     if progress.cancel.load(Ordering::Relaxed) {
                         break;
                     }
-                    let one = oxidj_application::analyze_catalog_tempo(
+                    let one = oxidj_application::analyze_catalog_tempo_with_source_check(
                         &worker_path,
                         Some(id),
                         oxidj_application::DEFAULT_TEMPO_RANGE,
+                        |catalog, id| sources.check(catalog, id),
                     );
                     match one {
                         Ok(report) => {

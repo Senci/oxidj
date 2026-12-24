@@ -29,7 +29,8 @@ pub use oxidj_core::waveform::{Band as WaveformBand, Peak as WaveformPeak, Wavef
 pub use oxidj_library::{LibraryCounts, LibraryNode, LibrarySnapshot, LibraryTrack};
 pub use tempo::{
     DEFAULT_TEMPO_RANGE, FileTempo, KEY_ALGORITHM, TempoAnalysisError, TempoOutcome, TempoReport,
-    analyze_catalog_tempo, analyze_tempo_file, analyze_track_tempo,
+    analyze_catalog_tempo, analyze_catalog_tempo_with_source_check, analyze_tempo_file,
+    analyze_track_tempo,
 };
 pub use waveform::{
     WaveformAnalysisError, WaveformOutcome, WaveformReport, analyze_catalog_waveforms,

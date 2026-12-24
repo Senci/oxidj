@@ -146,6 +146,7 @@ impl From<&str> for SourceFailure {
 
 enum Request {
     Fence(Sender<()>),
+    Analysis(Key, Sender<Result<(), String>>),
     Batch(
         Vec<(Key, u64, u64)>,
         std::sync::Arc<crate::imports::Progress>,
@@ -183,8 +184,43 @@ impl From<String> for LoadError {
     }
 }
 
+/// Only source checks travel through the cue FIFO; estimation stays independent.
+pub(crate) struct AnalysisSources {
+    tx: std::sync::Weak<Sender<Request>>,
+    db: PathBuf,
+}
+
+impl AnalysisSources {
+    pub(crate) fn check(
+        &self,
+        catalog: &mut Catalog,
+        id: TrackId,
+    ) -> Result<(), oxidj_application::TempoAnalysisError> {
+        use oxidj_application::TempoAnalysisError;
+        let track = catalog
+            .read_track(id)
+            .map_err(|e| TempoAnalysisError::Catalog(e.to_string()))?
+            .ok_or(TempoAnalysisError::UnknownTrack)?;
+        let key = Key {
+            db: self.db.clone(),
+            id: id.as_u64(),
+            source: track.sha256,
+            path: track.path.into(),
+        };
+        let (tx, rx) = mpsc::channel();
+        self.tx
+            .upgrade()
+            .ok_or_else(|| TempoAnalysisError::Catalog("cue worker stopped".into()))?
+            .send(Request::Analysis(key, tx))
+            .map_err(|_| TempoAnalysisError::Catalog("cue worker stopped".into()))?;
+        rx.recv()
+            .map_err(|_| TempoAnalysisError::Catalog("cue worker stopped".into()))?
+            .map_err(TempoAnalysisError::Catalog)
+    }
+}
+
 struct Worker {
-    tx: Option<Sender<Request>>,
+    tx: Option<std::sync::Arc<Sender<Request>>>,
     rx: Receiver<Reply>,
     join: Option<std::thread::JoinHandle<()>>,
 }
@@ -266,7 +302,7 @@ fn execute(
     readonly: bool,
 ) -> Reply {
     match request {
-        Request::Fence(_) | Request::Batch(..) => unreachable!(),
+        Request::Fence(_) | Request::Analysis(..) | Request::Batch(..) => unreachable!(),
         Request::Load(key, order, verify_audio) => {
             let result = (|| {
                 let (catalog, id) = if verify_audio {
@@ -398,11 +434,14 @@ impl SavedCues {
         self.readonly
     }
 
-    pub(crate) fn fence(&self) -> Option<Receiver<()>> {
-        let worker = self.worker.as_ref()?;
-        let (tx, rx) = mpsc::channel();
-        worker.tx.as_ref()?.send(Request::Fence(tx)).ok()?;
-        Some(rx)
+    pub(crate) fn analysis_sources(&mut self, db: PathBuf) -> Result<AnalysisSources, String> {
+        // Initialize the worker even if no deck has ever been loaded.
+        let (tx, _) = mpsc::channel();
+        self.send(Request::Fence(tx))?;
+        Ok(AnalysisSources {
+            tx: std::sync::Arc::downgrade(self.worker.as_ref().unwrap().tx.as_ref().unwrap()),
+            db,
+        })
     }
 
     pub(crate) fn new(readonly: bool) -> Self {
@@ -512,6 +551,21 @@ impl SavedCues {
                             let _ = done.send(());
                             continue;
                         }
+                        // Reuse the exact deck reconciliation and alias handoff.
+                        // Analysis receives its acknowledgment only AFTER Rebound
+                        // has been published and aliases/conditional owners moved.
+                        let analysis_done = match request {
+                            Request::Analysis(key, done) => {
+                                request = Request::Load(key, 0, true);
+                                Some(done)
+                            }
+                            _ => None,
+                        };
+                        let mut analysis_result = if readonly {
+                            Err("catalog is read-only".to_owned())
+                        } else {
+                            Ok(())
+                        };
                         #[cfg(test)]
                         {
                             if batch_item {
@@ -529,7 +583,9 @@ impl SavedCues {
                             Request::Load(key, ..)
                             | Request::Change(key, ..)
                             | Request::Conditional(key, ..) => key,
-                            Request::Fence(_) | Request::Batch(..) => unreachable!(),
+                            Request::Fence(_) | Request::Analysis(..) | Request::Batch(..) => {
+                                unreachable!()
+                            }
                         };
                         if let Some(current) = aliases.get(key) {
                             *key = current.clone();
@@ -562,16 +618,17 @@ impl SavedCues {
                                 }
                                 drop(snapshot);
                                 let mut db = Catalog::open(&key.db).map_err(|e| e.to_string())?;
-                                let moved =
-                                    oxidj_application::reconcile_track_source(&mut db, id, false)
-                                        .map_err(|e| {
-                                        match e {
+                                let moved = oxidj_application::reconcile_track_source(
+                                    &mut db,
+                                    id,
+                                    analysis_done.is_some(),
+                                )
+                                .map_err(|e| match e {
                                     oxidj_application::WaveformAnalysisError::DifferentAudio(
                                         message,
                                     ) => SourceFailure::Changed(message),
                                     other => SourceFailure::Other(other.to_string()),
-                                }
-                                    })?;
+                                })?;
                                 let mut next = key.clone();
                                 next.source = db
                                     .read_track(id)
@@ -613,9 +670,15 @@ impl SavedCues {
                                             SourceFailure::Other(_) => active.unchecked += 1,
                                         }
                                     }
-                                    let _ = replies.send(Reply::SourceNotice(error.message()));
+                                    let message = error.message();
+                                    analysis_result = Err(message.clone());
+                                    let _ = replies.send(Reply::SourceNotice(message));
                                 }
                             }
+                        }
+                        if let Some(done) = analysis_done {
+                            let _ = done.send(analysis_result);
+                            continue;
                         }
                         // Keep draining accepted writes even if the UI has closed.
                         let _ =
@@ -632,11 +695,12 @@ impl SavedCues {
                 })
                 .map_err(|e| e.to_string())?;
             self.worker = Some(Worker {
-                tx: Some(tx),
+                tx: Some(std::sync::Arc::new(tx)),
                 rx,
                 join: Some(join),
             });
         }
+        let counted = !matches!(request, Request::Fence(_) | Request::Analysis(..));
         self.worker
             .as_ref()
             .unwrap()
@@ -645,7 +709,9 @@ impl SavedCues {
             .unwrap()
             .send(request)
             .map_err(|_| "cue worker stopped".to_owned())?;
-        self.pending += 1;
+        if counted {
+            self.pending += 1;
+        }
         Ok(())
     }
 

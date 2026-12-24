@@ -788,6 +788,73 @@ fn edited_tags_different_audio_and_missing_waveform_refuse_real_widgets() {
     }
 }
 #[test]
+fn edited_tags_analyze_inflight_move_keeps_pad_edits_across_restart() {
+    let (root, db, old) = fixture("analyze-inflight-cues", "flac");
+    let mut h = Harness::new(db.clone());
+    h.select_and_load("prepared.flac", egui::Key::A);
+    h.select_and_load("prepared.flac", egui::Key::B);
+    h.wait_cues();
+    h.seek(0, 1000.0);
+    h.click(h.layout().pads[0].unwrap()[2].center());
+    h.wait_cues();
+    retag(Path::new(&old.path), "Analyze pending", false);
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    h.app.tempo_step_gate = Some(gate.clone());
+    click_named(&mut h, "Analyze selected tracks: BPM, grid and key");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while h
+        .app
+        .tempo_progress
+        .done
+        .load(std::sync::atomic::Ordering::Relaxed)
+        == 0
+    {
+        h.settle();
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let current = Catalog::open_read_only(&db)
+        .unwrap()
+        .read_track(old.id)
+        .unwrap()
+        .unwrap();
+    assert_ne!(current.sha256, old.sha256);
+    assert!(
+        h.app.tempo_job.is_some(),
+        "Analyze is held after committing the move"
+    );
+    h.seek(0, 2500.0);
+    h.click(h.layout().pads[0].unwrap()[5].center());
+    h.wait_cues();
+    // Release even on the RED path, so the test cannot strand an analysis worker.
+    let pending = Catalog::open_read_only(&db)
+        .unwrap()
+        .hot_cues(old.id, current.sha256)
+        .unwrap();
+    gate.wait();
+    wait_jobs(&mut h);
+    assert_eq!(
+        pending[5],
+        Some(2500),
+        "pad accepted after Analyze moved the digest must persist before Analyze completes"
+    );
+    assert_eq!(h.deck(0).pads[5], Some(2500.0));
+    assert_eq!(h.deck(1).pads[5], Some(2500.0));
+    h.seek(1, 3500.0);
+    h.click(h.layout().pads[1].unwrap()[6].center());
+    h.wait_cues();
+    drop(h);
+    let mut restarted = Harness::new(db);
+    restarted.select_and_load("prepared.flac", egui::Key::A);
+    restarted.wait_cues();
+    for (slot, ms) in [(2, 1000.0), (5, 2500.0), (6, 3500.0)] {
+        assert_eq!(restarted.deck(0).pads[slot], Some(ms));
+    }
+    drop(restarted);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn edited_tags_cue_queued_during_check_is_not_lost_and_frames_progress() {
     let (root, db, old) = fixture("concurrent-retag-pad", "flac");
     let mut h = Harness::new(db);
