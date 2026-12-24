@@ -2,7 +2,7 @@
 
 Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
 
-## Saved key suggestions v31 — candidate, independent review pending
+## Saved key suggestions v31 — independently approved
 
 Schema 14 persists source/algorithm-bound keys and no-confident-key results.
 Single/bulk Analyze saves grids and keys independently; Stop keeps completed
@@ -18,10 +18,14 @@ recomputes them. BPM-only libraries catch up through Unanalyzed. Suggestions
 remain local: XML bytes are unchanged and omissions counted. The aggregate-only
 no-write `catalog compare-keys --db PATH` uses a closed checkpointed catalog.
 Seven focused production-widget tests and the CLI byte/no-write regression pass;
-Tier 1 passed; final full-gate evidence belongs to the handoff commit/card.
-Lead captures, real-music judgement and independent review remain pending.
+Independent review approved `bb706c5efafcc6e8651aa05403d7361d8b2833b7`;
+`cargo xtask ci-full` exit 0, `ci=ok test=ok ui-test=ok deny=ok [all pass]`
+(UI: 498 passed, 4 ignored). Lead synthetic day/night captures are included.
+Real-music accuracy judgement remains pending. Library format 14 cannot be
+opened by older versions after migration.
 [Evidence and report instructions](../docs/milestones/v31-saved-keys/README.md).
-No estimator tuning or new vendor/hardware qualification; no publication/install.
+No estimator tuning or new vendor/hardware qualification. Protected publication:
+`t_2d63f77b`; installation is owner-managed and not part of that task.
 
 ## Folder playlists v30 — independently approved
 

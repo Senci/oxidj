@@ -1,6 +1,6 @@
 # Project Status
 
-## Saved key suggestions (v31) — candidate, independent review pending
+## Saved key suggestions (v31) — independently approved
 
 Schema 14 adds source-bound `track_keys`, including completed no-confident-key
 results. Analyze saves keys independently from grids for single/bulk selections;
@@ -25,11 +25,15 @@ identifying text. It requires a closed current-schema checkpointed catalog.
 
 Focused actual-egui evidence: 7 passed; comparison CLI and byte-identical XML:
 1 passed; `cargo xtask ci` exit 0, `layers=ok fmt=ok clippy=ok check=ok [all pass]`.
-Final-tree full-gate result is recorded in the handoff commit and task
-`t_26d26dbc`; review pending. [Evidence/runbook](../docs/milestones/v31-saved-keys/README.md).
-Lead captures (`night.png`, `day.png`) and real-music accuracy judgement are
-pending, not worker prerequisites. No estimator tuning, push, merge, install,
-real-library access or new vendor/hardware qualification is claimed.
+Independent review in `t_26d26dbc` approved
+`bb706c5efafcc6e8651aa05403d7361d8b2833b7`; `cargo xtask ci-full` exit 0,
+`ci=ok test=ok ui-test=ok deny=ok [all pass]` (UI: 498 passed, 4 ignored).
+[Evidence/runbook](../docs/milestones/v31-saved-keys/README.md).
+Lead synthetic captures (`night.png`, `day.png`) are included; real-music accuracy
+remains unmeasured. Library format 14 cannot be opened by older versions after
+migration. Protected publication: `t_2d63f77b`; installation is owner-managed.
+No estimator tuning, real-library access or new vendor/hardware qualification
+is claimed.
 
 ## Folder tracks in playlists (v30) — independently approved
 

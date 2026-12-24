@@ -1,13 +1,16 @@
 # v31 — Saved local key suggestions
 
-Candidate on `feature/saved-key-suggestions-v31`, task `t_26d26dbc`.
-Independent `oxidj-codex` review is pending. No push, merge or install.
+Independently approved on `feature/saved-key-suggestions-v31`, task `t_26d26dbc`,
+at `bb706c5efafcc6e8651aa05403d7361d8b2833b7`.
+Protected publication: `t_2d63f77b`; installation is owner-managed, not part of
+that merge-only task.
 
 ## Product contract
 
 - Schema 14 adds `track_keys` with track ID, source SHA-256, algorithm and a
   nullable key code. Null means a completed abstention, not missing analysis.
   Migration, rollback, preflight and newer-schema refusal remain enforced.
+  Older versions cannot open the library after migration to format 14.
 - Single/bulk Analyze saves key and grid outcomes independently. Same source and
   algorithm reuse results without decoding; changed audio recomputes. Stop keeps
   finished results. The estimator itself is unchanged.
@@ -53,8 +56,10 @@ Storage/application/core tests also cover migrations, source/algorithm cache
 reuse and all 24 Camelot labels; these run in the full gate.
 
 Tier 1: exit 0, `layers=ok fmt=ok clippy=ok check=ok [all pass]`.
-Final-tree `cargo xtask ci-full` runs in the background with notification; see
-`target/v31-final-ci-full.log` and the handoff commit body for its actual result.
+Independent `cargo xtask ci-full` exit 0:
+`ci=ok test=ok ui-test=ok deny=ok [all pass]` (UI: 498 passed, 4 ignored).
+The long-key deck-widget and restart/Details regressions passed, as did
+`git diff --check` against the approved base.
 These are synthetic functional checks, not real-music estimator-accuracy proof.
 
 ## Read-only comparison on real music (lead)
@@ -79,9 +84,12 @@ Own-track rows and empty imported labels are excluded. Imported labels are
 comparison references, not ground truth. Real-music judgement is pending and
 must not be inferred from injected key results in tests.
 
-## Captures (lead-owned, pending)
+## Captures (lead-owned, synthetic)
 
-The lead takes `night.png` and `day.png` here; the worker does not drive the
-screen or wait for captures. Show an imported label beside a `~Camelot`
-suggestion, a loaded deck and Details attribution. No capture is claimed present
-until the lead adds it. No hardware/vendor interoperability claim is made.
+- [Night](night.png): synthetic demo library with imported and suggested keys,
+  loaded decks, and Details showing the suggestion's Camelot key and name.
+- [Day](day.png): search for `4a` finds imported `4A` and suggested `~4A` rows;
+  decks and Details are empty in this capture.
+
+Both captures were inspected for privacy: synthetic demo metadata only, no home
+paths. No hardware/vendor interoperability claim is made.
