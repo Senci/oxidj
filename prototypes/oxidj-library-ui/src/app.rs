@@ -747,6 +747,15 @@ impl LibraryApp {
     }
 
     pub(crate) fn load_imported_member(&mut self, member: usize, deck: usize) {
+        // Own playlist rows are catalog identities, not path aliases. Loading
+        // must keep the original cues, grids and missing-file behavior.
+        if let Ok(db) = &self.catalog
+            && let Ok(own) = db.own_track_ids()
+            && let Some(id) = own.get(&member)
+        {
+            self.load_deck(deck, id.as_u64());
+            return;
+        }
         let result = (|| {
             let imported = self.imported_navigation.as_ref().map_err(Clone::clone)?;
             let imported = imported

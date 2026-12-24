@@ -54,13 +54,38 @@ pub fn folder_track_title(path: &str, tags: Option<&FileTags>) -> String {
 }
 
 impl Catalog {
+    /// Durable catalog identity for each materialized folder-track row.
+    pub fn own_track_ids(&self) -> Result<HashMap<usize, TrackId>, CatalogError> {
+        let mut stmt = self
+            .connection
+            .prepare("SELECT track_position,track_id FROM library_own_tracks")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+        rows.map(|row| {
+            let (position, id) = row?;
+            let position = usize::try_from(position)
+                .map_err(|_| CatalogError::InvalidRecord("invalid own-track position"))?;
+            let id = u64::try_from(id)
+                .map_err(|_| CatalogError::InvalidRecord("invalid own-track identity"))?;
+            Ok((
+                position,
+                TrackId::new(id)
+                    .map_err(|_| CatalogError::InvalidRecord("invalid own-track identity"))?,
+            ))
+        })
+        .collect()
+    }
+
     /// Imported-library position of each audio reference, for every track that
     /// has one. Same rule as the per-track lookups: the exact location first,
     /// else one unambiguous device-relative `/Contents/` suffix.
     pub fn library_positions(&self) -> Result<HashMap<TrackId, usize>, CatalogError> {
+        let own = self.own_track_ids()?;
         let mut exact: HashMap<Vec<u8>, usize> = HashMap::new();
         let mut device: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
         for (position, track) in self.list_library_tracks()?.into_iter().enumerate() {
+            if own.contains_key(&position) {
+                continue;
+            }
             let Some(path) = decoded_path(&track.location) else {
                 continue;
             };
@@ -84,6 +109,10 @@ impl Catalog {
             if let Some(position) = position {
                 found.insert(track.id, position);
             }
+        }
+        // Own rows are linked only by durable catalog id, never by path.
+        for (position, id) in own {
+            found.insert(id, position);
         }
         Ok(found)
     }
@@ -188,6 +217,31 @@ mod tests {
             "exact, suffix, ambiguous, unknown"
         );
         drop(catalog);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn own_positions_bind_to_catalog_identity_not_a_matching_path() {
+        let root = scratch("own-positions");
+        let mut db = Catalog::open(root.join("catalog.sqlite")).unwrap();
+        let a = db.insert_track("a", "/music/a.wav", [1; 32], 1).unwrap().id;
+        let b = db.insert_track("b", "/music/b.wav", [2; 32], 1).unwrap().id;
+        db.create_playlist_with_tracks(
+            "Own",
+            &[crate::PlaylistTrack::Catalog {
+                id: a,
+                sha256: [1; 32],
+            }],
+            None,
+        )
+        .unwrap();
+        db.connection
+            .execute("UPDATE library_tracks SET location='/music/b.wav'", [])
+            .unwrap();
+        assert_eq!(db.library_positions().unwrap().get(&a), Some(&0));
+        assert_eq!(db.library_positions().unwrap().get(&b), None);
+        assert_eq!(db.own_track_ids().unwrap().get(&0), Some(&a));
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -205,6 +205,49 @@ fn deck_name(shell: &Shell, deck: usize) -> Option<&str> {
 }
 
 #[test]
+fn folder_playlist_rows_keep_catalog_identity_when_audio_is_missing() {
+    let (root, db) = catalog_root("v30-own-rows");
+    let mut catalog = Catalog::open(&db).unwrap();
+    let track = catalog.list_tracks().unwrap().remove(0);
+    catalog.set_hot_cue(track.id, track.sha256, 1, 200).unwrap();
+    catalog
+        .create_playlist_with_tracks(
+            "Folder playlist",
+            &[oxidj_library::PlaylistTrack::Catalog {
+                id: track.id,
+                sha256: track.sha256,
+            }],
+            None,
+        )
+        .unwrap();
+    // Missing audio remains attached to its catalog identity and metadata.
+    std::fs::remove_file(&track.path).unwrap();
+    drop(catalog);
+    let mut shell = Shell::new(&db, 1440.0);
+    assert_eq!(
+        shell.app.rows.catalog.len(),
+        3,
+        "materialized rows never duplicate All tracks"
+    );
+    assert_eq!(shell.app.rows.imported[0].id, Some(track.id.as_u64()));
+    assert_eq!(
+        shell.app.rows.imported[0].availability,
+        Some(TrackAvailability::Missing)
+    );
+    shell.app.load_imported_member(0, 0);
+    assert_eq!(
+        shell.app.decks.decks[0].track.as_ref().unwrap().id,
+        track.id.as_u64()
+    );
+    assert!(
+        !shell.app.notice.contains("Playlist load refused"),
+        "own track bypasses path resolver"
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn title_comes_first_and_search_covers_every_shown_fact() {
     let (root, db) = library("v28-search");
     let mut shell = Shell::new(&db, 1440.0);
