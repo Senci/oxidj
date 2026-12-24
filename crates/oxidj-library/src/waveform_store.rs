@@ -266,7 +266,7 @@ impl Catalog {
         }
         let mut statement = self
             .connection
-            .prepare("SELECT position, location FROM library_tracks ORDER BY position")?;
+            .prepare("SELECT position, location FROM library_tracks WHERE position NOT IN (SELECT track_position FROM library_own_tracks) ORDER BY position")?;
         let mut rows = statement.query([])?;
         let mut found = None;
         while let Some(row) = rows.next()? {
@@ -293,7 +293,7 @@ impl Catalog {
             let found: Option<i64> = self
                 .connection
                 .query_row(
-                    "SELECT MIN(position) FROM library_tracks WHERE location=?1",
+                    "SELECT MIN(position) FROM library_tracks WHERE location=?1 AND position NOT IN (SELECT track_position FROM library_own_tracks)",
                     [location],
                     |row| row.get(0),
                 )

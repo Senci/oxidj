@@ -360,6 +360,9 @@ impl Catalog {
         Ok(match self.local_track_for_library_location(location)? {
             LocalMatch::Found(id) => match self.computed_beat_grid(id)? {
                 Some(stored) => LibraryComputedGrid::Found(stored),
+                None if self.own_track_for_location(location)?.is_some() => {
+                    LibraryComputedGrid::NotAnalyzed
+                }
                 None => self.same_identity_suffix_grid(location, id)?,
             },
             LocalMatch::NoMatch => LibraryComputedGrid::NoMatch,
@@ -496,6 +499,10 @@ impl Catalog {
         &self,
         location: &str,
     ) -> Result<LocalMatch, CatalogError> {
+        // Own rows resolve exclusively through their durable catalog identity.
+        if let Some(id) = self.own_track_for_location(location)? {
+            return Ok(LocalMatch::Found(id));
+        }
         let Some(wanted) = super::waveform_store::decoded_path(location) else {
             return Ok(LocalMatch::NoMatch);
         };
@@ -1116,7 +1123,7 @@ mod tests {
             .connection
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 12);
+        assert_eq!(version, crate::SCHEMA_VERSION);
         c.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,1,123,?1)", [[7_u8; 32].as_slice()]).unwrap();
         for sql in [
             "INSERT INTO track_hot_cues VALUES(1,0,1,zeroblob(32))",
@@ -1172,7 +1179,7 @@ mod tests {
             .connection
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 12);
+        assert_eq!(version, crate::SCHEMA_VERSION);
         drop(c);
         let _ = std::fs::remove_file(path);
     }
@@ -1211,7 +1218,7 @@ mod tests {
             .connection
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 12);
+        assert_eq!(version, crate::SCHEMA_VERSION);
         drop(catalog);
         let _ = std::fs::remove_file(path);
     }
@@ -1310,7 +1317,7 @@ mod tests {
             .connection
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 12);
+        assert_eq!(version, crate::SCHEMA_VERSION);
         assert_eq!(catalog.list_tracks().unwrap().len(), 1);
         let count: i64 = catalog
             .connection
@@ -1363,7 +1370,7 @@ mod tests {
             (version, journal.to_ascii_lowercase().as_str()),
             (crate::SCHEMA_VERSION, "wal")
         );
-        assert_eq!(crate::SCHEMA_VERSION, 12);
+        assert_eq!(crate::SCHEMA_VERSION, 13);
         let id = catalog.list_tracks().unwrap()[0].id;
         let kept: Vec<u8> = catalog
             .connection

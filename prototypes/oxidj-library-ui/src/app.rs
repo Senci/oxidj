@@ -193,7 +193,7 @@ pub(crate) struct LibraryApp {
     pub(crate) catalog_rename_name: String,
     pub(crate) catalog_remove_pending: Option<crate::playlists::RemovePending>,
     /// Further selected tracks of the add or create dialog.
-    pub(crate) playlist_extra: Vec<oxidj_library::ImportedTrackGuard>,
+    pub(crate) playlist_extra: Vec<oxidj_library::PlaylistTrack>,
     pub(crate) undo: Option<crate::playlists::Undo>,
     /// The open dialog has not been painted yet.
     pub(crate) dialog_fresh: bool,
@@ -211,12 +211,12 @@ pub(crate) struct LibraryApp {
     pub(crate) selected_imported_guard: Option<oxidj_library::ImportedTrackGuard>,
     pub(crate) catalog_append_pending: Option<(
         usize,
-        oxidj_library::ImportedTrackGuard,
+        oxidj_library::PlaylistTrack,
         Option<(Vec<usize>, AppendTarget)>,
     )>,
     pub(crate) catalog_create_pending: Option<(
         usize,
-        oxidj_library::ImportedTrackGuard,
+        oxidj_library::PlaylistTrack,
         Option<(Vec<usize>, oxidj_library::FolderCreateGuard)>,
     )>,
     pub(crate) catalog_create_name: String,
@@ -747,6 +747,15 @@ impl LibraryApp {
     }
 
     pub(crate) fn load_imported_member(&mut self, member: usize, deck: usize) {
+        // Own playlist rows are catalog identities, not path aliases. Loading
+        // must keep the original cues, grids and missing-file behavior.
+        if let Ok(db) = &self.catalog
+            && let Ok(own) = db.own_track_ids()
+            && let Some(id) = own.get(&member)
+        {
+            self.load_deck(deck, id.as_u64());
+            return;
+        }
         let result = (|| {
             let imported = self.imported_navigation.as_ref().map_err(Clone::clone)?;
             let imported = imported

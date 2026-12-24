@@ -205,6 +205,50 @@ fn deck_name(shell: &Shell, deck: usize) -> Option<&str> {
 }
 
 #[test]
+fn folder_playlist_rows_keep_catalog_identity_when_audio_is_missing() {
+    let (root, db) = catalog_root("v30-own-rows");
+    let mut catalog = Catalog::open(&db).unwrap();
+    let track = catalog.list_tracks().unwrap().remove(0);
+    catalog.set_hot_cue(track.id, track.sha256, 1, 200).unwrap();
+    catalog
+        .create_playlist_with_tracks(
+            "Folder playlist",
+            &[oxidj_library::PlaylistTrack::Catalog {
+                id: track.id,
+                sha256: track.sha256,
+                metadata: Default::default(),
+            }],
+            None,
+        )
+        .unwrap();
+    // Missing audio remains attached to its catalog identity and metadata.
+    std::fs::remove_file(&track.path).unwrap();
+    drop(catalog);
+    let mut shell = Shell::new(&db, 1440.0);
+    assert_eq!(
+        shell.app.rows.catalog.len(),
+        3,
+        "materialized rows never duplicate All tracks"
+    );
+    assert_eq!(shell.app.rows.imported[0].id, Some(track.id.as_u64()));
+    assert_eq!(
+        shell.app.rows.imported[0].availability,
+        Some(TrackAvailability::Missing)
+    );
+    shell.app.load_imported_member(0, 0);
+    assert_eq!(
+        shell.app.decks.decks[0].track.as_ref().unwrap().id,
+        track.id.as_u64()
+    );
+    assert!(
+        !shell.app.notice.contains("Playlist load refused"),
+        "own track bypasses path resolver"
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn title_comes_first_and_search_covers_every_shown_fact() {
     let (root, db) = library("v28-search");
     let mut shell = Shell::new(&db, 1440.0);
@@ -783,6 +827,57 @@ fn right_click_menu_acts_on_the_row_under_the_pointer() {
 }
 
 #[test]
+fn mixed_folder_and_imported_rows_drag_to_nested_playlist_then_undo() {
+    let (root, db) = library("v30-mixed-drag");
+    let extra = root.join("audio/zz-folder.wav");
+    std::fs::copy(root.join("audio/tone-a.wav"), &extra).unwrap();
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(root.join("audio"))
+        .unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    let row = text_rect(&mut shell, "zz-folder.wav").center();
+    let out = shell.right_click(row);
+    let menu = targets(&out);
+    assert!(
+        menu.iter()
+            .any(|(name, _, on)| name == "Add to playlist…" && *on)
+    );
+    shell.click(find(&nodes(&out), "Add to playlist…").2.center());
+    assert!(shell.app.catalog_append_pending.is_some());
+    plain(&mut shell, egui::Key::Escape);
+    let first = text_rect(&mut shell, "Song 0").center();
+    shell.click(first);
+    let extra_row = text_rect(&mut shell, "zz-folder.wav").center();
+    click_with(&mut shell, extra_row, CTRL);
+    assert_eq!(shell.app.selection().len(), 2);
+    let target = playlist_rows(&mut shell, "Warm-up")[0].1.center();
+    start_drag(&mut shell, extra_row);
+    release(&mut shell, target);
+    assert_eq!(
+        members(&shell, &[0, 0]),
+        [0, 1, 2, 3, 0, 10],
+        "{}",
+        shell.app.notice
+    );
+    assert_eq!(shell.app.rows.catalog.len(), 4);
+    assert_eq!(
+        shell.app.rows.imported[10].id,
+        shell.app.rows.catalog.last().unwrap().id
+    );
+    press(&mut shell, egui::Key::Z, CTRL);
+    assert_eq!(members(&shell, &[0, 0]), [0, 1, 2, 3]);
+    shell.app.reload();
+    assert_eq!(
+        shell.app.rows.catalog.len(),
+        4,
+        "unused materialized row stays out of All tracks"
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn several_tracks_are_added_removed_and_undone_together() {
     let (root, db) = library("v28-multi");
     let mut shell = Shell::new(&db, 1440.0);
@@ -991,6 +1086,97 @@ fn has(out: &egui::FullOutput, name: &str) -> bool {
 }
 
 #[test]
+fn folder_title_is_preserved_if_file_disappears_after_tags_are_loaded() {
+    let (root, db) = catalog_root("v30-loaded-title");
+    let path = root.join("audio/tone-a.wav");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let mut info = b"INFOINAM".to_vec();
+    let text = b"Loaded title\0";
+    info.extend((text.len() as u32).to_le_bytes());
+    info.extend(text);
+    if info.len() % 2 == 1 {
+        info.push(0);
+    }
+    bytes.extend(b"LIST");
+    bytes.extend((info.len() as u32).to_le_bytes());
+    bytes.extend(info);
+    let size = (bytes.len() - 8) as u32;
+    bytes[4..8].copy_from_slice(&size.to_le_bytes());
+    std::fs::write(&path, bytes).unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    for _ in 0..100 {
+        shell.settle();
+        if shell
+            .app
+            .rows
+            .catalog
+            .iter()
+            .any(|r| r.title == "Loaded title")
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let at = text_rect(&mut shell, "Loaded title").center();
+    std::fs::remove_file(path).unwrap();
+    let out = shell.right_click(at);
+    shell.click(find(&nodes(&out), "New playlist…").2.center());
+    shell.frame(
+        vec![egui::Event::Text("Missing title".into())],
+        Default::default(),
+    );
+    plain(&mut shell, egui::Key::Enter);
+    let snapshot = Catalog::open_read_only(&db)
+        .unwrap()
+        .library_snapshot()
+        .unwrap();
+    assert_eq!(snapshot.tracks[0].title, "Loaded title");
+    assert_eq!(shell.app.rows.imported[0].title, "Loaded title");
+    assert_eq!(
+        shell.app.rows.imported[0].availability,
+        Some(TrackAvailability::Missing)
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn folder_only_library_can_create_all_selected_and_undo_creation() {
+    let (root, db) = catalog_root("v30-create-folder");
+    let mut shell = Shell::new(&db, 1440.0);
+    press(&mut shell, egui::Key::A, CTRL);
+    // As with Analyze and Remove, filtering does not discard selected rows.
+    shell.app.search = "tone-a".into();
+    shell.settle();
+    assert_eq!(shell.app.selection().len(), 3);
+    press_named(&mut shell, "Create playlist from selected…");
+    assert!(
+        shell.app.catalog_create_pending.is_some(),
+        "folder selections can create playlists"
+    );
+    shell.frame(
+        vec![egui::Event::Text("Own trio".into())],
+        Default::default(),
+    );
+    plain(&mut shell, egui::Key::Enter);
+    assert_eq!(members(&shell, &[0]), [0, 1, 2], "{}", shell.app.notice);
+    assert_eq!(shell.app.rows.catalog.len(), 3);
+    press(&mut shell, egui::Key::Z, CTRL);
+    assert!(
+        Catalog::open_read_only(&db)
+            .unwrap()
+            .library_snapshot()
+            .unwrap()
+            .roots
+            .is_empty(),
+        "Undo removes the newly created playlist, not just later members"
+    );
+    assert_eq!(shell.app.rows.catalog.len(), 3);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn new_playlist_takes_every_selected_track() {
     let (root, db) = library("v28-create");
     let mut shell = Shell::new(&db, 1440.0);
@@ -1035,6 +1221,136 @@ fn empty_library_offers_the_folder_dialog_and_imports_from_the_keyboard() {
     plain(&mut shell, egui::Key::Enter);
     wait_import(&mut shell);
     assert_eq!(shell.app.tracks.len(), 3, "{}", shell.app.notice);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn folder_picker_navigation_keeps_typing_in_the_selected_path() {
+    for action in ["row", "up", "place"] {
+        let (root, db) = library(&format!("v30-picker-{action}"));
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        let mut shell = Shell::new(&db, 1356.0);
+        shell.screen.max.y = 739.0;
+        shell.app.import_root = root.display().to_string();
+        shell.app.open_import_dialog();
+        let out = shell.settle();
+        let label = match action {
+            "row" => "child",
+            "up" => "Up",
+            _ => "Home",
+        };
+        shell.click(find(&nodes(&out), label).2.center());
+        // Real keyboard delivery includes both a Space key and text event.
+        let text = root.join("a folder with spaces").display().to_string();
+        shell.frame(
+            vec![
+                egui::Event::Text(text.clone()),
+                egui::Event::Key {
+                    key: egui::Key::Space,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                },
+            ],
+            Default::default(),
+        );
+        assert!(shell.app.import_job.is_none(), "{action}: must not import");
+        let picker = shell.app.picker.as_ref().expect("typing keeps picker open");
+        assert_eq!(
+            picker.typed, text,
+            "{action}: typing replaces selected path"
+        );
+        drop(shell);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn folder_picker_click_then_enter_adds_the_chosen_folder() {
+    let (root, db) = library("v30-picker-enter");
+    let mut shell = Shell::new(&db, 1356.0);
+    shell.app.import_root = root.display().to_string();
+    shell.app.open_import_dialog();
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "audio").2.center());
+    plain(&mut shell, egui::Key::Enter);
+    assert!(shell.app.picker.is_none(), "Enter confirms clicked folder");
+    wait_import(&mut shell);
+    assert_eq!(
+        shell.app.import_root,
+        root.join("audio").display().to_string()
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn folder_picker_first_visible_frame_has_its_settled_position() {
+    let (root, db) = library("v30-picker-position");
+    let mut shell = Shell::new(&db, 1356.0);
+    shell.screen.max.y = 739.0;
+    shell.app.import_root = root.display().to_string();
+    shell.app.open_import_dialog();
+    let mut first = shell.frame(vec![], Default::default());
+    // egui's initial Area sizing pass is invisible and has no access nodes.
+    if !has(&first, "Folder path") {
+        first = shell.frame(vec![], Default::default());
+    }
+    let first_path = find(&nodes(&first), "Folder path").2;
+    let settled = shell.settle();
+    assert_eq!(first_path, find(&nodes(&settled), "Folder path").2);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn folder_picker_tab_then_space_explicitly_confirms() {
+    let (root, db) = library("v30-picker-tab");
+    std::fs::create_dir_all(root.join("empty")).unwrap();
+    let mut shell = Shell::new(&db, 1356.0);
+    shell.app.import_root = root.display().to_string();
+    shell.app.open_import_dialog();
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "empty").2.center());
+    plain(&mut shell, egui::Key::Tab);
+    plain(&mut shell, egui::Key::Space);
+    assert!(
+        shell.app.picker.is_none(),
+        "Tab then Space explicitly confirms"
+    );
+    wait_import(&mut shell);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn text_dialogs_do_not_arm_space_when_the_field_loses_focus() {
+    let (root, db) = library("v30-text-dialog-space");
+    let mut shell = Shell::new(&db, 1356.0);
+    press(&mut shell, egui::Key::A, CTRL);
+    press_named(&mut shell, "Create playlist from selected…");
+    let label = texts(&shell.settle())
+        .into_iter()
+        .find(|(t, _)| t.starts_with("New playlist with "))
+        .unwrap()
+        .1;
+    shell.click(label.center());
+    plain(&mut shell, egui::Key::Space);
+    assert!(shell.app.catalog_create_pending.is_some());
+    assert!(shell.app.dialog_error.is_none());
+    plain(&mut shell, egui::Key::Escape);
+    open_export(&mut shell);
+    let label = texts(&shell.settle())
+        .into_iter()
+        .find(|(t, _)| t == "Export library for Rekordbox")
+        .unwrap()
+        .1;
+    shell.click(label.center());
+    plain(&mut shell, egui::Key::Space);
+    assert!(shell.app.catalog_export_open);
+    assert!(shell.app.dialog_error.is_none());
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }

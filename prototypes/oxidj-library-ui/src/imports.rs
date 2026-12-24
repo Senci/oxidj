@@ -69,6 +69,7 @@ pub(crate) struct Picker {
     entries: Vec<(String, bool)>,
     error: Option<String>,
     fresh: bool,
+    enter_ready: bool,
 }
 
 impl Picker {
@@ -97,6 +98,7 @@ impl Picker {
             entries: vec![],
             error: None,
             fresh: true,
+            enter_ready: false,
         };
         picker.open(dir);
         picker
@@ -245,6 +247,9 @@ impl LibraryApp {
         let music = picker.purpose == PickFor::Music;
         let height = (ctx.content_rect().height() - 300.0).clamp(96.0, 320.0);
         let mut go = None;
+        let mut navigation = false;
+        let mut submit = false;
+        let path_id = egui::Id::unique("picker-path");
         let shown = dialog(ctx, "file-picker", title, 560.0, tokens, |ui| {
             if music {
                 ui.label(
@@ -258,6 +263,7 @@ impl LibraryApp {
                 for (name, path) in places() {
                     if ui.button(&name).clicked() {
                         go = Some(path);
+                        navigation = true;
                     }
                 }
             });
@@ -266,9 +272,11 @@ impl LibraryApp {
                 let button = tool_button(ui, tokens, Icon::ChevronUp, None, "Up", up.is_some());
                 if button.clicked() {
                     go = up;
+                    navigation = true;
                 }
                 let path = ui.add(
                     egui::TextEdit::singleline(&mut picker.typed)
+                        .id(path_id)
                         .desired_width(f32::INFINITY)
                         .min_size(egui::vec2(0.0, theme::CONTROL_HEIGHT))
                         .align(egui::Align2::LEFT_CENTER),
@@ -280,8 +288,15 @@ impl LibraryApp {
                     path.request_focus();
                 }
                 if path.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    go = Some(PathBuf::from(picker.typed.trim()));
+                    path.request_focus();
+                    if picker.enter_ready && PathBuf::from(picker.typed.trim()) == picker.dir {
+                        submit = true;
+                    } else {
+                        go = Some(PathBuf::from(picker.typed.trim()));
+                        picker.enter_ready = true;
+                    }
                 } else if path.changed() {
+                    picker.enter_ready = false;
                     // The list follows the path while it is typed.
                     let typed = PathBuf::from(&picker.typed);
                     if typed.is_absolute() && typed.is_dir() {
@@ -292,6 +307,7 @@ impl LibraryApp {
             egui::ScrollArea::vertical()
                 .id_salt(("picker", &picker.dir))
                 .auto_shrink([false, false])
+                .min_scrolled_height(height)
                 .max_height(height)
                 .show_rows(ui, theme::ROW_HEIGHT, picker.entries.len(), |ui, range| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -311,8 +327,10 @@ impl LibraryApp {
                         if row.show(ui, tokens).clicked() {
                             if *folder {
                                 go = Some(picker.dir.join(name));
+                                navigation = true;
                             } else {
                                 picker.name = name.clone();
+                                navigation = true;
                             }
                         }
                     }
@@ -341,7 +359,14 @@ impl LibraryApp {
             if let Some(error) = &picker.error {
                 ui.colored_label(theme::ink(tokens.error, tokens), error);
             }
-            dialog_buttons(ui, tokens, confirm, ready && !(music && self.busy()), false)
+            dialog_buttons(
+                ui,
+                tokens,
+                confirm,
+                ready && !(music && self.busy()),
+                submit,
+                true,
+            )
         });
         if let Some(dir) = go {
             picker.open(dir);
@@ -352,6 +377,19 @@ impl LibraryApp {
             && picker.picked().is_none_or(|path| !path.exists())
         {
             picker.error = None;
+        }
+        if navigation {
+            ctx.memory_mut(|m| m.request_focus(path_id));
+            if let Some(mut state) = egui::TextEdit::load_state(ctx, path_id) {
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(picker.typed.chars().count()),
+                    )));
+                state.store(ctx, path_id);
+            }
+            picker.enter_ready = true;
         }
         let confirmed = matches!(shown.inner, Some(DialogChoice::Confirm));
         let typed = PathBuf::from(picker.typed.trim());
@@ -712,7 +750,7 @@ impl LibraryApp {
                     ));
                 }
                 self.show_dialog_error(ui, tokens);
-                return dialog_buttons(ui, tokens, "Confirm import", true, false);
+                return dialog_buttons(ui, tokens, "Confirm import", true, false, false);
             }
             ui.label(muted(
                 "Reads export.pdb from a USB stick prepared in Rekordbox (PIONEER/rekordbox) \
@@ -726,7 +764,7 @@ impl LibraryApp {
                 browse = Some(PickFor::PdbDestination);
             }
             self.show_dialog_error(ui, tokens);
-            dialog_buttons(ui, tokens, "Review import…", true, false)
+            dialog_buttons(ui, tokens, "Review import…", true, false, true)
         });
         self.pdb_source_path = source;
         self.pdb_destination_path = target;
@@ -872,7 +910,7 @@ impl LibraryApp {
                  off the beat, and their playback in Rekordbox is not verified.",
             ));
             self.show_dialog_error(ui, tokens);
-            dialog_buttons(ui, tokens, "Export catalog XML", true, false)
+            dialog_buttons(ui, tokens, "Export catalog XML", true, false, true)
         });
         self.catalog_export_path = path;
         if browse {
@@ -923,7 +961,7 @@ impl LibraryApp {
                     .iter()
                     .filter(|d| **d == oxidj_application::ComputedGridDecision::Written)
                     .count();
-                let grids = if computed {
+                let grids = if computed || !report.own_tracks.is_empty() {
                     format!(" {written} computed beat grids added.")
                 } else {
                     String::new()
@@ -937,6 +975,17 @@ impl LibraryApp {
                     report.counts.playlists,
                     report.counts.memberships,
                 );
+                if report.export_device_unknown {
+                    self.notice +=
+                        " The exported drive could not be determined; folder tracks were left out.";
+                }
+                if !report.left_out_tracks.is_empty() {
+                    self.notice += &format!(
+                        " {} tracks are not on the exported drive and were left out: {}",
+                        report.left_out_tracks.len(),
+                        report.left_out_tracks.join(", ")
+                    );
+                }
                 true
             }
             Err(error) => {

@@ -1,5 +1,56 @@
 # Project Status
 
+## Folder tracks in playlists (v30) — independently approved
+
+`feature/folder-tracks-playlists-v30`, task `t_5688ed1a`: folder-only catalogs
+can create root or nested playlists and add mixed imported/folder selections by
+context menu or drag. Order, duplicate occurrences, move, remove and Undo use
+the existing guarded playlist operations. Hidden selections stay selected in
+table order. The first addition materializes one reusable metadata row in the
+same transaction as membership; catalog ID and SHA-256 bind the operation.
+Schema 13 adds `library_own_tracks`, with migration/preflight/rollback coverage.
+Imported records remain unchanged. All tracks keeps one row per catalog track;
+playlist loading, deck badges, saved cues, analysis and grids retain that identity.
+Missing files remain visible and keep their loaded metadata snapshot.
+
+Add music now returns focus and selects the path after folder/place/Up clicks;
+typing spaces cannot accidentally start an import. Enter opens a typed folder,
+a second Enter adds it, and Enter after choosing a folder adds that folder.
+Explicit Tab then Space still confirms. Dialogs with text fields no longer
+implicitly focus their confirm button on blur; text-free confirmations retain
+Enter. A fixed-height picker viewport removes the first-visible-frame position
+jump. Real-widget regressions cover navigation, typing, confirmation and geometry.
+
+The title is the loaded tag title or displayed filename; optional unknown tags
+stay absent. Materialization reads no files in its write transaction. BPM/key in
+the UI remain catalog facts, not frozen analysis copies. Export includes only
+own rows used by playlists, after imported tracks, preserving member order and
+duplicates. Imported-only XML has a frozen byte-for-byte regression. Own tracks
+export current eligible computed grids and user corrections without requiring
+`--computed-grids`; ineligible grids are omitted and counted, and key suggestions
+are not exported. Export determines one device first, using path text only.
+When device-relative imported tracks exist, only a single linked `/Contents/`
+root establishes it; unlinked or multi-root imports never fall back to own tracks.
+Otherwise a single conventional media mount among playlist-used own tracks
+establishes it. Multiple mounts leave the device unknown. Only own files on that
+one device become device-relative and support `--drive`; all other own files keep
+encoded absolute native URIs without a drive. With a drive they and their playlist
+occurrences are omitted and named in CLI/UI. An unknown device explicitly reports
+that the drive could not be determined; two sticks can never collapse to one path.
+Real-CLI regressions cover unknown imports, two sticks with identical relative
+names, a single-stick control, off-device omission and unchanged imported bytes.
+
+Import refuses before writing while any playlist or folder exists. An empty tree
+may reclaim unused own metadata rows in the import transaction, never catalog
+tracks. Synthetic library, actual-egui and CLI export regressions cover rollback,
+stale identity, 1,000 missing files, hidden selection, Undo and escaped paths.
+Independent review approved `f4bcce001b532bd158f7da1fe123007459ff2a5c`:
+`cargo xtask ci-full` exit 0, `ci=ok test=ok ui-test=ok deny=ok [all pass]`;
+UI: 490 passed, 4 ignored. Publication and installation are tracked separately in
+`t_71e013d1`. [Milestone evidence and capture index](../docs/milestones/v30-folder-playlists/README.md).
+No push, merge, install, new vendor/hardware qualification or real-music accuracy
+claim is part of this milestone. Saved local hot-cue XML export remains deferred.
+
 ## Saved local hot cues (v29) — independently approved
 
 `feature/saved-hot-cues-v29`: local pads restore and save through an ordered,

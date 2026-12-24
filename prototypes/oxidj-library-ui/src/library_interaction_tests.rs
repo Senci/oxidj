@@ -2,6 +2,54 @@
 use super::*;
 
 #[test]
+fn folder_only_export_widget_reports_tracks_left_off_drive() {
+    use oxidj_library::{FileTags, PlaylistTrack};
+    let (root, db) = catalog_root("own-drive-export");
+    let mut catalog = Catalog::open(&db).unwrap();
+    let id = catalog
+        .insert_track("own", "/home/test/Native.wav", [1; 32], 1)
+        .unwrap()
+        .id;
+    catalog
+        .create_playlist_with_tracks(
+            "Mine",
+            &[PlaylistTrack::Catalog {
+                id,
+                sha256: [1; 32],
+                metadata: FileTags {
+                    title: Some("Native title".into()),
+                    ..Default::default()
+                },
+            }],
+            None,
+        )
+        .unwrap();
+    drop(catalog);
+    let mut shell = Shell::new(&db, 1440.0);
+    let out = open_export(&mut shell);
+    let xml = root.join("drive.xml");
+    shell.app.catalog_export_path = xml.display().to_string();
+    shell.app.catalog_export_drive = "D".into();
+    shell.click(find(&nodes(&out), "Export catalog XML").2.center());
+    assert!(xml.exists());
+    assert!(
+        shell.app.notice.contains("drive could not be determined"),
+        "{}",
+        shell.app.notice
+    );
+    assert!(
+        shell
+            .app
+            .notice
+            .contains("1 tracks are not on the exported drive and were left out: Native title"),
+        "{}",
+        shell.app.notice
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn catalog_export_computed_grid_opt_in_is_reset_and_preserves_vendor_data() {
     use oxidj_core::tempo::TempoGrid;
     use oxidj_library::{LibraryBeat, TempoBasis};

@@ -270,77 +270,126 @@ impl LibraryApp {
         }
     }
 
-    /// Append tracks one by one; on a refusal, says how many were added.
-    /// Also returns the playlist's identity after the last addition.
-    fn append_all(
-        &mut self,
-        mut guard: NestedRenameGuard,
-        tracks: &[ImportedTrackGuard],
-    ) -> (NestedRenameGuard, usize, Option<String>) {
-        for (done, track) in tracks.iter().enumerate() {
-            let appended = self.catalog_file().and_then(|db| {
-                db.append_guarded_nested_playlist_member(&guard, track)
-                    .map_err(edit_error)
-            });
-            match appended {
-                Ok(next) => guard = next,
-                Err(error) => return (guard, done, Some(error)),
-            }
-        }
-        (guard, tracks.len(), None)
-    }
-
-    /// Add tracks to a playlist; reports and keeps an undo step.
+    /// Add the whole selection in one catalog transaction; Undo identities
+    /// come back from that same write lock, including newly materialized rows.
     fn add_tracks(
         &mut self,
         path: &[usize],
         guard: NestedRenameGuard,
-        guards: &[ImportedTrackGuard],
+        selections: &[oxidj_library::PlaylistTrack],
     ) -> bool {
         let members = guard.members().to_vec();
-        let (guard, added, error) = self.append_all(guard, guards);
-        if added > 0 {
-            self.finish_edit(Some(Undo {
-                label: "addition",
-                path: path.to_vec(),
-                guard,
-                tracks: guards[..added].to_vec(),
-                name: None,
-                members,
-                stale: false,
-            }));
-        }
-        match error {
-            None => self.notice = format!("{} added to playlist", tracks(added)),
-            Some(error) if added == 0 => {
-                self.dialog_refused(format!("Playlist addition refused: {error}"))
+        let result = self.catalog_file().and_then(|db| {
+            db.append_playlist_tracks_edit(&guard, selections)
+                .map_err(edit_error)
+        });
+        match result {
+            Ok(edit) => {
+                self.finish_edit(Some(Undo {
+                    label: "addition",
+                    path: path.to_vec(),
+                    guard: edit.guard,
+                    tracks: edit.tracks,
+                    name: None,
+                    members,
+                    stale: false,
+                }));
+                self.notice = format!("{} added to playlist", tracks(selections.len()));
+                true
             }
-            Some(error) => self.dialog_refused(format!(
-                "Playlist addition refused after {added} of {}: {error}",
-                guards.len()
-            )),
+            Err(error) => {
+                self.dialog_refused(format!("Playlist addition refused: {error}"));
+                false
+            }
         }
-        self.dialog_error.is_none()
     }
 
-    fn selected_guards(&self) -> Option<(usize, ImportedTrackGuard, Vec<ImportedTrackGuard>)> {
-        let members = self.selected_members();
-        let mut guards = members.iter().map(|&m| self.track_guard(m));
-        let first = match &self.selected_imported_guard {
-            // The identity captured when the row was selected.
-            Some(guard) if self.selected_imported == members.first().copied() => {
-                guards.next();
-                guard.clone()
-            }
-            _ => guards.next()??,
+    fn selection_token(&self) -> Option<usize> {
+        self.selection()
+            .first()
+            .and_then(|&key| usize::try_from(key).ok())
+    }
+
+    fn selected_guards(
+        &mut self,
+    ) -> Option<(
+        usize,
+        oxidj_library::PlaylistTrack,
+        Vec<oxidj_library::PlaylistTrack>,
+    )> {
+        use oxidj_library::PlaylistTrack;
+        let token = self.selection_token()?;
+        let selected = self.selection();
+        let playlist = self.open_playlist();
+        let members = playlist.as_ref().map(|p| p.1.as_slice());
+        // Like Analyze and Remove, a filter does not unselect hidden rows.
+        // Keep the table's sort order, without its visibility filter.
+        let count = members.map_or(self.rows.catalog.len(), <[usize]>::len);
+        let mut order: Vec<usize> = (0..count).collect();
+        let row_at = |index: usize| match members {
+            Some(members) => &self.rows.imported[members[index]],
+            None => &self.rows.catalog[index],
         };
-        Some((*members.first()?, first, guards.flatten().collect()))
+        let sort = if members.is_some() {
+            self.imported_sort
+        } else {
+            Some((self.sort as usize, self.descending))
+        };
+        if let Some((column, descending)) = sort {
+            order.sort_by(|&a, &b| row_at(a).compare(row_at(b), column, descending));
+        }
+        let mut guards = Vec::new();
+        for index in order {
+            let row = if let Some(members) = members {
+                if !selected.contains(&(index as u64)) {
+                    continue;
+                }
+                self.rows.imported.get(*members.get(index)?)?
+            } else {
+                let row = self.rows.catalog.get(index)?;
+                if !row.id.is_some_and(|id| selected.contains(&id)) {
+                    continue;
+                }
+                row
+            };
+            let selection = if let Some(position) = row.imported {
+                let guard = if self.selected_imported == Some(position) {
+                    self.selected_imported_guard
+                        .clone()
+                        .or_else(|| self.track_guard(position))?
+                } else {
+                    self.track_guard(position)?
+                };
+                PlaylistTrack::Imported(guard)
+            } else {
+                let file = self
+                    .tracks
+                    .iter()
+                    .find(|f| Some(f.track.id.as_u64()) == row.id)?;
+                PlaylistTrack::Catalog {
+                    id: file.track.id,
+                    sha256: file.track.sha256,
+                    metadata: oxidj_library::FileTags {
+                        title: Some(row.title.clone()),
+                        artist: row.artist.clone(),
+                        album: row.album.clone(),
+                        genre: row.genre.clone(),
+                    },
+                }
+            };
+            guards.push(selection);
+        }
+        if guards.len() != selected.len() {
+            return None;
+        }
+        let first = guards.first()?.clone();
+        Some((token, first, guards.into_iter().skip(1).collect()))
     }
 
     pub(crate) fn open_add_dialog(&mut self) {
         let Some((member, guard, rest)) = self.selected_guards() else {
             self.notice =
-                "Not added: this file is not part of an imported Rekordbox library".into();
+                "Playlist addition refused: the selection changed; reload the library".into();
             return;
         };
         self.start_dialog();
@@ -354,7 +403,7 @@ impl LibraryApp {
 
     pub(crate) fn open_create_dialog(&mut self) {
         let Some((member, guard, rest)) = self.selected_guards() else {
-            self.notice = "A new playlist needs a selected track of an imported library".into();
+            self.notice = "Select tracks for the new playlist".into();
             return;
         };
         self.start_dialog();
@@ -453,17 +502,24 @@ impl LibraryApp {
             return;
         };
         let restored = self.catalog_file().and_then(|db| {
-            db.restore_guarded_playlist(
-                &undo.guard,
-                &undo.tracks,
-                undo.name.as_deref(),
-                &undo.members,
-            )
+            if undo.label == "creation" {
+                db.undo_playlist_creation(&undo.guard, &undo.tracks)
+            } else {
+                db.restore_guarded_playlist(
+                    &undo.guard,
+                    &undo.tracks,
+                    undo.name.as_deref(),
+                    &undo.members,
+                )
+            }
             .map_err(edit_error)
         });
         self.finish_edit(None);
         match restored {
             Ok(()) => {
+                if undo.label == "creation" {
+                    self.close_playlist();
+                }
                 self.imported_member = None;
                 self.selected_imported = None;
                 self.notice = format!("Playlist {} undone", undo.label);
@@ -513,7 +569,7 @@ impl LibraryApp {
                     }
                 });
             self.show_dialog_error(ui, tokens);
-            dialog_buttons(ui, tokens, "Add", true, false)
+            dialog_buttons(ui, tokens, "Add", true, false, false)
         });
         if let Some(path) = chosen {
             match self.playlist_guard(&path) {
@@ -533,7 +589,7 @@ impl LibraryApp {
             self.dialog_error = None;
             if target.is_none() {
                 self.dialog_refused("Playlist addition refused: choose a playlist".into());
-            } else if self.selected_members().first() != Some(&member) {
+            } else if self.selection_token() != Some(member) {
                 self.dialog_refused("Playlist addition refused: the selection changed".into());
             } else if let Some((path, crate::app::AppendTarget::Nested(guard))) = target {
                 let mut guards = vec![track];
@@ -582,7 +638,7 @@ impl LibraryApp {
                     });
             }
             self.show_dialog_error(ui, tokens);
-            dialog_buttons(ui, tokens, "Create playlist", true, submit)
+            dialog_buttons(ui, tokens, "Create playlist", true, submit, true)
         });
         self.catalog_create_name = name;
         if let Some(path) = chosen {
@@ -618,23 +674,49 @@ impl LibraryApp {
         if shown.inner == Some(DialogChoice::Confirm) {
             self.dialog_error = None;
             let name = self.catalog_create_name.clone();
-            let created = if self.selected_members().first() != Some(&member) {
+            let mut selections = vec![track];
+            selections.extend(self.playlist_extra.iter().cloned());
+            let created = if self.selection_token() != Some(member) {
                 Err("the selection changed".to_owned())
             } else {
                 self.catalog_file().and_then(|db| {
-                    db.create_guarded_playlist(&name, &track, folder.as_ref().map(|f| &f.1))
-                        .map_err(edit_error)
+                    db.create_playlist_with_tracks_edit(
+                        &name,
+                        &selections,
+                        folder.as_ref().map(|f| &f.1),
+                    )
+                    .map_err(edit_error)
                 })
             };
             match created {
-                Ok(()) => {
-                    self.reload();
-                    let _ = self.capture_playlist_guards();
-                    self.undo = None;
-                    self.notice = "Playlist created".into();
+                Ok(edit) => {
+                    let mut path = folder.map(|f| f.0).unwrap_or_default();
+                    let siblings = self.imported_navigation.as_ref().map_or(0, |nav| {
+                        if path.is_empty() {
+                            nav.roots.len()
+                        } else {
+                            match node_at(&nav.roots, &path) {
+                                Some(LibraryNode::Folder { children, .. }) => children.len(),
+                                _ => 0,
+                            }
+                        }
+                    });
+                    path.push(siblings);
+                    self.finish_edit(Some(Undo {
+                        label: "creation",
+                        path,
+                        guard: edit.guard,
+                        tracks: edit.tracks,
+                        name: None,
+                        members: vec![],
+                        stale: false,
+                    }));
+                    self.notice = if selections.len() == 1 {
+                        "Playlist created".into()
+                    } else {
+                        format!("Playlist created with {} tracks", selections.len())
+                    };
                     done = true;
-                    let parent = folder.map(|f| f.0).unwrap_or_default();
-                    self.fill_new_playlist(parent, &name, member);
                 }
                 Err(error) => self.dialog_refused(format!("Playlist creation refused: {error}")),
             }
@@ -642,44 +724,6 @@ impl LibraryApp {
         if done {
             self.catalog_create_pending = None;
         }
-    }
-
-    /// Append the other selected tracks to the playlist just created.
-    fn fill_new_playlist(&mut self, parent: Vec<usize>, name: &str, first: usize) {
-        let rest = std::mem::take(&mut self.playlist_extra);
-        if rest.is_empty() {
-            return;
-        }
-        let siblings = self.imported_navigation.as_ref().map_or(0, |nav| {
-            if parent.is_empty() {
-                nav.roots.len()
-            } else {
-                match node_at(&nav.roots, &parent) {
-                    Some(LibraryNode::Folder { children, .. }) => children.len(),
-                    _ => 0,
-                }
-            }
-        });
-        let found = (0..siblings).rev().find_map(|index| {
-            let mut path = parent.clone();
-            path.push(index);
-            let (found, members) = self.playlist_at(&path)?;
-            (found == name.trim() && members == [first]).then_some(path)
-        });
-        let Some(guard) = found.and_then(|path| self.playlist_guard(&path).ok()) else {
-            self.notice = "Playlist created, but only the first track could be added".into();
-            return;
-        };
-        let (_, added, error) = self.append_all(guard, &rest);
-        self.finish_edit(None);
-        self.notice = match error {
-            None => format!("Playlist created with {} tracks", added + 1),
-            Some(error) => format!(
-                "Playlist created, but {} of {} tracks were refused: {error}",
-                rest.len() - added,
-                rest.len() + 1
-            ),
-        };
     }
 
     fn remove_dialog(&mut self, ctx: &egui::Context, tokens: theme::ColorTokens) {
@@ -699,7 +743,7 @@ impl LibraryApp {
         let shown = dialog(ctx, "remove-member", &what, 400.0, tokens, |ui| {
             ui.label("It stays in the library, and the audio file is not touched.");
             self.show_dialog_error(ui, tokens);
-            dialog_buttons(ui, tokens, "Remove", true, false)
+            dialog_buttons(ui, tokens, "Remove", true, false, false)
         });
         let mut done = shown.cancelled || shown.inner == Some(DialogChoice::Cancel);
         if shown.inner == Some(DialogChoice::Confirm) {
@@ -775,7 +819,7 @@ impl LibraryApp {
             |ui| {
                 let submit = name_field(ui, "Name", &mut name, fresh);
                 self.show_dialog_error(ui, tokens);
-                dialog_buttons(ui, tokens, "Rename", true, submit)
+                dialog_buttons(ui, tokens, "Rename", true, submit, true)
             },
         );
         self.catalog_rename_name = name;
@@ -836,8 +880,10 @@ impl LibraryApp {
         if nav.roots.is_empty() {
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new("Import a Rekordbox library to see its playlists here.")
-                        .color(tokens.muted_text),
+                    egui::RichText::new(
+                        "Select tracks and choose New playlist to start a playlist.",
+                    )
+                    .color(tokens.muted_text),
                 )
                 .wrap(),
             );
@@ -933,7 +979,7 @@ impl LibraryApp {
     pub(crate) fn drop_on_playlist(&mut self, path: &[usize]) {
         let Some((_, first, rest)) = self.selected_guards() else {
             self.notice =
-                "Not added: this file is not part of an imported Rekordbox library".into();
+                "Playlist addition refused: the selection changed; reload the library".into();
             return;
         };
         self.dialog_error = None;

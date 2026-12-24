@@ -66,11 +66,13 @@ impl Row {
             if track.duration_seconds > 0 {
                 row.duration = Some(f64::from(track.duration_seconds));
             }
-        } else if let Some(tags) = tags {
-            row.title = tags.title.clone().unwrap_or_default();
-            row.artist = tags.artist.clone();
-            row.album = tags.album.clone();
-            row.genre = tags.genre.clone();
+        } else {
+            row.title = oxidj_library::folder_track_title(&row.path, tags);
+            if let Some(tags) = tags {
+                row.artist = tags.artist.clone();
+                row.album = tags.album.clone();
+                row.genre = tags.genre.clone();
+            }
         }
         if row.bpm.is_none() {
             row.bpm = tempo;
