@@ -2373,6 +2373,51 @@ impl Drop for HeldCues {
 }
 
 #[test]
+fn saved_cues_and_background_waveform_analysis_share_catalog_without_blocking_frames() {
+    let (root, mut h) = fresh("saved-cue-analysis-contention", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    let track = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+    let mut analysis_catalog = Catalog::open(&h.app.db_path).unwrap();
+    let lock = rusqlite::Connection::open(&h.app.db_path).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let id = track.id;
+    let analysis = std::thread::spawn(move || {
+        oxidj_application::analyze_track_waveform(&mut analysis_catalog, id, true)
+    });
+    h.app.decks.decks[0].toggle_play();
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    let captured = h.deck(0).pads[3].expect("pad is set while the catalog is busy");
+    assert!(!h.app.saved_cues.is_idle());
+    let before = h.deck(0).position_ms;
+    h.settle();
+    assert!(
+        h.deck(0).position_ms > before,
+        "playback advances while writes wait"
+    );
+    lock.execute_batch("COMMIT").unwrap();
+    assert!(
+        analysis.join().unwrap().is_ok(),
+        "waveform analysis must save"
+    );
+    h.wait_cues();
+    assert!(h.deck(0).saved_cues.note.is_none());
+    assert_eq!(
+        h.app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cue(track.id, track.sha256, 4)
+            .unwrap(),
+        Some(captured.round() as u32)
+    );
+    drop(lock);
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn saved_cues_held_worker_preserves_edits_clears_and_replacement_identity() {
     let (root, mut h) = fresh("saved-cue-held-worker", 20.0);
     let id = h.id_of("a-120.wav");
