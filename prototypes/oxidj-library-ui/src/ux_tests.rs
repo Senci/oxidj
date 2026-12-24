@@ -600,6 +600,39 @@ fn running_analysis_shows_progress_and_stops_on_request() {
 }
 
 #[test]
+fn add_music_uses_the_typed_folder_or_none() {
+    let (root, db) = library("v28-typed-folder");
+    let wanted = root.join("wanted");
+    std::fs::create_dir_all(&wanted).unwrap();
+    std::fs::copy(root.join("audio/tone-a.wav"), wanted.join("new.wav")).unwrap();
+    let mut shell = Shell::new(&db, 1000.0);
+    let type_path = |shell: &mut Shell, path: String| {
+        let out = shell.settle();
+        shell.click(find(&nodes(&out), "Folder path").2.center());
+        press(shell, egui::Key::A, CTRL);
+        shell.frame(vec![egui::Event::Text(path)], Default::default());
+        shell.settle()
+    };
+    shell.app.import_root = root.join("audio").display().to_string();
+    shell.app.open_import_dialog();
+    shell.settle();
+    // A folder that does not exist: nothing is added, the dialog says why.
+    let out = type_path(&mut shell, root.join("nowhere").display().to_string());
+    shell.click(find(&nodes(&out), "Add this folder").2.center());
+    assert!(shell.app.import_job.is_none());
+    assert!(shell.app.picker.is_some());
+    let shown = texts(&shell.settle());
+    assert!(shown.iter().any(|(t, _)| t.starts_with("Cannot open")));
+    // The list follows the path without Enter, and that folder is added.
+    let out = type_path(&mut shell, wanted.display().to_string());
+    assert!(texts(&out).iter().any(|(t, _)| t == "new.wav"));
+    shell.click(find(&nodes(&out), "Add this folder").2.center());
+    assert_eq!(shell.app.import_root, wanted.display().to_string());
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn an_import_can_be_stopped_before_its_first_file_is_done() {
     let (root, db) = library("v28-stop-import");
     let mut shell = Shell::new(&db, 800.0);

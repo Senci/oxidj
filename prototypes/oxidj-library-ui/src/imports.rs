@@ -281,6 +281,12 @@ impl LibraryApp {
                 }
                 if path.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     go = Some(PathBuf::from(picker.typed.trim()));
+                } else if path.changed() {
+                    // The list follows the path while it is typed.
+                    let typed = PathBuf::from(&picker.typed);
+                    if typed.is_absolute() && typed.is_dir() {
+                        go = Some(typed);
+                    }
                 }
             });
             egui::ScrollArea::vertical()
@@ -346,6 +352,16 @@ impl LibraryApp {
             && picker.picked().is_none_or(|path| !path.exists())
         {
             picker.error = None;
+        }
+        let confirmed = matches!(shown.inner, Some(DialogChoice::Confirm));
+        let typed = PathBuf::from(picker.typed.trim());
+        if confirmed && typed != picker.dir {
+            // Never act on a folder other than the one in the path line.
+            picker.open(typed.clone());
+            if typed != picker.dir {
+                self.picker = Some(picker);
+                return;
+            }
         }
         match shown.inner {
             Some(DialogChoice::Confirm) => {
