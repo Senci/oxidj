@@ -561,15 +561,16 @@ impl SavedCues {
                                 }
                                 drop(snapshot);
                                 let mut db = Catalog::open(&key.db).map_err(|e| e.to_string())?;
-                                let moved = oxidj_application::reconcile_track_source(
-                                    &mut db, id, false,
-                                )
-                                .map_err(|e| match e {
+                                let moved =
+                                    oxidj_application::reconcile_track_source(&mut db, id, false)
+                                        .map_err(|e| {
+                                        match e {
                                     oxidj_application::WaveformAnalysisError::DifferentAudio(
                                         message,
                                     ) => SourceFailure::Changed(message),
                                     other => SourceFailure::Other(other.to_string()),
-                                })?;
+                                }
+                                    })?;
                                 let mut next = key.clone();
                                 next.source = db
                                     .read_track(id)

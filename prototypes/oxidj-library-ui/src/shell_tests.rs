@@ -1242,7 +1242,8 @@ fn import_references_queues_new_tracks_and_reloads_waveforms_on_completion() {
         shell.app.waveform_job.is_none(),
         "unchanged imports are not re-analysed"
     );
-    // A changed source is reported Conflict and is never queued for analysis.
+    // A sub-quantization edit has the same waveform under the accepted heuristic.
+    // Add music reconciles it rather than rerunning waveform analysis.
     let mut changed = before.clone();
     changed[44] ^= 1;
     std::fs::write(&source, changed).unwrap();
@@ -1250,12 +1251,34 @@ fn import_references_queues_new_tracks_and_reloads_waveforms_on_completion() {
     wait_import(&mut shell);
     assert!(
         shell.app.waveform_job.is_none(),
-        "conflicted imports are not queued"
+        "same-waveform imports are not queued for recomputation"
     );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while shell.app.saved_cues.source_progress.is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "source batch finishes"
+        );
+        shell.settle();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     assert!(
-        shell.app.notice.contains("Import:"),
-        "conflict import reported: {}",
+        shell
+            .app
+            .notice
+            .contains("1 kept, 0 changed audio, 0 could not check"),
+        "same-waveform import reported: {}",
         shell.app.notice
+    );
+    let catalog = shell.app.catalog.as_ref().unwrap();
+    let current = catalog.read_track(id).unwrap().unwrap();
+    assert_eq!(
+        current.sha256,
+        oxidj_library::file_sha256(&source).unwrap().0
+    );
+    assert_eq!(
+        catalog.read_waveform(id).unwrap().unwrap().source_sha256,
+        current.sha256
     );
     std::fs::remove_dir_all(root).unwrap();
 }
