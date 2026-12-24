@@ -35,7 +35,8 @@ pub use browse::{FileTags, folder_track_title, read_file_tags};
 pub use imported_library::{
     FolderCreateGuard, ImportedTrackGuard, LibraryBeat, LibraryCounts, LibraryCue,
     LibraryNavigation, LibraryNavigationTrack, LibraryNode, LibrarySnapshot, LibraryTrack,
-    NestedRenameGuard, PlaylistTrack, RootPlaylistGuard, validate_library_playlist_name,
+    NestedRenameGuard, PlaylistTrack, PlaylistTrackEdit, RootPlaylistGuard,
+    validate_library_playlist_name,
 };
 pub use oxidj_core::TrackId;
 pub use tempo_store::{LibraryComputedGrid, StoredBeatGrid, TEMPO_GRID_FORMAT_VERSION, TempoBasis};

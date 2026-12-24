@@ -23,7 +23,7 @@ impl LibraryApp {
         total: usize,
     ) -> Option<Action> {
         let count = self.selection().len();
-        let playable = !self.selected_members().is_empty();
+        let playable = count > 0;
         let analyzable = !self.busy() && !self.selected_files().is_empty();
         let guarded = self.playlist_editable();
         let one = self.imported_member.filter(|_| count == 1);

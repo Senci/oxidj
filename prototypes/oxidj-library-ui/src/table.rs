@@ -124,24 +124,6 @@ impl LibraryApp {
         }
     }
 
-    /// Imported-library positions of the selected rows, in table order.
-    pub(crate) fn selected_members(&self) -> Vec<usize> {
-        let selection = self.selection();
-        match self.open_playlist() {
-            Some((_, members)) => selection
-                .iter()
-                .filter_map(|&at| members.get(at as usize).copied())
-                .collect(),
-            None => self
-                .rows
-                .catalog
-                .iter()
-                .filter(|row| row.id.is_some_and(|id| selection.contains(&id)))
-                .filter_map(|row| row.imported)
-                .collect(),
-        }
-    }
-
     /// File IDs of the selected rows.
     pub(crate) fn selected_files(&self) -> Vec<u64> {
         let selection = self.selection();
@@ -773,13 +755,11 @@ fn row_menu(ui: &mut egui::Ui, row: &Row, count: usize, playlist: bool) -> Optio
         format!("Analyze BPM, grid and key{tracks}"),
         Action::Analyze,
     );
-    let why = "Playlists hold tracks of an imported Rekordbox library. This file is not in it.";
     for (label, does) in [
         ("Add to playlist…", Action::Add),
         ("New playlist…", Action::Create),
     ] {
-        item(ui, row.imported.is_some(), format!("{label}{tracks}"), does)
-            .on_disabled_hover_text(why);
+        item(ui, true, format!("{label}{tracks}"), does);
     }
     if playlist {
         item(

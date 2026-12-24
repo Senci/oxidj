@@ -231,6 +231,7 @@ mod tests {
             &[crate::PlaylistTrack::Catalog {
                 id: a,
                 sha256: [1; 32],
+                metadata: Default::default(),
             }],
             None,
         )

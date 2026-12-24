@@ -8,7 +8,29 @@ use rusqlite::{OptionalExtension, Transaction};
 #[derive(Clone, Debug)]
 pub enum PlaylistTrack {
     Imported(ImportedTrackGuard),
-    Catalog { id: TrackId, sha256: [u8; 32] },
+    Catalog {
+        id: TrackId,
+        sha256: [u8; 32],
+        metadata: crate::FileTags,
+    },
+}
+
+/// Exact post-edit identities captured under the same write lock as the edit.
+#[derive(Debug)]
+pub struct PlaylistTrackEdit {
+    pub guard: NestedRenameGuard,
+    pub tracks: Vec<ImportedTrackGuard>,
+}
+
+fn capture_track(
+    tx: &Transaction<'_>,
+    position: usize,
+) -> Result<ImportedTrackGuard, CatalogError> {
+    Ok(tx.query_row("SELECT i.token,t.title,t.location,t.artist,t.album,t.tempo_hundredths_bpm,t.duration_seconds,t.musical_key,t.genre FROM library_tracks t JOIN library_track_identity i ON i.track_position=t.position WHERE t.position=?1", [to_i64(position)?], |r| Ok(ImportedTrackGuard {
+        position, token: r.get(0)?, visible: LibraryNavigationTrack {
+            title: r.get(1)?, location: r.get(2)?, artist: r.get(3)?, album: r.get(4)?, tempo_hundredths_bpm: r.get(5)?, duration_seconds: r.get(6)?, key: r.get(7)?, genre: r.get(8)?,
+        }
+    }))?)
 }
 
 fn resolve(tx: &Transaction<'_>, selection: &PlaylistTrack) -> Result<usize, CatalogError> {
@@ -37,7 +59,11 @@ fn resolve(tx: &Transaction<'_>, selection: &PlaylistTrack) -> Result<usize, Cat
             }
             Ok(guard.position)
         }
-        PlaylistTrack::Catalog { id, sha256 } => {
+        PlaylistTrack::Catalog {
+            id,
+            sha256,
+            metadata,
+        } => {
             let key = i64::try_from(id.as_u64())
                 .map_err(|_| CatalogError::InvalidRecord("track id exceeds range"))?;
             let path: Option<String> = tx
@@ -66,8 +92,9 @@ fn resolve(tx: &Transaction<'_>, selection: &PlaylistTrack) -> Result<usize, Cat
                 [],
                 |r| r.get(0),
             )?;
-            let tags = crate::read_file_tags(std::path::Path::new(&path)).unwrap_or_default();
-            let title = crate::folder_track_title(&path, Some(&tags));
+            // Metadata is the already-loaded browser snapshot. No filesystem
+            // access is permitted while this write transaction is held.
+            let title = crate::folder_track_title(&path, Some(metadata));
             let duration: Option<f64> = tx
                 .query_row(
                     "SELECT duration_seconds FROM audio_facts WHERE track_id=?1",
@@ -76,7 +103,7 @@ fn resolve(tx: &Transaction<'_>, selection: &PlaylistTrack) -> Result<usize, Cat
                 )
                 .optional()?;
             let duration = duration.map_or(0, |v| v.round().clamp(0.0, f64::from(u32::MAX)) as u32);
-            tx.execute("INSERT INTO library_tracks(position,title,artist,album,genre,tempo_hundredths_bpm,duration_seconds,location) VALUES(?1,?2,?3,?4,?5,0,?6,?7)", rusqlite::params![position, title, tags.artist, tags.album, tags.genre, duration, path])?;
+            tx.execute("INSERT INTO library_tracks(position,title,artist,album,genre,tempo_hundredths_bpm,duration_seconds,location) VALUES(?1,?2,?3,?4,?5,0,?6,?7)", rusqlite::params![position, title, metadata.artist, metadata.album, metadata.genre, duration, path])?;
             tx.execute(
                 "INSERT INTO library_own_tracks(track_position,track_id) VALUES(?1,?2)",
                 rusqlite::params![position, key],
@@ -95,8 +122,13 @@ fn validate_playlist(tx: &Transaction<'_>, guard: &NestedRenameGuard) -> Result<
         .last()
         .ok_or(CatalogError::InvalidRecord("invalid nested playlist path"))?
         .0;
-    if chain != guard.chain || nested_members(tx, id)? != guard.members {
+    if chain != guard.chain {
         return Err(CatalogError::InvalidRecord("selected playlist is stale"));
+    }
+    if nested_members(tx, id)? != guard.members {
+        return Err(CatalogError::InvalidRecord(
+            "playlist membership order is stale",
+        ));
     }
     Ok(id)
 }
@@ -106,7 +138,8 @@ fn append(
     id: i64,
     selections: &[PlaylistTrack],
     members: &mut Vec<usize>,
-) -> Result<(), CatalogError> {
+) -> Result<Vec<ImportedTrackGuard>, CatalogError> {
+    let mut tracks = Vec::new();
     for selection in selections {
         let position = resolve(tx, selection)?;
         tx.execute(
@@ -114,11 +147,41 @@ fn append(
             rusqlite::params![id, to_i64(members.len())?, to_i64(position)?],
         )?;
         members.push(position);
+        tracks.push(capture_track(tx, position)?);
     }
-    Ok(())
+    Ok(tracks)
 }
 
 impl Catalog {
+    /// Undo creation only while the exact created playlist and touched tracks
+    /// remain unchanged. Catalog audio and materialized own rows are retained.
+    pub fn undo_playlist_creation(
+        &mut self,
+        guard: &NestedRenameGuard,
+        tracks: &[ImportedTrackGuard],
+    ) -> Result<(), CatalogError> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let id = validate_playlist(&tx, guard)?;
+        for track in tracks {
+            resolve(&tx, &PlaylistTrack::Imported(track.clone()))?;
+        }
+        if guard
+            .members
+            .iter()
+            .any(|m| !tracks.iter().any(|t| t.position == *m))
+        {
+            return Err(CatalogError::InvalidRecord(
+                "a restored track was not part of this edit",
+            ));
+        }
+        tx.execute("DELETE FROM library_members WHERE node_id=?1", [id])?;
+        tx.execute("DELETE FROM library_nodes WHERE id=?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Append the entire ordered selection or nothing, including any newly
     /// materialized own rows. Duplicate memberships are intentional.
     pub fn append_playlist_tracks(
@@ -126,14 +189,26 @@ impl Catalog {
         guard: &NestedRenameGuard,
         selections: &[PlaylistTrack],
     ) -> Result<NestedRenameGuard, CatalogError> {
+        Ok(self.append_playlist_tracks_edit(guard, selections)?.guard)
+    }
+
+    /// Atomic append with the exact touched identities needed for Undo.
+    pub fn append_playlist_tracks_edit(
+        &mut self,
+        guard: &NestedRenameGuard,
+        selections: &[PlaylistTrack],
+    ) -> Result<PlaylistTrackEdit, CatalogError> {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let id = validate_playlist(&tx, guard)?;
         let mut updated = guard.clone();
-        append(&tx, id, selections, &mut updated.members)?;
+        let tracks = append(&tx, id, selections, &mut updated.members)?;
         tx.commit()?;
-        Ok(updated)
+        Ok(PlaylistTrackEdit {
+            guard: updated,
+            tracks,
+        })
     }
 
     /// Create a root or nested playlist with an ordered mixed selection in one
@@ -144,6 +219,18 @@ impl Catalog {
         selections: &[PlaylistTrack],
         folder: Option<&FolderCreateGuard>,
     ) -> Result<NestedRenameGuard, CatalogError> {
+        Ok(self
+            .create_playlist_with_tracks_edit(name, selections, folder)?
+            .guard)
+    }
+
+    /// Atomic creation with the exact touched identities needed for Undo.
+    pub fn create_playlist_with_tracks_edit(
+        &mut self,
+        name: &str,
+        selections: &[PlaylistTrack],
+        folder: Option<&FolderCreateGuard>,
+    ) -> Result<PlaylistTrackEdit, CatalogError> {
         validate_library_playlist_name(name)?;
         let tx = self
             .connection
@@ -167,9 +254,11 @@ impl Catalog {
             |r| r.get(0),
         )?;
         if duplicate {
-            return Err(CatalogError::InvalidRecord(
-                "a node with this name already exists",
-            ));
+            return Err(CatalogError::InvalidRecord(if parent.is_some() {
+                "a node with this name already exists in the selected folder"
+            } else {
+                "a root node with this name already exists"
+            }));
         }
         let id: i64 = tx.query_row("SELECT COALESCE(MAX(id),0)+1 FROM library_nodes", [], |r| {
             r.get(0)
@@ -198,9 +287,12 @@ impl Catalog {
             name.to_owned(),
         ));
         let mut members = Vec::new();
-        append(&tx, id, selections, &mut members)?;
+        let tracks = append(&tx, id, selections, &mut members)?;
         tx.commit()?;
-        Ok(NestedRenameGuard { chain, members })
+        Ok(PlaylistTrackEdit {
+            guard: NestedRenameGuard { chain, members },
+            tracks,
+        })
     }
 }
 
@@ -219,6 +311,7 @@ mod tests {
         let selected = PlaylistTrack::Catalog {
             id,
             sha256: [1; 32],
+            metadata: Default::default(),
         };
         let created = db
             .create_playlist_with_tracks("Mine", &[selected.clone(), selected.clone()], None)
@@ -275,10 +368,12 @@ mod tests {
         let own = PlaylistTrack::Catalog {
             id,
             sha256: [2; 32],
+            metadata: Default::default(),
         };
         let wrong = PlaylistTrack::Catalog {
             id,
             sha256: [3; 32],
+            metadata: Default::default(),
         };
         assert!(
             db.create_playlist_with_tracks("Failed", &[own.clone(), wrong.clone()], Some(&folder))
@@ -316,6 +411,7 @@ mod tests {
         let next = PlaylistTrack::Catalog {
             id: next_id,
             sha256: [4; 32],
+            metadata: Default::default(),
         };
         db.connection.execute_batch("CREATE TRIGGER fail_second BEFORE INSERT ON library_members WHEN NEW.position=5 BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
         assert!(db.append_playlist_tracks(&guard, &[next, own]).is_err());
@@ -338,6 +434,44 @@ mod tests {
             .unwrap();
         assert_eq!(db.library_snapshot().unwrap(), before);
         assert_eq!(db.library_snapshot().unwrap().tracks[0], imported_before[0]);
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn thousand_missing_folder_tracks_use_loaded_metadata_in_one_call() {
+        let path = tests_path();
+        let mut db = Catalog::open(&path).unwrap();
+        let mut selected = Vec::new();
+        for n in 0..1000 {
+            let id = db
+                .insert_track(&format!("op-{n}"), &format!("/missing/{n}.wav"), [7; 32], 1)
+                .unwrap()
+                .id;
+            selected.push(PlaylistTrack::Catalog {
+                id,
+                sha256: [7; 32],
+                metadata: crate::FileTags {
+                    title: Some(format!("Loaded tag {n}")),
+                    artist: Some("Artist".into()),
+                    album: None,
+                    genre: None,
+                },
+            });
+        }
+        let edit = db
+            .create_playlist_with_tracks_edit("Thousand", &selected, None)
+            .unwrap();
+        assert_eq!(edit.guard.members().len(), 1000);
+        assert_eq!(edit.tracks.len(), 1000);
+        let snapshot = db.library_snapshot().unwrap();
+        for (n, track) in snapshot.tracks.iter().enumerate() {
+            assert_eq!(track.title, format!("Loaded tag {n}"));
+            assert_eq!(track.artist.as_deref(), Some("Artist"));
+        }
+        db.undo_playlist_creation(&edit.guard, &edit.tracks)
+            .unwrap();
+        assert!(db.library_snapshot().unwrap().roots.is_empty());
         drop(db);
         std::fs::remove_file(path).unwrap();
     }

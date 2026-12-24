@@ -216,6 +216,7 @@ fn folder_playlist_rows_keep_catalog_identity_when_audio_is_missing() {
             &[oxidj_library::PlaylistTrack::Catalog {
                 id: track.id,
                 sha256: track.sha256,
+                metadata: Default::default(),
             }],
             None,
         )
@@ -826,6 +827,57 @@ fn right_click_menu_acts_on_the_row_under_the_pointer() {
 }
 
 #[test]
+fn mixed_folder_and_imported_rows_drag_to_nested_playlist_then_undo() {
+    let (root, db) = library("v30-mixed-drag");
+    let extra = root.join("audio/zz-folder.wav");
+    std::fs::copy(root.join("audio/tone-a.wav"), &extra).unwrap();
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(root.join("audio"))
+        .unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    let row = text_rect(&mut shell, "zz-folder.wav").center();
+    let out = shell.right_click(row);
+    let menu = targets(&out);
+    assert!(
+        menu.iter()
+            .any(|(name, _, on)| name == "Add to playlist…" && *on)
+    );
+    shell.click(find(&nodes(&out), "Add to playlist…").2.center());
+    assert!(shell.app.catalog_append_pending.is_some());
+    plain(&mut shell, egui::Key::Escape);
+    let first = text_rect(&mut shell, "Song 0").center();
+    shell.click(first);
+    let extra_row = text_rect(&mut shell, "zz-folder.wav").center();
+    click_with(&mut shell, extra_row, CTRL);
+    assert_eq!(shell.app.selection().len(), 2);
+    let target = playlist_rows(&mut shell, "Warm-up")[0].1.center();
+    start_drag(&mut shell, extra_row);
+    release(&mut shell, target);
+    assert_eq!(
+        members(&shell, &[0, 0]),
+        [0, 1, 2, 3, 0, 10],
+        "{}",
+        shell.app.notice
+    );
+    assert_eq!(shell.app.rows.catalog.len(), 4);
+    assert_eq!(
+        shell.app.rows.imported[10].id,
+        shell.app.rows.catalog.last().unwrap().id
+    );
+    press(&mut shell, egui::Key::Z, CTRL);
+    assert_eq!(members(&shell, &[0, 0]), [0, 1, 2, 3]);
+    shell.app.reload();
+    assert_eq!(
+        shell.app.rows.catalog.len(),
+        4,
+        "unused materialized row stays out of All tracks"
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn several_tracks_are_added_removed_and_undone_together() {
     let (root, db) = library("v28-multi");
     let mut shell = Shell::new(&db, 1440.0);
@@ -1031,6 +1083,97 @@ fn text_rects(shell: &mut Shell, text: &str) -> Vec<Rect> {
 /// A widget with this accessible name is shown.
 fn has(out: &egui::FullOutput, name: &str) -> bool {
     nodes(out).iter().any(|n| n.1.as_deref() == Some(name))
+}
+
+#[test]
+fn folder_title_is_preserved_if_file_disappears_after_tags_are_loaded() {
+    let (root, db) = catalog_root("v30-loaded-title");
+    let path = root.join("audio/tone-a.wav");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let mut info = b"INFOINAM".to_vec();
+    let text = b"Loaded title\0";
+    info.extend((text.len() as u32).to_le_bytes());
+    info.extend(text);
+    if info.len() % 2 == 1 {
+        info.push(0);
+    }
+    bytes.extend(b"LIST");
+    bytes.extend((info.len() as u32).to_le_bytes());
+    bytes.extend(info);
+    let size = (bytes.len() - 8) as u32;
+    bytes[4..8].copy_from_slice(&size.to_le_bytes());
+    std::fs::write(&path, bytes).unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    for _ in 0..100 {
+        shell.settle();
+        if shell
+            .app
+            .rows
+            .catalog
+            .iter()
+            .any(|r| r.title == "Loaded title")
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let at = text_rect(&mut shell, "Loaded title").center();
+    std::fs::remove_file(path).unwrap();
+    let out = shell.right_click(at);
+    shell.click(find(&nodes(&out), "New playlist…").2.center());
+    shell.frame(
+        vec![egui::Event::Text("Missing title".into())],
+        Default::default(),
+    );
+    plain(&mut shell, egui::Key::Enter);
+    let snapshot = Catalog::open_read_only(&db)
+        .unwrap()
+        .library_snapshot()
+        .unwrap();
+    assert_eq!(snapshot.tracks[0].title, "Loaded title");
+    assert_eq!(shell.app.rows.imported[0].title, "Loaded title");
+    assert_eq!(
+        shell.app.rows.imported[0].availability,
+        Some(TrackAvailability::Missing)
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn folder_only_library_can_create_all_selected_and_undo_creation() {
+    let (root, db) = catalog_root("v30-create-folder");
+    let mut shell = Shell::new(&db, 1440.0);
+    press(&mut shell, egui::Key::A, CTRL);
+    // As with Analyze and Remove, filtering does not discard selected rows.
+    shell.app.search = "tone-a".into();
+    shell.settle();
+    assert_eq!(shell.app.selection().len(), 3);
+    press_named(&mut shell, "Create playlist from selected…");
+    assert!(
+        shell.app.catalog_create_pending.is_some(),
+        "folder selections can create playlists"
+    );
+    shell.frame(
+        vec![egui::Event::Text("Own trio".into())],
+        Default::default(),
+    );
+    plain(&mut shell, egui::Key::Enter);
+    assert_eq!(members(&shell, &[0]), [0, 1, 2], "{}", shell.app.notice);
+    assert_eq!(shell.app.rows.catalog.len(), 3);
+    press(&mut shell, egui::Key::Z, CTRL);
+    assert!(
+        Catalog::open_read_only(&db)
+            .unwrap()
+            .library_snapshot()
+            .unwrap()
+            .roots
+            .is_empty(),
+        "Undo removes the newly created playlist, not just later members"
+    );
+    assert_eq!(shell.app.rows.catalog.len(), 3);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
