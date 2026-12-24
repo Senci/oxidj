@@ -1823,6 +1823,35 @@ fn saved_cues_clear_ctrl_z_restores_real_pad_and_preserves_playlist_undo() {
 }
 
 #[test]
+fn saved_cues_shift_digit_handles_us_and_german_physical_keys() {
+    let (root, mut h) = fresh("saved-cue-physical-digits", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    for (slot, logical, physical) in [
+        (3, egui::Key::Num4, egui::Key::Num4),
+        (6, egui::Key::Slash, egui::Key::Num7),
+    ] {
+        h.seek(0, 5_000.0);
+        h.click(h.layout().pads[0].unwrap()[slot].center());
+        h.wait_cues();
+        h.frame_with(
+            vec![egui::Event::Key {
+                key: logical,
+                physical_key: Some(physical),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            }],
+            egui::Modifiers::SHIFT,
+        );
+        h.wait_cues();
+        assert_eq!(h.deck(0).pads[slot], None, "slot {}", slot + 1);
+    }
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn saved_cues_writes_survive_source_removal_after_load() {
     let (root, mut h) = fresh("saved-cue-unplugged", 20.0);
     h.select_and_load("a-120.wav", egui::Key::A);

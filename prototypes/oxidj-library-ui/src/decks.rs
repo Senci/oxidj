@@ -1949,8 +1949,26 @@ impl LibraryApp {
                     }
                 }
             }
+            let mut shifted = [false; PADS];
+            i.events.retain(|event| {
+                if let egui::Event::Key {
+                    physical_key: Some(physical),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } = event
+                    && modifiers.matches_logically(egui::Modifiers::SHIFT)
+                    && let Some(slot) = digits.iter().position(|key| key == physical)
+                {
+                    shifted[slot] = true;
+                    false
+                } else {
+                    true
+                }
+            });
             for (pad, key) in digits.iter().enumerate() {
-                if i.consume_key(egui::Modifiers::SHIFT, *key) {
+                if shifted[pad] || i.consume_key(egui::Modifiers::SHIFT, *key) {
                     self.decks.decks[active].clear_pad(pad);
                 } else if i.consume_key(none, *key) {
                     self.decks.decks[active].pad(pad);
