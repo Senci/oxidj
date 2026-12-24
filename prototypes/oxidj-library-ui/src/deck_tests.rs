@@ -2195,6 +2195,43 @@ fn saved_cues_failed_writes_remain_session_only_and_do_not_claim_success() {
 }
 
 #[test]
+fn saved_cues_rejected_audio_discards_old_failed_write_warning() {
+    use std::io::Write as _;
+    let (root, mut h) = fresh("saved-cue-reject-warning", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    let sql = rusqlite::Connection::open(&h.app.db_path).unwrap();
+    sql.execute_batch("CREATE TRIGGER refuse_cue BEFORE INSERT ON track_hot_cues BEGIN SELECT RAISE(ABORT,'injected failure'); END;").unwrap();
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    assert!(
+        h.deck(0)
+            .saved_cues
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("Hot cue not saved")
+    );
+    let track = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&track.path)
+        .unwrap()
+        .write_all(&[0])
+        .unwrap();
+    h.tap(egui::Key::F5);
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], None);
+    let note = h.deck(0).saved_cues.note.as_deref().unwrap();
+    assert!(note.contains("audio source changed"));
+    assert!(!note.contains("Hot cue not saved"));
+    drop(sql);
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn saved_cues_same_process_reload_rejects_cached_cues_after_source_change() {
     use std::io::Write as _;
     let (root, mut h) = fresh("saved-cue-reload-mismatch", 20.0);
