@@ -752,6 +752,20 @@ impl Deck {
         }
     }
 
+    /// Imported cues are read-only; only locally set pads may be cleared.
+    fn clear_pad(&mut self, index: usize) {
+        if self.ready()
+            && index < PADS
+            && self
+                .track
+                .as_ref()
+                .and_then(|t| t.hot_cue(index + 1))
+                .is_none()
+        {
+            self.pads[index] = None;
+        }
+    }
+
     pub(crate) fn loop_in(&mut self) {
         self.queue(Op::LoopIn);
     }
@@ -1931,7 +1945,9 @@ impl LibraryApp {
                 }
             }
             for (pad, key) in digits.iter().enumerate() {
-                if i.consume_key(none, *key) {
+                if i.consume_key(egui::Modifiers::SHIFT, *key) {
+                    self.decks.decks[active].clear_pad(pad);
+                } else if i.consume_key(none, *key) {
                     self.decks.decks[active].pad(pad);
                 }
             }

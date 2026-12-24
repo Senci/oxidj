@@ -1696,6 +1696,20 @@ fn deck_palettes_are_warm_and_cool_with_contrast_in_both_themes() {
 }
 
 #[test]
+fn shift_number_clears_session_pad_but_not_imported_cue() {
+    let (root, mut h) = fresh("shift-clear-pad", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.seek(0, 5_000.0);
+    h.tap(egui::Key::Num4);
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    h.key(egui::Key::Num4, egui::Modifiers::SHIFT);
+    assert_eq!(h.deck(0).pads[3], None);
+    h.key(egui::Key::Num1, egui::Modifiers::SHIFT);
+    assert_eq!(h.deck(0).pads[0], Some(2_000.0));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn pads_cue_play_tab_and_loops_drive_the_engine() {
     let (root, mut h) = fresh("pads", 20.0);
     h.select_and_load("a-120.wav", egui::Key::A);
