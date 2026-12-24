@@ -889,6 +889,8 @@ fn deck_catalog_with_bpm(root: &Path, seconds: f32, bpm: f64) -> PathBuf {
     db
 }
 
+mod verification_regression;
+
 struct Harness {
     ctx: egui::Context,
     app: LibraryApp,
@@ -2440,7 +2442,11 @@ fn saved_cues_held_worker_preserves_edits_clears_and_replacement_identity() {
     h.app.load_deck(1, id);
     h.wait_audio();
     assert_eq!(h.deck(1).pads[3], None);
-    assert_eq!(h.deck(1).pads[4], Some(7_000.0));
+    assert_eq!(
+        h.deck(1).pads[4],
+        None,
+        "new deck waits for its own source check"
+    );
     h.select_and_load("b-124.wav", egui::Key::A);
     h.app.decks.decks[0].toggle_play();
     h.settle();
@@ -2468,12 +2474,15 @@ fn saved_cues_held_worker_preserves_edits_clears_and_replacement_identity() {
     );
     assert_eq!(
         h.deck(1).pads[3],
-        None,
-        "late restore must not resurrect a clear"
+        Some(4_500.0),
+        "pending set/clear cannot delete an undiscovered saved cue"
     );
     assert_eq!(h.deck(1).pads[4], Some(7_000.0));
     let catalog = Catalog::open(&h.app.db_path).unwrap();
-    assert_eq!(catalog.hot_cue(track.id, track.sha256, 4).unwrap(), None);
+    assert_eq!(
+        catalog.hot_cue(track.id, track.sha256, 4).unwrap(),
+        Some(4_500)
+    );
     assert_eq!(
         catalog.hot_cue(track.id, track.sha256, 5).unwrap(),
         Some(7_000)

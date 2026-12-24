@@ -105,6 +105,42 @@ impl Catalog {
         tx.commit()?;
         Ok(())
     }
+    /// Insert only if this source has no cue in the slot. Returns the existing
+    /// position on conflict, or `None` when inserted. Identity check, read and
+    /// write share one immediate transaction, including across connections.
+    pub fn set_hot_cue_if_empty(
+        &mut self,
+        id: TrackId,
+        source: [u8; 32],
+        slot: u8,
+        position_ms: u32,
+    ) -> Result<Option<u32>, CatalogError> {
+        if !(1..=8).contains(&slot) {
+            return Err(CatalogError::InvalidRecord("invalid hot cue slot"));
+        }
+        let key = track_key(id)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let known: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND sha256=?2)",
+            rusqlite::params![key, source.as_slice()],
+            |r| r.get(0),
+        )?;
+        if !known {
+            return Err(CatalogError::InvalidRecord("missing or stale track"));
+        }
+        let existing = tx.query_row(
+            "SELECT position_ms FROM track_hot_cues WHERE track_id=?1 AND slot=?2 AND source_sha256=?3",
+            rusqlite::params![key, slot, source.as_slice()], |r| r.get(0),
+        ).optional()?;
+        if existing.is_none() {
+            tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256", rusqlite::params![key, slot, position_ms, source.as_slice()])?;
+        }
+        tx.commit()?;
+        Ok(existing)
+    }
+
     /// Read all eight cues for the current source identity in one snapshot.
     pub fn hot_cues(
         &self,
@@ -949,6 +985,64 @@ mod tests {
         assert_eq!(vendor_rows(&catalog), before);
         drop(catalog);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn conditional_hot_cue_insert_keeps_existing_and_serializes_writers() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let track = c.insert_track("op", "/a", [7; 32], 10).unwrap();
+        assert_eq!(
+            c.set_hot_cue_if_empty(track.id, [7; 32], 1, 0).unwrap(),
+            None
+        );
+        assert_eq!(
+            c.set_hot_cue_if_empty(track.id, [7; 32], 1, 900).unwrap(),
+            Some(0)
+        );
+        assert!(c.set_hot_cue_if_empty(track.id, [8; 32], 1, 900).is_err());
+        assert!(c.set_hot_cue_if_empty(track.id, [7; 32], 0, 900).is_err());
+        assert!(c.set_hot_cue_if_empty(track.id, [7; 32], 9, 900).is_err());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let writers: Vec<_> = [5_000, 7_000]
+            .into_iter()
+            .map(|ms| {
+                let mut other = Catalog::open(&path).unwrap();
+                let gate = barrier.clone();
+                std::thread::spawn(move || {
+                    gate.wait();
+                    (
+                        ms,
+                        other
+                            .set_hot_cue_if_empty(track.id, [7; 32], 4, ms)
+                            .unwrap(),
+                    )
+                })
+            })
+            .collect();
+        let results: Vec<_> = writers.into_iter().map(|w| w.join().unwrap()).collect();
+        let winner = results
+            .iter()
+            .find(|(_, existing)| existing.is_none())
+            .unwrap()
+            .0;
+        assert_eq!(
+            results
+                .iter()
+                .filter(|(_, existing)| existing.is_none())
+                .count(),
+            1
+        );
+        assert_eq!(
+            results.iter().find_map(|(_, existing)| *existing),
+            Some(winner)
+        );
+        drop(c);
+        let c = Catalog::open(&path).unwrap();
+        assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), Some(0));
+        assert_eq!(c.hot_cue(track.id, [7; 32], 4).unwrap(), Some(winner));
+        drop(c);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

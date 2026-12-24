@@ -16,6 +16,15 @@ struct Edit {
     slot: usize,
     value: Option<u32>,
     previous: Option<u32>,
+    kind: ChangeKind,
+}
+
+#[derive(Clone, Copy, Default)]
+enum ChangeKind {
+    #[default]
+    Normal,
+    SetIfEmpty,
+    ClearIfOwn(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -30,16 +39,45 @@ struct Key {
 pub(crate) struct DeckCues {
     key: Option<Key>,
     changes: Vec<Edit>,
+    awaiting: Option<u64>,
+    pending: [Option<(u64, u32)>; PADS],
     pub(crate) note: Option<String>,
 }
 
 impl DeckCues {
     pub(crate) fn change(&mut self, slot: usize, previous: Option<f64>, value: Option<f64>) {
+        let kind = if value.is_none() {
+            self.pending[slot].map_or(ChangeKind::Normal, |(order, _)| {
+                ChangeKind::ClearIfOwn(order)
+            })
+        } else if self.awaiting.is_some() {
+            ChangeKind::SetIfEmpty
+        } else {
+            ChangeKind::Normal
+        };
+        self.change_with_kind(slot, previous, value, kind);
+    }
+
+    fn change_with_kind(
+        &mut self,
+        slot: usize,
+        previous: Option<f64>,
+        value: Option<f64>,
+        kind: ChangeKind,
+    ) {
+        let order = NEXT_EDIT.fetch_add(1, Ordering::Relaxed);
+        let value = value.map(|ms| ms.round() as u32);
+        self.pending[slot] = if matches!(kind, ChangeKind::SetIfEmpty) {
+            value.map(|ms| (order, ms))
+        } else {
+            None
+        };
         self.changes.push(Edit {
-            order: NEXT_EDIT.fetch_add(1, Ordering::Relaxed),
+            order,
             slot,
-            value: value.map(|ms| ms.round() as u32),
+            value,
             previous: previous.map(|ms| ms.round() as u32),
+            kind,
         });
     }
 }
@@ -50,6 +88,7 @@ struct Session {
     // Tri-state: untouched / explicitly cleared / locally set. A late restore
     // must not erase edits made while hashing, even after a save refusal.
     edits: [Option<(u64, Option<u32>)>; PADS],
+    kinds: [ChangeKind; PADS],
     // The first refused restore discards the old cache, not edits accepted
     // while it was in flight or later session-only edits on repeated reloads.
     rejected_before: Option<u64>,
@@ -60,16 +99,24 @@ struct Session {
 enum Request {
     Load(Key, u64, bool),
     Change(Key, usize, Option<u32>, u64),
+    Conditional(Key, usize, Option<u32>, u64, ChangeKind),
 }
 
 enum Reply {
     Loaded(Key, u64, Result<[Option<u32>; PADS], LoadError>),
     Changed(Key, usize, u64, Result<(), String>),
+    Conditional(Key, usize, u64, Result<ConditionalResult, String>),
+}
+
+enum ConditionalResult {
+    Accepted(Option<u32>),
+    Occupied(Option<u32>),
 }
 
 enum LoadError {
     AudioChanged,
     Other(String),
+    Unverified(String, [Option<u32>; PADS]),
 }
 
 impl From<String> for LoadError {
@@ -99,6 +146,7 @@ struct UndoClear {
     slot: usize,
     value: u32,
     order: u64,
+    conditional: bool,
 }
 
 #[derive(Default)]
@@ -143,7 +191,12 @@ fn source_catalog(key: &Key, readonly: bool) -> Result<(Catalog, TrackId), LoadE
     Ok((catalog, id))
 }
 
-fn execute(request: Request, rejected: &mut std::collections::HashSet<Key>) -> Reply {
+fn execute(
+    request: Request,
+    rejected: &mut std::collections::HashSet<Key>,
+    owners: &mut HashMap<(Key, usize), u64>,
+    readonly: bool,
+) -> Reply {
     match request {
         Request::Load(key, order, verify_audio) => {
             let result = (|| {
@@ -171,9 +224,79 @@ fn execute(request: Request, rejected: &mut std::collections::HashSet<Key>) -> R
                 }
                 Err(_) => {}
             }
+            // Missing/unreadable audio is not proof of changed audio. Read the
+            // catalog snapshot too, but do not reset a known identity rejection.
+            let result = match result {
+                Err(LoadError::Other(error)) if !rejected.contains(&key) => {
+                    let pads = Catalog::open_read_only(&key.db).ok().and_then(|catalog| {
+                        TrackId::new(key.id)
+                            .ok()
+                            .and_then(|id| catalog.hot_cues(id, key.source).ok())
+                    });
+                    Err(match pads {
+                        Some(pads) => LoadError::Unverified(error, pads),
+                        None => LoadError::Other(error),
+                    })
+                }
+                result => result,
+            };
             Reply::Loaded(key, order, result)
         }
+        Request::Conditional(key, slot, value, order, kind) => {
+            let result = (|| {
+                if rejected.contains(&key) {
+                    return Err("audio source changed; reimport before saving cues".into());
+                }
+                if !key.db.is_file() {
+                    return Err("catalog is missing".into());
+                }
+                let id = TrackId::new(key.id).map_err(|e| e.to_string())?;
+                if readonly {
+                    let catalog = Catalog::open_read_only(&key.db).map_err(|e| e.to_string())?;
+                    let existing = catalog
+                        .hot_cue(id, key.source, (slot + 1) as u8)
+                        .map_err(|e| e.to_string())?;
+                    return if matches!(kind, ChangeKind::ClearIfOwn(_)) || existing.is_some() {
+                        Ok(ConditionalResult::Occupied(existing))
+                    } else {
+                        Err("catalog is read-only".into())
+                    };
+                }
+                let mut catalog = Catalog::open(&key.db).map_err(|e| e.to_string())?;
+                match kind {
+                    ChangeKind::SetIfEmpty => {
+                        match catalog
+                            .set_hot_cue_if_empty(id, key.source, (slot + 1) as u8, value.unwrap())
+                            .map_err(|e| e.to_string())?
+                        {
+                            Some(existing) => Ok(ConditionalResult::Occupied(Some(existing))),
+                            None => {
+                                owners.insert((key.clone(), slot), order);
+                                Ok(ConditionalResult::Accepted(value))
+                            }
+                        }
+                    }
+                    ChangeKind::ClearIfOwn(set_order) => {
+                        if owners.get(&(key.clone(), slot)) == Some(&set_order) {
+                            catalog
+                                .remove_hot_cue(id, key.source, (slot + 1) as u8)
+                                .map_err(|e| e.to_string())?;
+                            owners.remove(&(key.clone(), slot));
+                            Ok(ConditionalResult::Accepted(None))
+                        } else {
+                            let existing = catalog
+                                .hot_cue(id, key.source, (slot + 1) as u8)
+                                .map_err(|e| e.to_string())?;
+                            Ok(ConditionalResult::Occupied(existing))
+                        }
+                    }
+                    ChangeKind::Normal => unreachable!(),
+                }
+            })();
+            Reply::Conditional(key, slot, order, result)
+        }
         Request::Change(key, slot, value, order) => {
+            owners.remove(&(key.clone(), slot));
             let result = (|| {
                 if rejected.contains(&key) {
                     return Err("audio source changed; reimport before saving cues".into());
@@ -222,10 +345,12 @@ impl SavedCues {
             let (replies, rx) = mpsc::channel();
             #[cfg(test)]
             let gate = self.gate.clone();
+            let readonly = self.readonly;
             let join = std::thread::Builder::new()
                 .name("oxidj-saved-cues".into())
                 .spawn(move || {
                     let mut rejected = std::collections::HashSet::new();
+                    let mut owners = HashMap::new();
                     for request in requests {
                         #[cfg(test)]
                         {
@@ -235,7 +360,8 @@ impl SavedCues {
                             }
                         }
                         // Keep draining accepted writes even if the UI has closed.
-                        let _ = replies.send(execute(request, &mut rejected));
+                        let _ =
+                            replies.send(execute(request, &mut rejected, &mut owners, readonly));
                     }
                 })
                 .map_err(|e| e.to_string())?;
@@ -266,7 +392,11 @@ impl SavedCues {
             for slot in 0..PADS {
                 let imported = deck.track.as_ref().and_then(|t| t.hot_cue(slot + 1));
                 let value = imported.map(|c| c.start_ms).or_else(|| {
-                    session.edits[slot].map_or(session.saved[slot], |(_, value)| value)
+                    if deck.saved_cues.awaiting.is_some() {
+                        deck.saved_cues.pending[slot].map(|(_, ms)| ms)
+                    } else {
+                        session.edits[slot].map_or(session.saved[slot], |(_, value)| value)
+                    }
                 });
                 deck.pads[slot] = value.map(f64::from).filter(|ms| *ms <= deck.duration());
             }
@@ -319,8 +449,17 @@ impl LibraryApp {
             };
             return true;
         };
-        deck.saved_cues
-            .change(undo.slot, None, Some(f64::from(undo.value)));
+        if undo.conditional {
+            deck.saved_cues.change_with_kind(
+                undo.slot,
+                None,
+                Some(f64::from(undo.value)),
+                ChangeKind::SetIfEmpty,
+            );
+        } else {
+            deck.saved_cues
+                .change(undo.slot, None, Some(f64::from(undo.value)));
+        }
         self.pump_saved_cues(None);
         self.notice = "Hot cue clear undone".into();
         true
@@ -339,10 +478,15 @@ impl LibraryApp {
         self.decks.decks[deck].saved_cues.key = Some(key.clone());
         self.saved_cues.sessions.entry(key.clone()).or_default();
         let order = NEXT_EDIT.fetch_add(1, Ordering::Relaxed);
+        if verify_audio {
+            self.decks.decks[deck].saved_cues.awaiting = Some(order);
+            self.decks.decks[deck].saved_cues.pending = [None; PADS];
+        }
         if let Err(error) = self
             .saved_cues
             .send(Request::Load(key.clone(), order, verify_audio))
         {
+            self.decks.decks[deck].saved_cues.awaiting = None;
             self.saved_cues.sessions.get_mut(&key).unwrap().error = Some(error);
         }
         self.saved_cues.apply(&key, &mut self.decks.decks);
@@ -377,10 +521,12 @@ impl LibraryApp {
                     slot: edit.slot,
                     value,
                     order: edit.order,
+                    conditional: matches!(edit.kind, ChangeKind::ClearIfOwn(_)),
                 });
             }
             self.saved_cues.sessions.get_mut(&key).unwrap().edits[edit.slot] =
                 Some((edit.order, edit.value));
+            self.saved_cues.sessions.get_mut(&key).unwrap().kinds[edit.slot] = edit.kind;
             let retries: Vec<_> = self.saved_cues.sessions[&key]
                 .write_errors
                 .iter()
@@ -395,10 +541,12 @@ impl LibraryApp {
                 .into_iter()
                 .chain(std::iter::once((edit.slot, edit.order, edit.value)))
             {
-                if let Err(error) =
-                    self.saved_cues
-                        .send(Request::Change(key.clone(), slot, value, order))
-                {
+                let kind = self.saved_cues.sessions[&key].kinds[slot];
+                let request = match kind {
+                    ChangeKind::Normal => Request::Change(key.clone(), slot, value, order),
+                    _ => Request::Conditional(key.clone(), slot, value, order, kind),
+                };
+                if let Err(error) = self.saved_cues.send(request) {
                     self.saved_cues.sessions.get_mut(&key).unwrap().write_errors[slot] =
                         Some(error);
                 }
@@ -426,6 +574,13 @@ impl LibraryApp {
             self.saved_cues.pending -= 1;
             let key = match reply {
                 Reply::Loaded(key, order, result) => {
+                    for deck in &mut self.decks.decks {
+                        if deck.saved_cues.key.as_ref() == Some(&key)
+                            && deck.saved_cues.awaiting == Some(order)
+                        {
+                            deck.saved_cues.awaiting = None;
+                        }
+                    }
                     let session = self.saved_cues.sessions.get_mut(&key).unwrap();
                     match result {
                         Ok(pads) => {
@@ -454,6 +609,45 @@ impl LibraryApp {
                                 Some("audio source changed; reimport before saving cues".into());
                         }
                         Err(LoadError::Other(error)) => session.error = Some(error),
+                        Err(LoadError::Unverified(error, pads)) => {
+                            session.saved = pads;
+                            session.error = Some(error);
+                        }
+                    }
+                    key
+                }
+                Reply::Conditional(key, slot, order, result) => {
+                    for deck in &mut self.decks.decks {
+                        if deck.saved_cues.key.as_ref() == Some(&key)
+                            && deck.saved_cues.pending[slot]
+                                .is_some_and(|(current, _)| current == order)
+                        {
+                            deck.saved_cues.pending[slot] = None;
+                        }
+                    }
+                    let session = self.saved_cues.sessions.get_mut(&key).unwrap();
+                    let current = session.edits[slot].is_some_and(|(current, _)| current == order);
+                    match result {
+                        Ok(ConditionalResult::Accepted(value)) => {
+                            session.saved[slot] = value;
+                            if current {
+                                session.write_errors[slot] = None;
+                            }
+                        }
+                        Ok(ConditionalResult::Occupied(value)) => {
+                            session.saved[slot] = value;
+                            if current {
+                                session.edits[slot] = None;
+                                session.write_errors[slot] = None;
+                            }
+                            self.notice =
+                                format!("Pad {} already had a saved hot cue; kept it", slot + 1);
+                        }
+                        Err(error) => {
+                            if current {
+                                session.write_errors[slot] = Some(error);
+                            }
+                        }
                     }
                     key
                 }
