@@ -12,6 +12,7 @@ pub struct KeyComparison {
     pub other: usize,
     pub absent: usize,
     pub unavailable: usize,
+    pub unrecognized_imported: usize,
 }
 impl KeyComparison {
     pub fn compared(&self) -> usize {
@@ -56,7 +57,7 @@ fn classify(report: &mut KeyComparison, imported: Option<Key>, suggested: Option
         return;
     };
     let Some(imported) = imported else {
-        report.other += 1;
+        report.unrecognized_imported += 1;
         return;
     };
     if imported == suggested {
@@ -101,6 +102,10 @@ pub fn compare_catalog_keys(db: impl AsRef<Path>) -> Result<KeyComparison, Strin
         let Some(label) = track.key.as_deref().filter(|s| !s.trim().is_empty()) else {
             continue;
         };
+        let Some(imported) = imported_key(label) else {
+            report.unrecognized_imported += 1;
+            continue;
+        };
         let Some((path, id)) = catalog
             .library_audio_path(&track.location)
             .map_err(|_| "could not resolve catalog audio".to_owned())?
@@ -124,14 +129,14 @@ pub fn compare_catalog_keys(db: impl AsRef<Path>) -> Result<KeyComparison, Strin
             analyze_key_file(&path)
         };
         let Ok(suggestion) = result else {
-            report.absent += 1;
+            report.unavailable += 1;
             continue;
         };
         if !oxidj_library::file_sha256(&path).is_ok_and(|(after, _)| after == before) {
-            report.absent += 1;
+            report.unavailable += 1;
             continue;
         }
-        classify(&mut report, imported_key(label), suggestion);
+        classify(&mut report, Some(imported), suggestion);
     }
     Ok(report)
 }

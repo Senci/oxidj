@@ -3359,7 +3359,7 @@ impl LibraryApp {
             layout.sync[d] = Some(sync_r);
             layout.key_lock[d] = Some(lock_r);
             let key = deck.track.as_ref().and_then(|t| t.key.as_deref());
-            let key: String = key.unwrap_or("—").replace(" (OxiDJ suggestion)", " OxiDJ?");
+            let key: String = key.unwrap_or("—").to_owned();
             let remaining = deck
                 .track
                 .as_ref()
@@ -3385,8 +3385,8 @@ impl LibraryApp {
                 && let Some(suggestion) = track.key_suggestion
             {
                 let tip = format!(
-                    "{} — {suggestion}",
-                    track.key.as_deref().unwrap_or("OxiDJ key suggestion")
+                    "{}, {suggestion}. Suggested by OxiDJ, not from Rekordbox.",
+                    suggestion.camelot().unwrap_or("—")
                 );
                 ui.interact(
                     Rect::from_min_size(pos2(pitch_left, info), key_g.size()),

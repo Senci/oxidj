@@ -925,7 +925,10 @@ fn track_row(
         tip.push(format!("File not found: {}", row.path));
     }
     if let Some(key) = row.key_suggestion {
-        tip.push(format!("{} — {key}", row.cell(4)));
+        tip.push(format!(
+            "{}, {key}. Suggested by OxiDJ, not from Rekordbox.",
+            key.camelot().unwrap_or("—")
+        ));
     }
     if row.computed {
         tip.push("~ BPM estimated by OxiDJ".into());

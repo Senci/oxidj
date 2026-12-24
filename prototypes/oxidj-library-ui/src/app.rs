@@ -180,6 +180,8 @@ pub(crate) struct LibraryApp {
     #[cfg(test)]
     pub(crate) tempo_gate: Option<std::sync::Arc<std::sync::Barrier>>,
     #[cfg(test)]
+    pub(crate) tempo_step_gate: Option<std::sync::Arc<std::sync::Barrier>>,
+    #[cfg(test)]
     pub(crate) waveform_gate: Option<std::sync::Arc<std::sync::Barrier>>,
     #[cfg(test)]
     pub(crate) artwork_gate: Option<std::sync::Arc<std::sync::Barrier>>,
@@ -458,6 +460,8 @@ impl LibraryApp {
             tempo_job: None,
             #[cfg(test)]
             tempo_gate: None,
+            #[cfg(test)]
+            tempo_step_gate: None,
             #[cfg(test)]
             waveform_gate: None,
             #[cfg(test)]

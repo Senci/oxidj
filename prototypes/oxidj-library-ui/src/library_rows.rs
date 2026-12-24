@@ -6,7 +6,6 @@ use crate::settings::COLUMNS;
 use oxidj_library::{FileTags, LibraryNavigationTrack};
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 #[derive(Clone, Debug, Default)]
@@ -131,7 +130,7 @@ impl Row {
             }),
             4 => {
                 if self.key_suggestion.is_some() {
-                    format!("{} (OxiDJ suggestion)", text(&self.key))
+                    format!("~{}", text(&self.key))
                 } else {
                     text(&self.key)
                 }
@@ -228,48 +227,22 @@ pub(crate) struct Rows {
     pub(crate) generation: u64,
     tags: HashMap<u64, Option<FileTags>>,
     keys: HashMap<u64, oxidj_library::StoredKey>,
-    key_job: Option<Receiver<Vec<(u64, oxidj_library::StoredKey)>>>,
     tag_job: Option<Receiver<TagBatch>>,
 }
 
 impl LibraryApp {
-    /// Drop any reply for an older reload/catalog, then verify saved results off
-    /// the UI thread against the actual audio, not the import-time digest.
+    /// Same catalog-digest currency rule as computed BPM; no media reads.
     pub(crate) fn reload_keys(&mut self) {
-        self.rows.keys.clear();
-        self.rows.key_job = None;
-        let Ok(db) = &self.catalog else {
-            return;
-        };
-        let wanted: Vec<_> = self
-            .tracks
-            .iter()
-            .filter_map(|t| {
-                let saved = db.track_key(t.track.id).ok().flatten()?;
-                (saved.algorithm == oxidj_application::KEY_ALGORITHM)
-                    .then(|| (t.track.id.as_u64(), t.track.path.clone(), saved))
-            })
+        self.rows.keys = self
+            .catalog
+            .as_ref()
+            .ok()
+            .and_then(|db| db.track_keys().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, key)| key.algorithm == oxidj_application::KEY_ALGORITHM)
+            .map(|(id, key)| (id.as_u64(), key))
             .collect();
-        if wanted.is_empty() {
-            return;
-        }
-        let (tx, rx) = channel();
-        if std::thread::Builder::new()
-            .name("oxidj-key-check".into())
-            .spawn(move || {
-                let batch = wanted
-                    .into_iter()
-                    .filter_map(|(id, path, saved)| {
-                        let (digest, _) = oxidj_library::file_sha256(Path::new(&path)).ok()?;
-                        (digest == saved.source_sha256).then_some((id, saved))
-                    })
-                    .collect();
-                let _ = tx.send(batch);
-            })
-            .is_ok()
-        {
-            self.rows.key_job = Some(rx);
-        }
     }
 
     /// Rebuild the rows after a catalog reload and queue unread file tags.
@@ -358,26 +331,6 @@ impl LibraryApp {
     }
 
     pub(crate) fn pump_tags(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.rows.key_job {
-            match rx.try_recv() {
-                Ok(batch) => {
-                    self.rows.keys = batch.into_iter().collect();
-                    self.rows.key_job = None;
-                    self.rebuild_rows();
-                    // Metadata only; do not reload audio or interrupt playback.
-                    let rows = &self.rows.catalog;
-                    for deck in &mut self.decks.decks {
-                        if let Some(track) = &mut deck.track {
-                            track.name_from(rows.iter().find(|r| r.id == Some(track.id)));
-                        }
-                    }
-                }
-                Err(TryRecvError::Disconnected) => self.rows.key_job = None,
-                Err(TryRecvError::Empty) => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(50))
-                }
-            }
-        }
         let Some(rx) = &self.rows.tag_job else {
             return;
         };

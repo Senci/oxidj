@@ -119,6 +119,46 @@ impl Catalog {
         .transpose()
     }
 
+    /// All results current for the catalog digest, in one query and no media IO.
+    pub fn track_keys(
+        &self,
+    ) -> Result<std::collections::HashMap<TrackId, StoredKey>, CatalogError> {
+        let mut stmt = self.connection.prepare("SELECT k.track_id,k.source_sha256,k.algorithm,k.key_code FROM track_keys k JOIN tracks t ON t.id=k.track_id AND t.sha256=k.source_sha256")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<u8>>(3)?,
+            ))
+        })?;
+        let mut keys = std::collections::HashMap::new();
+        for row in rows {
+            let (id, source, algorithm, code) = row?;
+            let key = match code {
+                None => None,
+                Some(t @ 0..=11) => Some(Key::Major(t)),
+                Some(t @ 12..=23) => Some(Key::Minor(t - 12)),
+                _ => return Err(CatalogError::InvalidRecord("invalid key code")),
+            };
+            keys.insert(
+                TrackId::new(
+                    u64::try_from(id)
+                        .map_err(|_| CatalogError::InvalidRecord("invalid track ID"))?,
+                )
+                .map_err(|_| CatalogError::InvalidRecord("invalid track ID"))?,
+                StoredKey {
+                    source_sha256: source
+                        .try_into()
+                        .map_err(|_| CatalogError::InvalidRecord("invalid key digest"))?,
+                    algorithm,
+                    key,
+                },
+            );
+        }
+        Ok(keys)
+    }
+
     /// Atomically replace one result; imported keys are never touched. Caller
     /// verifies the source digest before and after decoding.
     pub fn store_track_key(

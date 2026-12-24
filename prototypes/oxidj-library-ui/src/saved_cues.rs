@@ -401,6 +401,15 @@ impl SavedCues {
             if deck.saved_cues.key.as_ref() != Some(key) {
                 continue;
             }
+            // The real-load digest check is shared with saved keys. A missing
+            // file is not proof of changed audio; only a mismatch hides a key.
+            if session.rejected_before.is_some()
+                && let Some(track) = &mut deck.track
+                && track.key_suggestion.is_some()
+            {
+                track.key = None;
+                track.key_suggestion = None;
+            }
             for slot in 0..PADS {
                 let imported = deck.track.as_ref().and_then(|t| t.hot_cue(slot + 1));
                 let value = imported.map(|c| c.start_ms).or_else(|| {

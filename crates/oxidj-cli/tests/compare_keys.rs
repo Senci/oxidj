@@ -18,7 +18,7 @@ fn comparison_is_aggregate_only_read_only_and_export_bytes_ignore_suggestions() 
     let mut c = Catalog::open(&db).unwrap();
     let mut tracks = Vec::new();
     let mut ids = Vec::new();
-    for i in 0..6 {
+    for i in 0..9 {
         let path = root.join(format!("private-{i}.wav"));
         // Valid one-second silent WAV; no generated musical material.
         let mut wav = b"RIFF".to_vec();
@@ -48,7 +48,7 @@ fn comparison_is_aggregate_only_read_only_and_export_bytes_ignore_suggestions() 
         ids.push((id, sha));
         tracks.push(LibraryTrack {
             title: format!("PRIVATE TITLE {i}"),
-            key: Some("8B".into()),
+            key: Some(if i == 8 { "unknown label" } else { "8B" }.into()),
             location: format!("file://localhost{}", path.display()),
             duration_seconds: 1,
             ..Default::default()
@@ -74,6 +74,8 @@ fn comparison_is_aggregate_only_read_only_and_export_bytes_ignore_suggestions() 
             .unwrap();
     }
     drop(c);
+    std::fs::remove_file(root.join("private-6.wav")).unwrap();
+    std::fs::write(root.join("private-7.wav"), b"not audio").unwrap();
     let db_before = std::fs::read(&db).unwrap();
     let listing_before = std::fs::read_dir(&root)
         .unwrap()
@@ -92,7 +94,7 @@ fn comparison_is_aggregate_only_read_only_and_export_bytes_ignore_suggestions() 
     let text = String::from_utf8(out.stdout).unwrap();
     assert_eq!(
         text,
-        "Compared: 6\nEqual: 1\nRelative: 1\nFifth: 1\nOther: 1\nAbsent: 2\nUnavailable: 0\n"
+        "Compared: 6\nEqual: 1\nRelative: 1\nFifth: 1\nOther: 1\nAbsent: 2\nUnavailable: 2\nUnrecognizedImported: 1\n"
     );
     assert!(out.stderr.is_empty());
     assert_eq!(std::fs::read(&db).unwrap(), db_before);

@@ -589,6 +589,8 @@ impl LibraryApp {
         let (tx, rx) = channel();
         #[cfg(test)]
         let gate = self.tempo_gate.take();
+        #[cfg(test)]
+        let step_gate = self.tempo_step_gate.take();
         let worker = std::thread::Builder::new()
             .name("oxidj-tempo-analysis".into())
             .spawn(move || {
@@ -617,6 +619,12 @@ impl LibraryApp {
                         }
                     }
                     progress.done.fetch_add(1, Ordering::Relaxed);
+                    #[cfg(test)]
+                    if progress.done.load(Ordering::Relaxed) == 1
+                        && let Some(gate) = &step_gate
+                    {
+                        gate.wait();
+                    }
                 }
                 let _ = tx.send(Ok(all));
             });
@@ -664,6 +672,14 @@ impl LibraryApp {
                 }
                 if report.failed() > 0 {
                     text += &format!(", {} failed", report.failed());
+                }
+                text += &format!(
+                    ", {} OxiDJ key suggestions, {} without a confident key",
+                    report.keys_found(),
+                    report.keys_absent()
+                );
+                if report.keys_failed() > 0 {
+                    text += &format!(", {} key analyses failed", report.keys_failed());
                 }
                 text
             }

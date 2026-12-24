@@ -1210,7 +1210,13 @@ impl LibraryApp {
             facts.push(("BPM", row.cell(3)));
         }
         if let Some(key) = row.key_suggestion {
-            facts.push(("OxiDJ key suggestion", format!("{} — {key}", row.cell(4))));
+            facts.push((
+                "OxiDJ key suggestion",
+                format!(
+                    "{}, {key}. Suggested by OxiDJ, not from Rekordbox.",
+                    key.camelot().unwrap_or("—")
+                ),
+            ));
         } else {
             facts.push(("Imported key", dash(&row.key)));
         }

@@ -104,6 +104,21 @@ impl TempoReport {
     pub fn no_grid(&self) -> usize {
         self.count(Some(TempoOutcome::NoGrid))
     }
+    pub fn keys_found(&self) -> usize {
+        self.keys
+            .iter()
+            .filter(|(_, r)| matches!(r, Ok(Some(_))))
+            .count()
+    }
+    pub fn keys_absent(&self) -> usize {
+        self.keys
+            .iter()
+            .filter(|(_, r)| matches!(r, Ok(None)))
+            .count()
+    }
+    pub fn keys_failed(&self) -> usize {
+        self.keys.iter().filter(|(_, r)| r.is_err()).count()
+    }
     pub fn failed(&self) -> usize {
         self.count(None)
     }

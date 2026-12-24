@@ -1931,6 +1931,7 @@ fn run_compare_keys(args: &[String]) -> i32 {
                 ("Other", r.other),
                 ("Absent", r.absent),
                 ("Unavailable", r.unavailable),
+                ("UnrecognizedImported", r.unrecognized_imported),
             ] {
                 writeln!(out, "{name}: {count}")?;
             }
@@ -2022,7 +2023,12 @@ fn run_analyze_tempo(args: &[String]) -> i32 {
                     report.unavailable_library_audio
                 );
             }
-            if report.failed() == 0 { OK } else { DOMAIN }
+            println!("KeyFailed: {}", report.keys_failed());
+            if report.failed() == 0 && report.keys_failed() == 0 {
+                OK
+            } else {
+                DOMAIN
+            }
         }
         Err(error) => {
             eprintln!("error: {error}");
