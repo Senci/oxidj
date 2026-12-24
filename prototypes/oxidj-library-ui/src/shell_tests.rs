@@ -129,7 +129,7 @@ impl Shell {
     }
 
     fn frame(&mut self, events: Vec<egui::Event>, modifiers: egui::Modifiers) -> egui::FullOutput {
-        let input = egui::RawInput {
+        let mut input = egui::RawInput {
             screen_rect: Some(self.screen),
             events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
                 .chain(events)
@@ -137,6 +137,7 @@ impl Shell {
             ..Default::default()
         };
         let app = &mut self.app;
+        eframe::App::raw_input_hook(app, &self.ctx, &mut input);
         crate::test_frame(&self.ctx, input, |root_ui| app.ui(root_ui))
     }
 

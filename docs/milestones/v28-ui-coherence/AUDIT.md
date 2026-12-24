@@ -54,6 +54,10 @@ Source references are to `prototypes/oxidj-library-ui/src` at that commit.
   line up; TRIM had the other deck's color; table columns were cut off.
 - Found while taking the last captures and fixed: with a folder typed but not
   confirmed with Enter, "Add this folder" added the folder listed before.
+- Found in the second review and fixed: when a click and a key arrived in one slow
+  frame, A, B, Enter, Delete, F2 or Alt+arrow could act on the track selected
+  before the click. A held A, B or Enter loaded again and again. The Remove dialog
+  did not name its track.
 
 ## Left out, with the reason
 

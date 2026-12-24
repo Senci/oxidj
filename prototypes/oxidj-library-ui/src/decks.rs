@@ -1779,7 +1779,87 @@ pub(crate) fn chip(painter: &egui::Painter, rect: Rect, letter: &str, colours: D
 
 // ------------------------------------------------------------------ input
 
+/// Keys that change the selection or act on it.
+const SELECTION_KEYS: [egui::Key; 11] = [
+    egui::Key::A,
+    egui::Key::B,
+    egui::Key::Enter,
+    egui::Key::Delete,
+    egui::Key::F2,
+    egui::Key::ArrowUp,
+    egui::Key::ArrowDown,
+    egui::Key::PageUp,
+    egui::Key::PageDown,
+    egui::Key::Home,
+    egui::Key::End,
+];
+
+/// `key` went down in this frame; the repeats of a held key do not count.
+pub(crate) fn first_press(input: &egui::InputState, key: egui::Key) -> bool {
+    input.events.iter().any(|event| {
+        matches!(event, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key)
+    })
+}
+
+/// CUE, play and pad keys of both key layouts.
+const URGENT_KEYS: [egui::Key; 15] = [
+    egui::Key::Q,
+    egui::Key::P,
+    egui::Key::Z,
+    egui::Key::N,
+    egui::Key::X,
+    egui::Key::M,
+    egui::Key::Space,
+    egui::Key::Num1,
+    egui::Key::Num2,
+    egui::Key::Num3,
+    egui::Key::Num4,
+    egui::Key::Num5,
+    egui::Key::Num6,
+    egui::Key::Num7,
+    egui::Key::Num8,
+];
+
 impl LibraryApp {
+    /// Clicks and the keys that act on the selected track take effect in the
+    /// order they were made. egui shows one frame all its input at once, so
+    /// after a stall a key could act on the track selected before the click.
+    /// From the first such change of input on, the rest waits for the next
+    /// frame. CUE, play and pad keys never wait.
+    pub(crate) fn order_selection_input(&mut self, raw: &mut egui::RawInput) {
+        use egui::{Event, Key};
+        if self.capture_preset.is_some() {
+            return;
+        }
+        let mut events = std::mem::take(&mut self.held_input);
+        events.append(&mut raw.events);
+        // The last selecting input: `Some(None)` is a click.
+        let mut last: Option<Option<(Key, egui::Modifiers)>> = None;
+        for event in events {
+            let input = match &event {
+                Event::PointerButton { .. } | Event::AccessKitActionRequest(_) => Some(None),
+                // Moving on after a key can start a drag, which selects.
+                Event::PointerMoved(_) if matches!(last, Some(Some(_))) => Some(None),
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if SELECTION_KEYS.contains(key) => Some(Some((*key, *modifiers))),
+                _ => None,
+            };
+            let waits =
+                !self.held_input.is_empty() || (input.is_some() && last.is_some() && input != last);
+            let urgent = matches!(&event, Event::Key { key, .. } if URGENT_KEYS.contains(key));
+            if waits && !urgent {
+                self.held_input.push(event);
+            } else {
+                last = input.or(last);
+                raw.events.push(event);
+            }
+        }
+    }
+
     /// eframe raw-input hook: with the decks shown and nothing focused, Tab
     /// switches the active deck instead of starting focus traversal
     /// (Shift+Tab still enters the controls; Esc leaves them).
@@ -1893,11 +1973,10 @@ impl LibraryApp {
                     self.decks.decks[active].pad(pad);
                 }
             }
-            if i.consume_key(none, egui::Key::A) {
-                load = Some(0);
-            }
-            if i.consume_key(none, egui::Key::B) {
-                load = Some(1);
+            for (deck, key) in [egui::Key::A, egui::Key::B].into_iter().enumerate() {
+                if first_press(i, key) & i.consume_key(none, key) {
+                    load = Some(deck);
+                }
             }
             if i.consume_key(none, egui::Key::Plus) || i.consume_key(none, egui::Key::Equals) {
                 self.settings.zoom_bars = zoom_step(self.settings.zoom_bars, -1);

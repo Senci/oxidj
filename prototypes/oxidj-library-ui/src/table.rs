@@ -344,7 +344,8 @@ impl LibraryApp {
                     return (Some(step), false, None);
                 }
             }
-            let enter = i.consume_key(Modifiers::NONE, Key::Enter);
+            let enter = crate::decks::first_press(i, Key::Enter)
+                & i.consume_key(Modifiers::NONE, Key::Enter);
             (None, false, enter.then_some(Action::LoadFree))
         });
         if order.is_empty() {

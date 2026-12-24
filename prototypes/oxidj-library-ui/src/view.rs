@@ -26,6 +26,7 @@ impl eframe::App for LibraryApp {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.order_selection_input(raw_input);
         self.deck_input_hook(ctx, raw_input);
     }
 }
@@ -52,6 +53,9 @@ impl LibraryApp {
     /// track table filling whatever space the visible panels leave.
     pub(crate) fn ui(&mut self, root_ui: &mut egui::Ui) {
         let ctx = &root_ui.ctx().clone();
+        if !self.held_input.is_empty() {
+            ctx.request_repaint();
+        }
         if self.capture_preset.is_none() {
             self.handle_settings_shortcuts(ctx);
             self.handle_theme_shortcuts(ctx);

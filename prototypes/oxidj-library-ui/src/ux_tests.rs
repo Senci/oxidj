@@ -283,6 +283,189 @@ fn arrows_and_enter_load_a_free_deck_and_never_replace_a_playing_one() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A whole click at `pos`, as events of one frame.
+fn click_events(pos: Pos2) -> Vec<egui::Event> {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    vec![egui::Event::PointerMoved(pos), button(true), button(false)]
+}
+
+#[test]
+fn a_load_key_uses_the_track_clicked_before_it_in_the_same_frame() {
+    use egui::Key;
+    let (root, db) = library("v28-click-then-load");
+    let mut shell = Shell::new(&db, 1440.0);
+    plain(&mut shell, Key::Home);
+    let rows = ["Song 0", "Song 1", "Song 2"].map(|t| text_rects(&mut shell, t)[0].center());
+    let one_frame = |shell: &mut Shell, events: Vec<egui::Event>| {
+        shell.frame(events, Default::default());
+        shell.settle();
+        assert!(shell.app.held_input.is_empty());
+    };
+    let tap = |key| vec![key_event(key, true), key_event(key, false)];
+    one_frame(&mut shell, [click_events(rows[1]), tap(Key::A)].concat());
+    assert_eq!(deck_name(&shell, 0), Some("Song 1 – Otto Kern"));
+    one_frame(&mut shell, [click_events(rows[2]), tap(Key::B)].concat());
+    assert_eq!(deck_name(&shell, 1), Some("Song 2 – Mira Vale"));
+    // The other way round the key belongs to the earlier selection.
+    one_frame(&mut shell, [tap(Key::A), click_events(rows[0])].concat());
+    assert_eq!(deck_name(&shell, 0), Some("Song 2 – Mira Vale"));
+    let selected = shell.app.selected.unwrap();
+    assert_eq!(shell.app.row_of(selected).unwrap().title, "Song 0");
+    // An arrow key selects as well.
+    one_frame(&mut shell, [tap(Key::ArrowDown), tap(Key::A)].concat());
+    assert_eq!(deck_name(&shell, 0), Some("Song 1 – Otto Kern"));
+    // Keyboard only, one key at a time: loads in that very frame.
+    plain(&mut shell, Key::Home);
+    shell.frame(vec![key_event(Key::B, true)], Default::default());
+    assert_eq!(deck_name(&shell, 1), Some("Song 0 – Mira Vale"));
+    // Holding the key down does not load again.
+    shell.app.notice.clear();
+    shell.frame(vec![key_event(Key::B, true)], Default::default());
+    assert_eq!(shell.app.notice, "");
+    shell.frame(vec![key_event(Key::B, false)], Default::default());
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn enter_uses_the_row_clicked_before_it_and_spares_playing_decks() {
+    use egui::Key;
+    let (root, db) = library("v28-click-then-enter");
+    let mut shell = Shell::new(&db, 1440.0);
+    plain(&mut shell, Key::Home);
+    let row = |shell: &mut Shell, t: &str| text_rects(shell, t)[0].center();
+    let enter = vec![key_event(Key::Enter, true), key_event(Key::Enter, false)];
+    let second = row(&mut shell, "Song 1");
+    let events = [click_events(second), enter.clone()].concat();
+    shell.frame(events, Default::default());
+    shell.settle();
+    assert_eq!(deck_name(&shell, 0), Some("Song 1 – Otto Kern"));
+    // Holding Enter does not go on to fill the other deck.
+    for _ in 0..2 {
+        shell.app.decks.decks[0].track = None;
+        shell.frame(vec![key_event(Key::Enter, true)], Default::default());
+    }
+    assert_eq!(deck_name(&shell, 0), None);
+    shell.frame(vec![key_event(Key::Enter, false)], Default::default());
+    plain(&mut shell, Key::Enter);
+    let third = row(&mut shell, "Song 2");
+    let events = [enter.clone(), click_events(third)].concat();
+    shell.frame(events, Default::default());
+    shell.settle();
+    assert_eq!(deck_name(&shell, 1), Some("Song 1 – Otto Kern"));
+    for deck in &mut shell.app.decks.decks {
+        deck.playing = true;
+    }
+    let events = [click_events(third), enter].concat();
+    shell.frame(events, Default::default());
+    shell.frame(vec![], Default::default());
+    assert!(shell.app.notice.starts_with("Not loaded: both decks"));
+    for deck in 0..2 {
+        assert_eq!(deck_name(&shell, deck), Some("Song 1 – Otto Kern"));
+    }
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn playlist_keys_act_on_what_was_clicked_before_them_in_the_same_frame() {
+    use egui::Key;
+    let (root, db) = library("v28-click-then-edit");
+    let mut shell = Shell::new(&db, 1440.0);
+    let open = |shell: &mut Shell| {
+        shell.app.select_playlist(vec![0, 0]);
+        plain(shell, Key::Home);
+    };
+    open(&mut shell);
+    let last = |shell: &mut Shell, t: &str| text_rects(shell, t)[0].center();
+    let third = last(&mut shell, "Song 2");
+    let delete = key_event(Key::Delete, true);
+    let clicked = |pos, key: &egui::Event| [click_events(pos), vec![key.clone()]].concat();
+
+    // Click, Delete: the dialog names the clicked track.
+    shell.frame(clicked(third, &delete), Default::default());
+    let out = shell.settle();
+    let pending = shell.app.catalog_remove_pending.as_ref();
+    assert!(pending.is_some(), "{}", shell.app.notice);
+    assert!(
+        texts(&out).iter().any(|(t, _)| t.contains("“Song 2”")),
+        "the dialog names the clicked track"
+    );
+    plain(&mut shell, Key::Enter);
+    assert_eq!(members(&shell, &[0, 0]), [0, 1, 3]);
+
+    // Click, Alt+Up: the clicked track moves.
+    open(&mut shell);
+    let fourth = last(&mut shell, "Song 3");
+    let up = egui::Event::Key {
+        key: Key::ArrowUp,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: ALT,
+    };
+    shell.frame(clicked(fourth, &up), Default::default());
+    shell.settle();
+    assert_eq!(members(&shell, &[0, 0]), [0, 3, 1]);
+
+    // Click on another playlist: Delete and Alt+Up find no track there, and
+    // F2 renames the playlist that was clicked.
+    let late = |shell: &Shell| {
+        let found = shell.app.shell.playlists.iter().find(|(p, _)| *p == [1]);
+        found.expect("playlist shown").1.center()
+    };
+    for key in [&delete, &up] {
+        open(&mut shell);
+        let at = late(&shell);
+        shell.frame(clicked(at, key), Default::default());
+        shell.settle();
+        assert_eq!(shell.app.imported_playlist, Some(vec![1]));
+        assert!(shell.app.catalog_remove_pending.is_none());
+        assert_eq!(members(&shell, &[0, 0]), [0, 3, 1]);
+        assert_eq!(members(&shell, &[1]), [4]);
+    }
+    open(&mut shell);
+    let at = late(&shell);
+    let rename = key_event(Key::F2, true);
+    shell.frame(clicked(at, &rename), Default::default());
+    shell.settle();
+    assert!(shell.app.catalog_rename_open);
+    assert_eq!(shell.app.catalog_rename_name, "Late");
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn cue_and_play_keys_never_wait_for_a_click() {
+    use egui::Key;
+    let (root, db) = library("v28-cue-now");
+    let mut shell = Shell::new(&db, 1440.0);
+    plain(&mut shell, Key::Home);
+    plain(&mut shell, Key::A);
+    let row = text_rects(&mut shell, "Song 1")[0].center();
+    // B waits behind the click; the CUE press behind both does not.
+    let mut events = click_events(row);
+    events.extend([key_event(Key::B, true), key_event(Key::Q, true)]);
+    shell.frame(events, Default::default());
+    assert!(shell.app.decks.decks[0].cue_held);
+    assert_eq!(deck_name(&shell, 1), None);
+    // The release acts at once as well, with more input waiting.
+    let mut events = click_events(row);
+    events.push(key_event(Key::Q, false));
+    shell.frame(events, Default::default());
+    assert!(!shell.app.held_input.is_empty());
+    assert!(!shell.app.decks.decks[0].cue_held);
+    shell.settle();
+    assert_eq!(deck_name(&shell, 1), Some("Song 1 – Otto Kern"));
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn right_click_menu_acts_on_the_row_under_the_pointer() {
     let (root, db) = library("v28-menu");

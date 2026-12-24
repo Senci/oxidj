@@ -685,7 +685,11 @@ impl LibraryApp {
         };
         let count = pending.items.len();
         let what = if count == 1 {
-            "Remove this track from the playlist?".to_owned()
+            let row = self.rows.imported.get(pending.items[0].1);
+            let title = row.map_or("this track".to_owned(), |row| {
+                format!("“{}”", crate::view::truncate_middle(&row.title, 16))
+            });
+            format!("Remove {title} from the playlist?")
         } else {
             format!("Remove {count} tracks from the playlist?")
         };
