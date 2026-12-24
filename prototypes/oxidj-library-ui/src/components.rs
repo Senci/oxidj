@@ -408,6 +408,7 @@ pub fn dialog_buttons(
     confirm: &str,
     enabled: bool,
     submit: bool,
+    has_text_field: bool,
 ) -> Option<DialogChoice> {
     let mut choice = (submit && enabled).then_some(DialogChoice::Confirm);
     ui.add_space(4.0);
@@ -421,7 +422,7 @@ pub fn dialog_buttons(
             choice = Some(DialogChoice::Confirm);
         }
         // With no text field, Enter confirms right away.
-        if enabled && ui.memory(|m| m.focused()).is_none() {
+        if enabled && !has_text_field && ui.memory(|m| m.focused()).is_none() {
             button.inner.request_focus();
         }
         if ui.button("Cancel").clicked() {

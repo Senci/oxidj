@@ -13,6 +13,14 @@ Imported records remain unchanged. All tracks keeps one row per catalog track;
 playlist loading, deck badges, saved cues, analysis and grids retain that identity.
 Missing files remain visible and keep their loaded metadata snapshot.
 
+Add music now returns focus and selects the path after folder/place/Up clicks;
+typing spaces cannot accidentally start an import. Enter opens a typed folder,
+a second Enter adds it, and Enter after choosing a folder adds that folder.
+Explicit Tab then Space still confirms. Dialogs with text fields no longer
+implicitly focus their confirm button on blur; text-free confirmations retain
+Enter. A fixed-height picker viewport removes the first-visible-frame position
+jump. Real-widget regressions cover navigation, typing, confirmation and geometry.
+
 The title is the loaded tag title or displayed filename; optional unknown tags
 stay absent. Materialization reads no files in its write transaction. BPM/key in
 the UI remain catalog facts, not frozen analysis copies. Export includes only

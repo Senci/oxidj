@@ -569,7 +569,7 @@ impl LibraryApp {
                     }
                 });
             self.show_dialog_error(ui, tokens);
-            dialog_buttons(ui, tokens, "Add", true, false)
+            dialog_buttons(ui, tokens, "Add", true, false, false)
         });
         if let Some(path) = chosen {
             match self.playlist_guard(&path) {
@@ -638,7 +638,7 @@ impl LibraryApp {
                     });
             }
             self.show_dialog_error(ui, tokens);
-            dialog_buttons(ui, tokens, "Create playlist", true, submit)
+            dialog_buttons(ui, tokens, "Create playlist", true, submit, true)
         });
         self.catalog_create_name = name;
         if let Some(path) = chosen {
@@ -743,7 +743,7 @@ impl LibraryApp {
         let shown = dialog(ctx, "remove-member", &what, 400.0, tokens, |ui| {
             ui.label("It stays in the library, and the audio file is not touched.");
             self.show_dialog_error(ui, tokens);
-            dialog_buttons(ui, tokens, "Remove", true, false)
+            dialog_buttons(ui, tokens, "Remove", true, false, false)
         });
         let mut done = shown.cancelled || shown.inner == Some(DialogChoice::Cancel);
         if shown.inner == Some(DialogChoice::Confirm) {
@@ -819,7 +819,7 @@ impl LibraryApp {
             |ui| {
                 let submit = name_field(ui, "Name", &mut name, fresh);
                 self.show_dialog_error(ui, tokens);
-                dialog_buttons(ui, tokens, "Rename", true, submit)
+                dialog_buttons(ui, tokens, "Rename", true, submit, true)
             },
         );
         self.catalog_rename_name = name;

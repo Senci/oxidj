@@ -61,6 +61,17 @@ Regression entry points include:
   and `own_device_paths_use_shared_import_root_and_skip_other_devices`.
 - Application: `own_path_mapping_covers_device_roots_mounts_native_and_other_drives`.
 
+## Folder picker safety
+
+Folder/place/Up navigation selects and refocuses the path. Typing a space never
+arms Add; explicit Tab then Space still confirms. Enter opens a typed folder,
+a second Enter adds it, and Enter after clicking a folder adds that folder.
+Text-bearing dialogs no longer auto-focus confirmation after blur; text-free
+confirmations retain Enter. The picker viewport reserves its final height even
+in the sizing pass, so its first visible position equals the settled position.
+Real-widget regressions caught both accidental import and the 33 px jump before
+these fixes; navigation, keyboard flow and create/export blur checks now pass.
+
 ## Capture index
 
 The lead supplies synthetic-audio Bot Screen captures at 1356 × 848. This worker

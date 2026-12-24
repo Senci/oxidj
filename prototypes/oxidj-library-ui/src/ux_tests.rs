@@ -1226,6 +1226,136 @@ fn empty_library_offers_the_folder_dialog_and_imports_from_the_keyboard() {
 }
 
 #[test]
+fn folder_picker_navigation_keeps_typing_in_the_selected_path() {
+    for action in ["row", "up", "place"] {
+        let (root, db) = library(&format!("v30-picker-{action}"));
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        let mut shell = Shell::new(&db, 1356.0);
+        shell.screen.max.y = 739.0;
+        shell.app.import_root = root.display().to_string();
+        shell.app.open_import_dialog();
+        let out = shell.settle();
+        let label = match action {
+            "row" => "child",
+            "up" => "Up",
+            _ => "Home",
+        };
+        shell.click(find(&nodes(&out), label).2.center());
+        // Real keyboard delivery includes both a Space key and text event.
+        let text = root.join("a folder with spaces").display().to_string();
+        shell.frame(
+            vec![
+                egui::Event::Text(text.clone()),
+                egui::Event::Key {
+                    key: egui::Key::Space,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                },
+            ],
+            Default::default(),
+        );
+        assert!(shell.app.import_job.is_none(), "{action}: must not import");
+        let picker = shell.app.picker.as_ref().expect("typing keeps picker open");
+        assert_eq!(
+            picker.typed, text,
+            "{action}: typing replaces selected path"
+        );
+        drop(shell);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn folder_picker_click_then_enter_adds_the_chosen_folder() {
+    let (root, db) = library("v30-picker-enter");
+    let mut shell = Shell::new(&db, 1356.0);
+    shell.app.import_root = root.display().to_string();
+    shell.app.open_import_dialog();
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "audio").2.center());
+    plain(&mut shell, egui::Key::Enter);
+    assert!(shell.app.picker.is_none(), "Enter confirms clicked folder");
+    wait_import(&mut shell);
+    assert_eq!(
+        shell.app.import_root,
+        root.join("audio").display().to_string()
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn folder_picker_first_visible_frame_has_its_settled_position() {
+    let (root, db) = library("v30-picker-position");
+    let mut shell = Shell::new(&db, 1356.0);
+    shell.screen.max.y = 739.0;
+    shell.app.import_root = root.display().to_string();
+    shell.app.open_import_dialog();
+    let mut first = shell.frame(vec![], Default::default());
+    // egui's initial Area sizing pass is invisible and has no access nodes.
+    if !has(&first, "Folder path") {
+        first = shell.frame(vec![], Default::default());
+    }
+    let first_path = find(&nodes(&first), "Folder path").2;
+    let settled = shell.settle();
+    assert_eq!(first_path, find(&nodes(&settled), "Folder path").2);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn folder_picker_tab_then_space_explicitly_confirms() {
+    let (root, db) = library("v30-picker-tab");
+    std::fs::create_dir_all(root.join("empty")).unwrap();
+    let mut shell = Shell::new(&db, 1356.0);
+    shell.app.import_root = root.display().to_string();
+    shell.app.open_import_dialog();
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "empty").2.center());
+    plain(&mut shell, egui::Key::Tab);
+    plain(&mut shell, egui::Key::Space);
+    assert!(
+        shell.app.picker.is_none(),
+        "Tab then Space explicitly confirms"
+    );
+    wait_import(&mut shell);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn text_dialogs_do_not_arm_space_when_the_field_loses_focus() {
+    let (root, db) = library("v30-text-dialog-space");
+    let mut shell = Shell::new(&db, 1356.0);
+    press(&mut shell, egui::Key::A, CTRL);
+    press_named(&mut shell, "Create playlist from selected…");
+    let label = texts(&shell.settle())
+        .into_iter()
+        .find(|(t, _)| t.starts_with("New playlist with "))
+        .unwrap()
+        .1;
+    shell.click(label.center());
+    plain(&mut shell, egui::Key::Space);
+    assert!(shell.app.catalog_create_pending.is_some());
+    assert!(shell.app.dialog_error.is_none());
+    plain(&mut shell, egui::Key::Escape);
+    open_export(&mut shell);
+    let label = texts(&shell.settle())
+        .into_iter()
+        .find(|(t, _)| t == "Export library for Rekordbox")
+        .unwrap()
+        .1;
+    shell.click(label.center());
+    plain(&mut shell, egui::Key::Space);
+    assert!(shell.app.catalog_export_open);
+    assert!(shell.app.dialog_error.is_none());
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn running_analysis_shows_progress_and_stops_on_request() {
     let (root, db) = library("v28-stop");
     let mut shell = Shell::new(&db, 1440.0);
