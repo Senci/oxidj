@@ -58,6 +58,29 @@ fn saved_key_widget_restart_search_details_and_imported_precedence() {
             texts(&out).iter().any(|(s, _)| s.contains("F minor")),
             "Details gives the name"
         );
+        let key_value = texts(&out)
+            .into_iter()
+            .find(|(s, _)| s == "4A, F minor")
+            .expect("Details shows the short key/name value")
+            .1;
+        assert!(texts(&out).iter().any(|(s, _)| s == "OxiDJ key suggestion"));
+        shell.frame(
+            vec![egui::Event::PointerMoved(key_value.center())],
+            Default::default(),
+        );
+        let mut attributed = false;
+        for _ in 0..50 {
+            let out = shell.settle();
+            if texts(&out)
+                .iter()
+                .any(|(s, _)| s == "4A, F minor. Suggested by OxiDJ, not from Rekordbox.")
+            {
+                attributed = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(attributed, "Details hover retains full attribution");
         shell.app.load_selected(0);
         let out = shell.settle();
         assert_eq!(

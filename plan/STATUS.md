@@ -6,7 +6,9 @@ Schema 14 adds source-bound `track_keys`, including completed no-confident-key
 results. Analyze saves keys independently from grids for single/bulk selections;
 Stop keeps finished tracks. Same audio and algorithm reuse recorded results.
 Imported keys remain verbatim and take precedence. Table and decks use `~4A`;
-Details and hover explain “4A, F minor. Suggested by OxiDJ, not from Rekordbox.”
+Details shows “4A, F minor” under OxiDJ key suggestion; hover retains full
+attribution. Long imported deck labels ellipsize within the pitch column,
+without changing the original label or overlapping time/controls.
 Folder playlist rows share the catalog suggestion. Search finds the displayed
 text; key sorting follows 1A, 1B through 12B, other spellings, then empty.
 

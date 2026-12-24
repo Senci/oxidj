@@ -12,8 +12,10 @@ Independent `oxidj-codex` review is pending. No push, merge or install.
   algorithm reuse results without decoding; changed audio recomputes. Stop keeps
   finished results. The estimator itself is unchanged.
 - Imported labels always win and remain verbatim. Otherwise table/deck display
-  `~4A`; Details and tooltip say **4A, F minor. Suggested by OxiDJ, not from
-  Rekordbox.** Folder playlist entries resolve the same catalog suggestion.
+  `~4A`; Details shows **4A, F minor** under **OxiDJ key suggestion**, with
+  **Suggested by OxiDJ, not from Rekordbox** in its tooltip. Long imported deck
+  labels ellipsize inside the pitch column; hover keeps the verbatim label.
+  Folder playlist entries resolve the same catalog suggestion.
 - Search includes the displayed text (`4A` matches imported and suggested labels).
   Sort uses the Camelot wheel, 1A, 1B, 2A … 12B, then other spellings, empty last;
   the suggestion marker does not affect order.
@@ -39,7 +41,11 @@ PASS: seven actual-egui tests cover restart/first settled frame, search, Details
 decks, imported precedence, folder-playlist lookup, offline display after files
 are removed, playlist edit/reload without a key audio worker, musical sorting,
 BPM-only catch-up and abstention, changed-audio deck rejection, independent save
-failures, bulk Analyze/Stop persistence, and export omission notices.
+failures, bulk Analyze/Stop persistence, and export omission notices. The
+restart/Details test checks the short value and full hover attribution. A separate
+real-deck-widget regression proves long imported keys stay within the pitch
+column without overlapping time/fader in compact and tall layouts, mirrored
+and unmirrored, while the original label remains unchanged.
 PASS: CLI regression covers all relation counts, absent versus unavailable
 (missing/undecodable) audio, unrecognized labels, unchanged database bytes and
 sidecar listing, and byte-identical XML with/without suggestions.

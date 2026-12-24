@@ -6032,6 +6032,75 @@ fn deck_panel_v2_transport_stack_and_square_hot_cue_pads() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Long imported labels stay verbatim in state, but their painted glyphs fit
+/// inside the pitch column in both one-line and stacked layouts.
+#[test]
+fn long_imported_deck_keys_do_not_overlap_time_or_controls() {
+    use crate::settings::DeckArrangement;
+    let (root, mut h) = fresh("long-deck-key", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.select_and_load("b-124.wav", egui::Key::B);
+    let original = "Unrecognized imported key label with a very long suffix ♭ minor";
+    for deck in &mut h.app.decks.decks {
+        deck.track.as_mut().unwrap().key = Some(original.into());
+    }
+    let mut layouts_seen = [false; 2];
+    h.app.settings.sections = DeckSections::from_bits(0b1111);
+    h.viewport = egui::vec2(1600.0, 1000.0);
+    for arrangement in [DeckArrangement::B, DeckArrangement::D] {
+        h.app.settings.arrangement = arrangement;
+        for mirror in [false, true] {
+            h.app.settings.mirror_b = mirror;
+            let out = h.settle();
+            let l = h.layout();
+            for d in 0..2 {
+                assert_eq!(
+                    h.deck(d).track.as_ref().unwrap().key.as_deref(),
+                    Some(original)
+                );
+                let time = l.time[d].unwrap();
+                let sync = l.sync[d].unwrap();
+                let lock = l.key_lock[d].unwrap();
+                let column = Rect::from_min_max(
+                    egui::pos2(sync.left(), sync.bottom()),
+                    egui::pos2(lock.right(), l.range[d].unwrap().top()),
+                );
+                let painted = texts(&out)
+                    .into_iter()
+                    .find(|(s, r)| {
+                        s.contains(original)
+                            && r.top() >= sync.bottom()
+                            && r.top() < time.bottom()
+                            && r.left() >= column.left() - 0.5
+                            && r.left() <= column.right()
+                    })
+                    .expect("key painted by the real deck widget")
+                    .1;
+                let stacked = painted.bottom() <= time.top();
+                layouts_seen[usize::from(stacked)] = true;
+                assert!(
+                    column.expand(0.5).contains_rect(painted),
+                    "key leaves pitch column: {painted:?}, {column:?}"
+                );
+                assert!(
+                    !painted.intersects(time),
+                    "key overlaps time: {painted:?}, {time:?}"
+                );
+                assert!(
+                    !painted.intersects(l.tempo[d].unwrap()),
+                    "key overlaps pitch fader"
+                );
+            }
+        }
+    }
+    assert!(
+        layouts_seen.into_iter().all(|seen| seen),
+        "compact and tall layouts exercised"
+    );
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Pitch column: BPM number without a label, SYNC beside key lock, KEY,
 /// remaining time, range button and a vertical fader over the full band.
 #[test]

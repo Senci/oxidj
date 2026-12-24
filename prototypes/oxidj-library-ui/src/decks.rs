@@ -3378,25 +3378,43 @@ impl LibraryApp {
             let time_g = small(remaining, tokens.text);
             let mut key_g = small(format!("KEY {key}"), tokens.muted_text);
             if !grid.tall && key_g.size().x + 4.0 + time_g.size().x > PITCH_W {
-                key_g = small(key, tokens.muted_text);
+                key_g = small(key.clone(), tokens.muted_text);
             }
+            let key_width = if grid.tall {
+                PITCH_W
+            } else {
+                (PITCH_W - time_g.size().x - 4.0).max(0.0)
+            };
+            let mut key_job = egui::text::LayoutJob::simple_singleline(
+                key_g.job.text.clone(),
+                crate::theme::small_font(),
+                tokens.muted_text,
+            );
+            key_job.wrap.max_width = key_width;
+            key_job.wrap.max_rows = 1;
+            key_job.wrap.break_anywhere = true;
+            key_job.break_on_newline = false;
+            key_g = ui.painter().layout_job(key_job);
             let info = sync_r.bottom() + spare;
-            if let Some(track) = &deck.track
-                && let Some(suggestion) = track.key_suggestion
+            let key_region = Rect::from_min_size(pos2(pitch_left, info), vec2(key_width, line));
+            let key_tip = if let Some(suggestion) =
+                deck.track.as_ref().and_then(|track| track.key_suggestion)
             {
-                let tip = format!(
+                format!(
                     "{}, {suggestion}. Suggested by OxiDJ, not from Rekordbox.",
                     suggestion.camelot().unwrap_or("—")
-                );
-                ui.interact(
-                    Rect::from_min_size(pos2(pitch_left, info), key_g.size()),
-                    ui.scope_id().with(("key-suggestion", d)),
-                    Sense::hover(),
                 )
-                .on_hover_text(tip);
-            }
+            } else {
+                key
+            };
+            ui.interact(
+                key_region,
+                ui.scope_id().with(("deck-key", d)),
+                Sense::hover(),
+            )
+            .on_hover_text(key_tip);
             let time_y = if grid.tall { info + line } else { info };
-            ui.painter()
+            ui.painter_at(key_region)
                 .galley(pos2(pitch_left, info), key_g, tokens.muted_text);
             let time_x = if grid.tall {
                 pitch_left

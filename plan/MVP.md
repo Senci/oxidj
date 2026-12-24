@@ -8,7 +8,9 @@ Schema 14 persists source/algorithm-bound keys and no-confident-key results.
 Single/bulk Analyze saves grids and keys independently; Stop keeps completed
 work and unchanged sources reuse results. Imported keys take precedence without
 mutation. `~Camelot` suggestions appear in library, folder playlists and decks;
-Details/hover give the full key name and attribution. Musical sorting and search
+Details gives the short key/name and hover retains attribution. Long imported
+deck labels ellipsize without changing stored values or overlapping controls.
+Musical sorting and search
 include suggestions. Reload uses one catalog-only query (same currency rule as
 computed BPM); offline/restart display needs no audio hash worker. The existing
 real deck-load digest check hides proven changed-audio suggestions; Analyze

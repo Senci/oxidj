@@ -1212,10 +1212,7 @@ impl LibraryApp {
         if let Some(key) = row.key_suggestion {
             facts.push((
                 "OxiDJ key suggestion",
-                format!(
-                    "{}, {key}. Suggested by OxiDJ, not from Rekordbox.",
-                    key.camelot().unwrap_or("—")
-                ),
+                format!("{}, {key}", key.camelot().unwrap_or("—")),
             ));
         } else {
             facts.push(("Imported key", dash(&row.key)));
@@ -1420,8 +1417,13 @@ fn facts_grid(
                 ui.label(egui::RichText::new(*key).color(tokens.muted_text));
                 // Truncated, not wrapped: row heights must not depend on the
                 // (resizable) panel width or rows overlap.
+                let tip = if *key == "OxiDJ key suggestion" {
+                    format!("{value}. Suggested by OxiDJ, not from Rekordbox.")
+                } else {
+                    value.clone()
+                };
                 ui.add(egui::Label::new(value).truncate())
-                    .on_hover_text(value);
+                    .on_hover_text(tip);
                 ui.end_row();
             }
             more(ui);
