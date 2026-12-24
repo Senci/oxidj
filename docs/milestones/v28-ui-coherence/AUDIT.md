@@ -42,10 +42,18 @@ Source references are to `prototypes/oxidj-library-ui/src` at that commit.
 
 - High impact 1–12: fixed.
 - Medium 13–22: fixed, with limits. The XML editor, custom palette and
-  design previews keep their own windows. A few fixed text sizes remain where
+  design previews keep their own windows. The XML editor is not part of the
+  overlap and size tests. A few fixed text sizes remain where
   space is fixed, such as chip letters and 10 px mixer knob labels.
 - Found while building and fixed: mixer knobs, faders and assign buttons were
   14–22 px, and muted deck text on Tokyo Day read at 4.0:1.
+- Found in review of the first version and fixed: undoing the removal of an early
+  track put it last; undo could change a replaced playlist that looked the same;
+  some shortcuts worked behind dialogs; an import had no Stop before its first
+  file was done; Details read the catalog on every frame; deck controls did not
+  line up; TRIM had the other deck's color; table columns were cut off.
+- Found while taking the last captures and fixed: with a folder typed but not
+  confirmed with Enter, "Add this folder" added the folder listed before.
 
 ## Left out, with the reason
 

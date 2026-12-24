@@ -10,20 +10,26 @@ Task `t_857234ea`, branch `ui/coherence-v28`. Findings and decisions: [AUDIT.md]
 - **Loading:** Enter or double-click loads a free deck and never replaces a
   playing one. A, B, drag and the right-click menu choose the deck.
 - **Playlists:** multi-select, add, create, remove, move, rename, drop on a
-  playlist name, and undo of the last edit (Ctrl+Z).
-- **Import and analysis:** folder dialog, background work, progress and Stop.
-- **Decks:** GRID replaces that deck's pads, so the row no longer grows. Buttons
+  playlist name, and undo of the last edit (Ctrl+Z). Undo restores the exact
+  earlier order in one step, or changes nothing and says why.
+- **Import and analysis:** folder dialog, background work, progress, and Stop from
+  the first moment, also while files are still being counted.
+- **Table:** only whole columns are shown; the Columns button counts those that do
+  not fit. Playlist positions have their own column.
+- **Decks:** loop row, CUE, PLAY and pads form one aligned block, in the same place
+  with or without a track. TRIM and the crossfader side use the deck's own color.
+  GRID replaces that deck's pads, so the row no longer grows. Buttons
   and mixer controls are at least 24 px. Track title and imported key are shown.
-- **Settings:** tabs look like every other choice, the limiter is under Audio, and
-  the window keeps its width between tabs.
+- **Settings:** tabs look like every other choice, the limiter is under Audio,
+  theme choices are equally wide, and the window is as tall as the open tab.
 - **Everywhere:** shared sizes, radii, icons and dialogs; refusals are no longer
-  green; F1 lists the shortcuts.
+  green; F1 lists the shortcuts. Shortcuts wait while a dialog, menu, the XML
+  editor or a text field has the keyboard.
 
 ## Captures
 
 Real release builds on the isolated Bot Screen, synthetic tracks and covers only,
-no audio device. The dark pointer in some frames belongs to the capture tool.
-Frames of 1440×900 windows are stored at 1356×848.
+no audio device. The after frames are unscaled window pixels without a pointer.
 
 | View | Before | After |
 |---|---|---|
@@ -37,9 +43,6 @@ Frames of 1440×900 windows are stored at 1356×848.
 | Add music | none | [after](after-add-music-night.png) |
 | Mixer, 1000×900 Night | none | [after](after-mixer-1000-night.png) |
 
-`after-mixer-1000-day.png` predates two small fixes visible in the Night frame:
-the column titles beside the Columns button, and the cover in the tall deck row.
-
 ## Checks
 
 `ux_tests.rs` drives the production UI with synthetic pointer and key events. One
@@ -47,7 +50,9 @@ test sweeps 800×600, 1000×900, 1280×720, 1440×900 and 1920×1080 in Night an
 through the decks, mixer, library, menu and three dialogs. It checks clipping,
 overlap and 24 px targets in the toolbar, action bar, status bar, decks and side
 panels, and 4.5:1 for painted text. A second test does the same for all five
-Settings tabs. In short windows the decks, side panels and Settings scroll. The
+Settings tabs. Further tests check the deck alignment, equal positions for empty
+and loaded decks, whole table columns, the Settings height, the deck colors in the
+mixer, and that idle frames read nothing from the catalog. In short windows the decks, side panels and Settings scroll. The
 XML editor is not part of the overlap and size check. egui draws the cross in the
 Settings title bar at 14 px; the Close button is its full-size equivalent.
 
@@ -70,6 +75,12 @@ app (the input tool could not send one). A widget test covers double-click.
 - Below 1000 px the details panel is 264 px wide instead of 320 px.
 - The limiter tests open the Audio tab instead of Layout.
 - Three technical notes in the export dialog became one plain one.
+- TRIM was pinned to the theme color, which was the other deck's color. It now
+  has its own deck's color and differs by its square shape.
+- The timer icon and the cover as tall as the row beside the mixer are gone; the
+  tests check the new positions instead.
+- `Nav` is now `Library`, and `NO AUDIO` is `No audio output`.
+- Two Settings size tests use a tab or drag that fits the shorter window.
 
 The catalog seed is the ignored test `seed_v28_capture_catalog`; the generated
 audio itself is not committed.
