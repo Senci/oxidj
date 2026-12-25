@@ -1654,6 +1654,11 @@ mod tests {
             c.song_computed_beat_grid(b.id).unwrap().unwrap().grid,
             steady
         );
+        let own =
+            TempoGrid::new(100.0, (0..140).map(|i| 100 + i * 600).collect(), 0.8, "own").unwrap();
+        c.store_computed_beat_grid(b.id, [7; 32], BASIS, &own)
+            .unwrap();
+        assert_eq!(c.song_computed_beat_grid(b.id).unwrap().unwrap().grid, own);
         c.set_grid_correction(b.id, [7; 32], 200.0).unwrap();
         drop(c);
         let c = Catalog::open(&path).unwrap();
