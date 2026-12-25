@@ -19,6 +19,11 @@ pub struct LibraryUpdateCounts {
 pub struct LibraryUpdateReview {
     pub counts: LibraryUpdateCounts,
     tracks: Vec<(usize, LibraryTrack)>,
+    // Destination positions whose corresponding imported component differs.
+    children: [HashSet<usize>; 2],
+    details: HashSet<usize>,
+    new_locations: Vec<String>,
+    waveforms: HashSet<(usize, String)>,
     pub differing_playlists: Vec<Vec<String>>,
     state: [u8; 32],
     nodes: Vec<NodeChange>,
@@ -30,6 +35,9 @@ struct NodeChange {
     members: Option<Vec<usize>>,
 }
 impl LibraryUpdateReview {
+    pub fn new_track_locations(&self) -> &[String] {
+        &self.new_locations
+    }
     /// Whether this choice changes anything. Unselected differing playlists stay.
     pub fn has_changes(&self, chosen: &[Vec<String>]) -> bool {
         !self.tracks.is_empty()
@@ -170,13 +178,137 @@ impl Catalog {
             self.verify_library_update_review(review)?;
             return Ok(false);
         }
-        let staged = memory_catalog()?;
-        let mut staged = staged;
+        let result = (|| {
+            let apply_sql = self.stage_library_update(review)?;
+            backup()?;
+            self.apply_staged_library_update(review, playlists, &apply_sql, before_commit)
+        })();
+        // TEMP state is private to this connection. Drop on success/refusal alike;
+        // it must never become part of the backup or a subsequent review.
+        for table in UPDATE_TABLES {
+            self.connection
+                .execute_batch(&format!("DROP TABLE IF EXISTS temp.update_{table}"))?;
+        }
+        self.connection.execute_batch(
+            "DROP TABLE IF EXISTS temp.update_children; DROP TABLE IF EXISTS temp.update_waveforms",
+        )?;
+        result
+    }
+
+    fn stage_library_update(
+        &self,
+        review: &LibraryUpdateReview,
+    ) -> Result<Vec<String>, CatalogError> {
+        let mut staged = memory_catalog()?;
         staged.import_library(&LibrarySnapshot {
-            tracks: review.tracks.iter().map(|(_, t)| t.clone()).collect(),
+            tracks: review
+                .tracks
+                .iter()
+                .map(|(p, t)| {
+                    let mut t = t.clone();
+                    if !review.children[0].contains(p) {
+                        t.beat_grid.clear();
+                    }
+                    if !review.children[1].contains(p) {
+                        t.cues.clear();
+                    }
+                    t.vendor_waveforms
+                        .retain(|w| review.waveforms.contains(&(*p, w.kind().into())));
+                    t
+                })
+                .collect(),
             roots: vec![],
         })?;
-        backup()?;
+        let temp = self.connection.unchecked_transaction()?;
+        temp.execute_batch("CREATE TEMP TABLE update_children(track_position INTEGER PRIMARY KEY, beats INTEGER, cues INTEGER, details INTEGER);
+        CREATE TEMP TABLE update_waveforms(track_position INTEGER, kind TEXT, PRIMARY KEY(track_position,kind))")?;
+        for (p, kind) in &review.waveforms {
+            temp.execute(
+                "INSERT INTO temp.update_waveforms VALUES(?1,?2)",
+                rusqlite::params![*p as i64, kind],
+            )?;
+        }
+        for (p, _) in &review.tracks {
+            temp.execute(
+                "INSERT INTO temp.update_children VALUES(?1,?2,?3,?4)",
+                rusqlite::params![
+                    *p as i64,
+                    review.children[0].contains(p),
+                    review.children[1].contains(p),
+                    review.details.contains(p)
+                ],
+            )?;
+        }
+        let mut apply = Vec::new();
+        for (index, table) in UPDATE_TABLES.iter().enumerate() {
+            temp.execute_batch(&format!(
+                "CREATE TEMP TABLE update_{table} AS SELECT * FROM main.{table} WHERE 0"
+            ))?;
+            let mut rows = staged
+                .connection
+                .prepare(&format!("SELECT * FROM {table}"))?;
+            let columns: Vec<String> = rows.column_names().map(String::from).collect();
+            let key = if index == 0 {
+                "position"
+            } else {
+                "track_position"
+            };
+            let fields = columns.join(",");
+            let placeholders = (1..=columns.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut insert = temp.prepare(&format!(
+                "INSERT INTO temp.update_{table} VALUES({placeholders})"
+            ))?;
+            let key_index = columns.iter().position(|c| c == key).unwrap();
+            let mut result = rows.query([])?;
+            while let Some(row) = result.next()? {
+                let mut values = (0..columns.len())
+                    .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let position: i64 = row.get(key_index)?;
+                values[key_index] =
+                    rusqlite::types::Value::Integer(review.tracks[position as usize].0 as i64);
+                insert.execute(rusqlite::params_from_iter(values))?;
+            }
+            let suffix = if index == 0 {
+                format!(
+                    " ON CONFLICT(position) DO UPDATE SET {}",
+                    columns[1..]
+                        .iter()
+                        .map(|c| format!("{c}=excluded.{c}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            } else {
+                if index == 3 {
+                    apply.push(format!("DELETE FROM main.{table} WHERE (track_position,kind) IN (SELECT track_position,kind FROM temp.update_waveforms)"));
+                } else {
+                    let flag = ["beats", "cues"][index - 1];
+                    apply.push(format!("DELETE FROM main.{table} WHERE track_position IN (SELECT track_position FROM temp.update_children WHERE {flag})"));
+                }
+                String::new()
+            };
+            // WHERE disambiguates SQLite's INSERT SELECT / UPSERT grammar.
+            let filter = if index == 0 {
+                "position IN (SELECT track_position FROM temp.update_children WHERE details)"
+            } else {
+                "true"
+            };
+            apply.push(format!("INSERT INTO main.{table}({fields}) SELECT {fields} FROM temp.update_{table} WHERE {filter}{suffix}"));
+        }
+        temp.commit()?;
+        Ok(apply)
+    }
+
+    fn apply_staged_library_update(
+        &mut self,
+        review: &LibraryUpdateReview,
+        playlists: &[Vec<String>],
+        apply_sql: &[String],
+        before_commit: impl FnOnce() -> Result<(), CatalogError>,
+    ) -> Result<bool, CatalogError> {
         // Hash large imported tables without reserving the writer. data_version
         // is connection-local and changes on every other-connection commit.
         // Recheck it AFTER taking IMMEDIATE: unchanged proves the checked bound
@@ -200,60 +332,8 @@ impl Catalog {
             return Err(CatalogError::InvalidRecord("library changed; review again"));
         }
         before_commit()?;
-        for table in [
-            "library_tracks",
-            "library_beats",
-            "library_cues",
-            "library_vendor_waveforms",
-        ] {
-            let mut rows = staged
-                .connection
-                .prepare(&format!("SELECT * FROM {table}"))?;
-            let columns: Vec<String> = rows.column_names().map(String::from).collect();
-            let key = if table == "library_tracks" {
-                "position"
-            } else {
-                "track_position"
-            };
-            let fields = columns.join(",");
-            let placeholders = (1..=columns.len())
-                .map(|i| format!("?{i}"))
-                .collect::<Vec<_>>()
-                .join(",");
-            let suffix = if table == "library_tracks" {
-                format!(
-                    " ON CONFLICT(position) DO UPDATE SET {}",
-                    columns[1..]
-                        .iter()
-                        .map(|c| format!("{c}=excluded.{c}"))
-                        .collect::<Vec<_>>()
-                        .join(",")
-                )
-            } else {
-                String::new()
-            };
-            if table != "library_tracks" {
-                let mut delete = tx.prepare(&format!("DELETE FROM {table} WHERE {key}=?1"))?;
-                for (p, _) in &review.tracks {
-                    delete.execute([*p as i64])?;
-                }
-            }
-            let mut insert = tx.prepare(&format!(
-                "INSERT INTO {table}({fields}) VALUES({placeholders}){suffix}"
-            ))?;
-            let n = columns.len();
-            let key_index = columns.iter().position(|c| c == key).unwrap();
-            let mut result = rows.query([])?;
-            while let Some(row) = result.next()? {
-                let mut values = (0..n)
-                    .map(|i| row.get::<_, rusqlite::types::Value>(i))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let source_position: i64 = row.get(key_index)?;
-                values[key_index] = rusqlite::types::Value::Integer(
-                    review.tracks[source_position as usize].0 as i64,
-                );
-                insert.execute(rusqlite::params_from_iter(values))?;
-            }
+        for sql in apply_sql {
+            tx.execute_batch(sql)?;
         }
         let existing = stored_nodes(&tx)?;
         let mut ids: BTreeMap<Vec<String>, i64> = existing
@@ -369,11 +449,44 @@ impl Catalog {
                 review.counts.tracks_losing_cues += usize::from(removed > 0);
                 if before.tracks[position] != *t {
                     review.counts.changed_tracks += 1;
+                    let old = &before.tracks[position];
+                    for (component, differs) in [old.beat_grid != t.beat_grid, old.cues != t.cues]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if differs {
+                            review.children[component].insert(positions[position]);
+                        }
+                    }
+                    let mut old_details = old.clone();
+                    old_details.beat_grid = t.beat_grid.clone();
+                    old_details.cues = t.cues.clone();
+                    old_details.vendor_waveforms = t.vendor_waveforms.clone();
+                    if old_details != *t {
+                        review.details.insert(positions[position]);
+                    }
+                    for w in old.vendor_waveforms.iter().chain(&t.vendor_waveforms) {
+                        if old.vendor_waveforms.iter().find(|x| x.kind() == w.kind())
+                            != t.vendor_waveforms.iter().find(|x| x.kind() == w.kind())
+                        {
+                            review
+                                .waveforms
+                                .insert((positions[position], w.kind().into()));
+                        }
+                    }
                     review.tracks.push((positions[position], t.clone()));
                 }
             } else {
                 mapping[incoming[0]] = Some(next);
                 review.counts.new_tracks += 1;
+                review.new_locations.push(t.location.clone());
+                for positions in &mut review.children {
+                    positions.insert(next);
+                }
+                review.details.insert(next);
+                for w in &t.vendor_waveforms {
+                    review.waveforms.insert((next, w.kind().into()));
+                }
                 review.tracks.push((next, t.clone()));
                 next += 1;
             }
@@ -407,6 +520,13 @@ impl Catalog {
         Ok(())
     }
 }
+
+const UPDATE_TABLES: &[&str] = &[
+    "library_tracks",
+    "library_beats",
+    "library_cues",
+    "library_vendor_waveforms",
+];
 
 // Only imported state/identity affects the plan; local preparation may advance.
 // Every stream follows a primary key: never sort beat rows or waveform blobs.
@@ -949,14 +1069,90 @@ mod tests {
     }
 
     #[test]
+    fn update_changed_beat_or_waveform_does_not_write_other_components() {
+        let mut db = memory_catalog().unwrap();
+        let mut t = song("/a", "same details");
+        t.beat_grid.push(crate::LibraryBeat {
+            time_ms: 0,
+            tempo_hundredths_bpm: 12000,
+            beat_in_bar: 1,
+        });
+        t.vendor_waveforms = vec![
+            crate::VendorWaveform::RekordboxDetail(vec![[5, 1]; 10]),
+            crate::VendorWaveform::RekordboxColourDetail(vec![[1, 2, 3, 4]; 10]),
+        ];
+        let mut source = LibrarySnapshot {
+            tracks: vec![t],
+            roots: vec![],
+        };
+        db.import_library(&source).unwrap();
+        db.connection.execute_batch("CREATE TEMP TRIGGER reject_details BEFORE UPDATE ON main.library_tracks BEGIN SELECT RAISE(ABORT,'unchanged details written'); END;
+        CREATE TEMP TRIGGER reject_detail_wave BEFORE DELETE ON main.library_vendor_waveforms WHEN OLD.kind='rekordbox-anlz-pwv3' BEGIN SELECT RAISE(ABORT,'unchanged waveform written'); END;").unwrap();
+        source.tracks[0].beat_grid[0].time_ms = 1;
+        source.tracks[0].vendor_waveforms[1] =
+            crate::VendorWaveform::RekordboxColourDetail(vec![[2, 2, 3, 4]; 10]);
+        let review = db.review_library_update(&source).unwrap();
+        db.apply_library_update(&review, &[], || Ok(())).unwrap();
+        assert_eq!(db.library_snapshot().unwrap(), source);
+    }
+
+    #[test]
+    fn update_metadata_does_not_rewrite_unchanged_children() {
+        let mut db = memory_catalog().unwrap();
+        let mut t = song("/a", "before");
+        t.beat_grid.push(crate::LibraryBeat {
+            time_ms: 0,
+            tempo_hundredths_bpm: 12000,
+            beat_in_bar: 1,
+        });
+        t.vendor_waveforms
+            .push(crate::VendorWaveform::RekordboxDetail(vec![[5, 1]; 10]));
+        let mut source = LibrarySnapshot {
+            tracks: vec![t],
+            roots: vec![],
+        };
+        db.import_library(&source).unwrap();
+        for table in ["library_beats", "library_cues", "library_vendor_waveforms"] {
+            for event in ["INSERT", "UPDATE", "DELETE"] {
+                db.connection
+                    .execute_batch(&format!(
+                        "CREATE TEMP TRIGGER reject_{table}_{event} BEFORE {event} ON main.{table}
+                     BEGIN SELECT RAISE(ABORT, 'unchanged child was written'); END;"
+                    ))
+                    .unwrap();
+            }
+        }
+        source.tracks[0].title = "after".into();
+        let review = db.review_library_update(&source).unwrap();
+        db.apply_library_update(&review, &[], || Ok(())).unwrap();
+        assert_eq!(db.library_snapshot().unwrap(), source);
+    }
+
+    #[test]
     fn update_scale_1331_tracks_uses_indexed_child_deletes() {
-        let root = std::env::temp_dir().join(format!("oxidj-update-scale-{}", std::process::id()));
+        scale_concurrent_update(false);
+    }
+
+    #[test]
+    fn update_scale_1331_changed_children_preserves_concurrent_cues() {
+        scale_concurrent_update(true);
+    }
+
+    fn scale_concurrent_update(children_changed: bool) {
+        let root = std::env::temp_dir().join(format!(
+            "oxidj-update-scale-{}-{children_changed}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("library.sqlite");
         let mut db = Catalog::open(&file).unwrap();
         let large = std::env::var_os("OXIDJ_UPDATE_LARGE_SCALE").is_some();
         let waveform_samples = if large { 420_000 } else { 1000 };
-        let changed = if large { 7 } else { 1331 };
+        let changed = 1331;
         let mut source = LibrarySnapshot {
             tracks: (0..1331)
                 .map(|i| {
@@ -982,15 +1178,31 @@ mod tests {
             "scale library bytes: {}; changed: {changed}",
             std::fs::metadata(&file).unwrap().len()
         );
+        if !children_changed {
+            for table in ["library_beats", "library_cues", "library_vendor_waveforms"] {
+                for event in ["INSERT", "UPDATE", "DELETE"] {
+                    db.connection.execute_batch(&format!("CREATE TEMP TRIGGER reject_{table}_{event} BEFORE {event} ON main.{table} BEGIN SELECT RAISE(ABORT,'unchanged child was written'); END;")).unwrap();
+                }
+            }
+        }
         for t in source.tracks.iter_mut().take(changed) {
             t.title = "after".into();
+            if children_changed {
+                for beat in &mut t.beat_grid {
+                    beat.time_ms += 1;
+                }
+                t.vendor_waveforms = vec![crate::VendorWaveform::RekordboxDetail(vec![
+                        [6, 2];
+                        waveform_samples
+                    ])];
+            }
         }
         let start = std::time::Instant::now();
         let review = db.review_library_update(&source).unwrap();
         eprintln!("1331 songs / 1,331,000 beats review: {:?}", start.elapsed());
         assert_eq!(review.counts.changed_tracks, changed);
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let cue_writer = if large {
+        let cue_writer = {
             db.connection
                 .execute_batch("INSERT INTO tracks VALUES(1,'/own',zeroblob(32),5)")
                 .unwrap();
@@ -1011,8 +1223,6 @@ mod tests {
                 }
                 Ok(saved)
             }))
-        } else {
-            None
         };
         let start = std::time::Instant::now();
         let result = db.apply_library_update(&review, &[], || {

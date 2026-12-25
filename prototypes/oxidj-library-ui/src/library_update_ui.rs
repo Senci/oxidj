@@ -16,10 +16,15 @@ pub(crate) struct UpdateUi {
     pub chosen: Vec<Vec<String>>,
     pub job: Option<Receiver<UpdateResult>>,
     applying: bool,
+    new_locations: std::collections::HashSet<String>,
     #[cfg(test)]
     pub gate: Option<std::sync::Arc<std::sync::Barrier>>,
 }
 impl UpdateUi {
+    pub(crate) fn write_pause(&self) -> Option<&'static str> {
+        (self.applying && self.job.is_some())
+            .then_some("Rekordbox update is saving; try again when it finishes")
+    }
     pub fn progress(&self) -> Option<&'static str> {
         self.job.as_ref().map(|_| {
             if self.applying {
@@ -177,11 +182,17 @@ impl LibraryApp {
         let catalog = self.db_path.clone();
         let repaint = ctx.clone();
         let applying = apply.is_some();
+        self.rekordbox_update.new_locations = apply
+            .as_ref()
+            .map(|(r, _)| r.library.new_track_locations().iter().cloned().collect())
+            .unwrap_or_default();
+        let update_guard = applying.then(|| self.saved_cues.begin_update());
         #[cfg(test)]
         let gate = self.rekordbox_update.gate.take();
         match std::thread::Builder::new()
             .name("oxidj-rekordbox-update".into())
             .spawn(move || {
+                let _update_guard = update_guard;
                 #[cfg(test)]
                 if let Some(gate) = gate {
                     gate.wait();
@@ -236,12 +247,26 @@ impl LibraryApp {
                 if changed {
                     self.reload();
                 }
-                self.notice = if changed {
-                    "Library updated from Rekordbox. Safety copy verified; OxiDJ work kept."
+                let missing = self.imported_navigation.as_ref().ok().map_or(0, |nav| {
+                    nav.tracks
+                        .iter()
+                        .zip(&self.rows.imported)
+                        .filter(|(t, r)| {
+                            self.rekordbox_update.new_locations.contains(&t.location)
+                                && r.id.is_none()
+                        })
+                        .count()
+                });
+                self.notice = if changed && missing > 0 {
+                    format!(
+                        "Library updated from Rekordbox. {missing} new songs need their audio: use Add music and choose their folder."
+                    )
+                } else if changed {
+                    "Library updated from Rekordbox. Safety copy verified; OxiDJ work kept.".into()
                 } else {
-                    "Nothing to update"
-                }
-                .into();
+                    "Nothing to update".into()
+                };
+                self.rekordbox_update.new_locations.clear();
             }
             UpdateResult::Review(Err(e)) | UpdateResult::Applied(Err(e)) => {
                 self.rekordbox_update.pending = None;

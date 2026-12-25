@@ -695,3 +695,193 @@ fn update_widget_busy_stale_and_default_keep_preserve_loaded_transport() {
     drop(restarted);
     std::fs::remove_dir_all(root).unwrap();
 }
+#[test]
+fn update_widget_locked_pad_then_immediate_close_flushes_without_blocking_frame() {
+    let (root, db) = catalog_root("update-locked-close");
+    let pdb = source(&root);
+    let mut shell = Shell::new(&db, 1440.0);
+    let track = shell.app.tracks[0].track.clone();
+    shell.app.load_deck(0, track.id.as_u64());
+    let start = std::time::Instant::now();
+    while !shell.app.decks.decks[0].ready() || !shell.app.saved_cues.is_idle() {
+        assert!(start.elapsed().as_secs() < 20);
+        shell.settle();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    shell.app.decks.decks[0].toggle_play();
+    let menu = shell.click(shell.app.shell.more.unwrap().center());
+    shell.click(find(&nodes(&menu), "Update from Rekordbox…").2.center());
+    shell.app.pdb_source_path = pdb.display().to_string();
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "Review update…").2.center());
+    let start = std::time::Instant::now();
+    while shell.app.rekordbox_update.job.is_some() {
+        assert!(start.elapsed().as_secs() < 20);
+        shell.settle();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    shell.app.rekordbox_update.gate = Some(gate.clone());
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "Confirm update").2.center());
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "Close").2.center());
+    let lock = rusqlite::Connection::open(&db).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        lock.execute_batch("COMMIT").unwrap();
+        gate.wait();
+    });
+    let start = std::time::Instant::now();
+    shell.app.edit_deck_grid(0, 0);
+    let reason = shell.app.decks.decks[0].grid_note.clone();
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "Deck A hot cue 8 (empty)").2.center());
+    let pad = shell.app.decks.decks[0].pads[7].unwrap();
+    shell.settle();
+    let frame_time = start.elapsed();
+    assert!(shell.app.decks.decks[0].saved_cues.note.is_none());
+    let done = shell.app.rekordbox_update.job.take().unwrap();
+    drop(shell);
+    release.join().unwrap();
+    assert!(matches!(
+        done.recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap(),
+        crate::library_update_ui::UpdateResult::Applied(Ok(true))
+    ));
+    assert!(
+        frame_time < std::time::Duration::from_secs(2),
+        "frame waited for lock: {frame_time:?}"
+    );
+    assert!(
+        reason.is_some_and(|s| s.contains("Rekordbox update")),
+        "grid edits must explain the temporary pause"
+    );
+    assert_eq!(
+        Catalog::open_read_only(&db)
+            .unwrap()
+            .hot_cue(track.id, track.sha256, 8)
+            .unwrap(),
+        Some(pad as u32)
+    );
+    // Update worker may still be copying; its completion is independent of UI.
+    let start = std::time::Instant::now();
+    while !root
+        .join("catalog.before-rekordbox-update.sqlite")
+        .is_file()
+    {
+        assert!(start.elapsed().as_secs() < 20);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Reopen proves the app consumes the persisted cue, not just the DB query.
+    let mut restarted = Shell::new(&db, 1440.0);
+    restarted.app.load_deck(0, track.id.as_u64());
+    let start = std::time::Instant::now();
+    while restarted.app.decks.decks[0].pads[7].is_none() {
+        assert!(start.elapsed().as_secs() < 20);
+        restarted.settle();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(restarted.app.decks.decks[0].pads[7], Some(pad));
+    drop(restarted);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn update_widget_new_unlinked_songs_notice_explains_add_music() {
+    let (root, db) = catalog_root("update-new-audio");
+    let pdb = source(&root);
+    let seed = root.join("seed.sqlite");
+    oxidj_application::import_library_from_pdb(&pdb, &seed, None).unwrap();
+    let mut before = Catalog::open_read_only(&seed)
+        .unwrap()
+        .library_snapshot()
+        .unwrap();
+    before.tracks.truncate(1);
+    before.roots.clear();
+    Catalog::open(&db).unwrap().import_library(&before).unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    let menu = shell.click(shell.app.shell.more.unwrap().center());
+    shell.click(find(&nodes(&menu), "Update from Rekordbox…").2.center());
+    shell.app.pdb_source_path = pdb.display().to_string();
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "Review update…").2.center());
+    let start = std::time::Instant::now();
+    while shell.app.rekordbox_update.job.is_some() {
+        assert!(start.elapsed().as_secs() < 20);
+        shell.settle();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(
+        shell
+            .app
+            .rekordbox_update
+            .pending
+            .as_ref()
+            .unwrap()
+            .library
+            .counts
+            .new_tracks,
+        2
+    );
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "Confirm update").2.center());
+    let start = std::time::Instant::now();
+    while shell.app.rekordbox_update.job.is_some() {
+        assert!(start.elapsed().as_secs() < 20);
+        shell.settle();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(
+        shell.app.notice,
+        "Library updated from Rekordbox. 2 new songs need their audio: use Add music and choose their folder."
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn update_widget_playlist_never_added_audio_explains_folder() {
+    let (root, db) = catalog_root("update-never-added");
+    let source = LibrarySnapshot {
+        tracks: vec![LibraryTrack {
+            title: "needs audio".into(),
+            location: root.join("never-added.wav").display().to_string(),
+            ..Default::default()
+        }],
+        roots: vec![oxidj_library::LibraryNode::Playlist {
+            name: "Audio needed".into(),
+            members: vec![0],
+        }],
+    };
+    Catalog::open(&db).unwrap().import_library(&source).unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    let out = shell.settle();
+    let rect = texts(&out)
+        .into_iter()
+        .find(|(s, _)| s == "Audio needed")
+        .unwrap()
+        .1;
+    shell.click(rect.center());
+    let out = shell.settle();
+    let rect = texts(&out)
+        .into_iter()
+        .find(|(s, _)| s == "1 · needs audio")
+        .unwrap()
+        .1;
+    shell.right_click(rect.center());
+    let out = shell.settle();
+    let rect = texts(&out)
+        .into_iter()
+        .find(|(s, _)| s.contains("Load to deck A"))
+        .unwrap()
+        .1;
+    shell.click(rect.center());
+    assert_eq!(
+        shell.app.notice,
+        "Playlist load refused: Its audio file has not been added yet. Add the folder it is in to analyze and play it."
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}

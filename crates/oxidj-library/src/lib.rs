@@ -992,6 +992,18 @@ impl Catalog {
         Ok(tracks)
     }
 
+    /// Whether a location matches previously added audio, even if now missing
+    /// or ambiguous. Read-only; never materialize an audio reference here.
+    pub fn has_audio_reference_for_library_location(
+        &self,
+        location: &str,
+    ) -> Result<bool, CatalogError> {
+        Ok(!matches!(
+            self.local_track_for_library_location(location)?,
+            tempo_store::LocalMatch::NoMatch
+        ))
+    }
+
     /// Audio-reference record (`tracks.id`) for an imported-library location.
     /// Reuses a matching readable reference or creates one only for readable
     /// local audio. Vendor metadata (`library_tracks`) is never touched.
