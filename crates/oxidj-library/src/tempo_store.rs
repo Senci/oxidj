@@ -466,17 +466,12 @@ impl Catalog {
     ///
     /// 1. Exact: a local track whose path equals the location's (percent-decoded)
     ///    path. Its grid always wins, even at low confidence. If it has no grid
-    ///    and the decoded path starts with `/Contents/`, a single strictly longer
-    ///    suffix reference may supply one only when both recorded SHA-256 digests
-    ///    and byte lengths agree and the grid's source digest agrees as well.
-    ///    Count suffix candidates before checking their identities; multiple
-    ///    candidates or a nested library rival are ambiguous. This is an
-    ///    export lookup only, reads no audio and does not change catalog identity.
-    /// 2. Device-relative: when the decoded path starts with `/Contents/`, the
-    ///    local tracks whose path ends with it (a component-boundary suffix,
-    ///    case-sensitive bytes). Zero → [`LibraryComputedGrid::NoMatch`]; more
-    ///    than one, or a match that also ends with a *different* library
-    ///    `/Contents/` path (nested suffixes) → [`LibraryComputedGrid::Ambiguous`].
+    ///    and the decoded path starts with `/Contents/`, suffix references may
+    ///    supply one when their recorded SHA-256 digests and byte lengths agree.
+    ///    Different identities or a nested library rival remain ambiguous.
+    /// 2. Device-relative: when the decoded path starts with `/Contents/`, local
+    ///    tracks ending with it resolve when they all have the same identity.
+    ///    Different identities or nested library rivals remain ambiguous.
     ///
     /// Any other location form is [`LibraryComputedGrid::NoMatch`].
     pub fn computed_beat_grid_for_library_location(
@@ -569,13 +564,13 @@ impl Catalog {
             .iter()
             .filter(|(_, path)| path.len() > wanted.len() && path.as_bytes().ends_with(&wanted))
             .collect();
-        let candidate = match candidates.as_slice() {
-            [] => return Ok(LocalMatch::NoMatch),
-            [one] => *one,
-            _ => return Ok(LocalMatch::Ambiguous),
-        };
-        if self.has_nested_rival(&wanted, &candidate.1)? {
-            return Ok(LocalMatch::Ambiguous);
+        if candidates.is_empty() {
+            return Ok(LocalMatch::NoMatch);
+        }
+        for candidate in &candidates {
+            if self.has_nested_rival(&wanted, &candidate.1)? {
+                return Ok(LocalMatch::Ambiguous);
+            }
         }
         let identity = |id| -> Result<(Vec<u8>, i64), CatalogError> {
             let (digest, length): (Vec<u8>, i64) = self.connection.query_row(
@@ -589,11 +584,17 @@ impl Catalog {
             Ok((digest, length))
         };
         let exact = identity(exact_key)?;
-        let donor = identity(candidate.0)?;
+        let donor = identity(candidates[0].0)?;
+        for candidate in &candidates[1..] {
+            if identity(candidate.0)? != donor {
+                return Ok(LocalMatch::Ambiguous);
+            }
+        }
         if exact != donor {
             return Ok(LocalMatch::NoMatch);
         }
-        let id = TrackId::new(u64::try_from(candidate.0).map_err(|_| bad())?).map_err(|_| bad())?;
+        let id =
+            TrackId::new(u64::try_from(candidates[0].0).map_err(|_| bad())?).map_err(|_| bad())?;
         Ok(LocalMatch::Found(id))
     }
 
@@ -1068,6 +1069,29 @@ mod tests {
         }
         drop(catalog);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn exact_unanalyzed_copy_can_use_multiple_identical_suffix_donors() {
+        let path = db();
+        let mut catalog = Catalog::open(&path).unwrap();
+        catalog
+            .insert_track("exact", "/Contents/song.wav", [7; 32], 10)
+            .unwrap();
+        let a = catalog
+            .insert_track("a", "/a/Contents/song.wav", [7; 32], 10)
+            .unwrap();
+        catalog
+            .insert_track("b", "/b/Contents/song.wav", [7; 32], 10)
+            .unwrap();
+        catalog
+            .store_computed_beat_grid(a.id, [7; 32], BASIS, &grid(128.0))
+            .unwrap();
+        assert!(
+            matches!(catalog.computed_beat_grid_for_library_location("/Contents/song.wav").unwrap(), LibraryComputedGrid::Found(g) if g.grid == grid(128.0))
+        );
+        drop(catalog);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
