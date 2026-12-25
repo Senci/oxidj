@@ -177,7 +177,77 @@ fn cue_write_holders(
     Ok(vec![owner])
 }
 
+/// A complete current cue set for one catalog track, including identical copies.
+#[derive(Clone, Debug)]
+pub struct EffectiveHotCues {
+    pub cues: [Option<u32>; 8],
+    /// Original holder, allowing linked holders to take priority over fallbacks.
+    pub holder: TrackId,
+    pub song: ([u8; 32], u64),
+    pub differing_copies: bool,
+}
+
 impl Catalog {
+    /// Read all cue holders once, using catalog identity only (no media I/O).
+    /// Prefer each track's own set; otherwise borrow the lowest identical holder.
+    pub fn effective_hot_cues(
+        &self,
+    ) -> Result<std::collections::HashMap<TrackId, EffectiveHotCues>, CatalogError> {
+        use std::collections::{BTreeMap, HashMap};
+        type Song = ([u8; 32], u64);
+        type Holders = BTreeMap<TrackId, [Option<u32>; 8]>;
+        let mut stmt = self.connection.prepare(
+            "SELECT t.id,t.sha256,t.byte_length,c.slot,c.position_ms FROM tracks t \
+             LEFT JOIN track_hot_cues c ON c.track_id=t.id AND c.source_sha256=t.sha256 \
+             ORDER BY t.id,c.slot",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut songs = HashMap::new();
+        let mut groups: HashMap<Song, Holders> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let raw: i64 = row.get(0)?;
+            let id = TrackId::new(raw.try_into().map_err(|_| bad())?).map_err(|_| bad())?;
+            let digest: Vec<u8> = row.get(1)?;
+            let length: i64 = row.get(2)?;
+            let song = (
+                digest.try_into().map_err(|_| bad())?,
+                length.try_into().map_err(|_| bad())?,
+            );
+            songs.insert(id, song);
+            if let Some(slot) = row.get::<_, Option<u8>>(3)? {
+                if !(1..=8).contains(&slot) {
+                    return Err(bad());
+                }
+                groups
+                    .entry(song)
+                    .or_default()
+                    .entry(id)
+                    .or_insert([None; 8])[usize::from(slot - 1)] = Some(row.get(4)?);
+            }
+        }
+        let mut result = HashMap::new();
+        for (id, song) in songs {
+            if let Some(holders) = groups.get(&song) {
+                let (&first_id, first) = holders.first_key_value().expect("nonempty holders");
+                let holder = if holders.contains_key(&id) {
+                    id
+                } else {
+                    first_id
+                };
+                result.insert(
+                    id,
+                    EffectiveHotCues {
+                        cues: holders[&holder],
+                        holder,
+                        song,
+                        differing_copies: holders.values().any(|cues| cues != first),
+                    },
+                );
+            }
+        }
+        Ok(result)
+    }
+
     /// Save a hot cue for a catalog source and slot (milliseconds).
     pub fn set_hot_cue(
         &mut self,
@@ -1443,6 +1513,42 @@ mod tests {
             c.hot_cues(b.id, [7; 32]).unwrap()[..2],
             [Some(123), Some(456)]
         );
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn bulk_effective_hot_cues_use_own_then_lowest_current_identical_holder() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("a", "/a", [7; 32], 10).unwrap().id;
+        let b = c.insert_track("b", "/b", [7; 32], 10).unwrap().id;
+        let peer = c.insert_track("peer", "/peer", [7; 32], 10).unwrap().id;
+        let length = c.insert_track("length", "/length", [7; 32], 11).unwrap().id;
+        let stale = c.insert_track("stale", "/stale", [8; 32], 10).unwrap().id;
+        for (id, value) in [(a, 100), (b, 200), (length, 300), (stale, 400)] {
+            c.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,?2,?3)", rusqlite::params![track_key(id).unwrap(), value, [7_u8; 32].as_slice()]).unwrap();
+        }
+        let cues = c.effective_hot_cues().unwrap();
+        for (id, position, conflict) in [
+            (a, 100, true),
+            (b, 200, true),
+            (peer, 100, true),
+            (length, 300, false),
+        ] {
+            assert_eq!(cues[&id].cues[0], Some(position));
+            assert_eq!(cues[&id].differing_copies, conflict);
+        }
+        assert_eq!(cues[&peer].holder, a);
+        assert_eq!(cues[&b].holder, b);
+        assert!(!cues.contains_key(&stale));
+        c.connection
+            .execute(
+                "UPDATE track_hot_cues SET position_ms=100 WHERE track_id=?1",
+                [track_key(b).unwrap()],
+            )
+            .unwrap();
+        assert!(!c.effective_hot_cues().unwrap()[&peer].differing_copies);
         drop(c);
         let _ = std::fs::remove_file(path);
     }

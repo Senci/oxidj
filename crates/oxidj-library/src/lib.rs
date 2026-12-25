@@ -43,7 +43,9 @@ pub use imported_library::{
 };
 pub use key_store::StoredKey;
 pub use oxidj_core::TrackId;
-pub use tempo_store::{LibraryComputedGrid, StoredBeatGrid, TEMPO_GRID_FORMAT_VERSION, TempoBasis};
+pub use tempo_store::{
+    EffectiveHotCues, LibraryComputedGrid, StoredBeatGrid, TEMPO_GRID_FORMAT_VERSION, TempoBasis,
+};
 pub use waveform_store::{StoredWaveform, VendorWaveform, WAVEFORM_FORMAT_VERSION};
 
 const SCHEMA_VERSION: i64 = 14;
@@ -1086,32 +1088,6 @@ impl Catalog {
             });
         }
         Ok(tracks)
-    }
-
-    /// All current saved cues, read in one catalog-only query.
-    pub fn all_current_hot_cues(
-        &self,
-    ) -> Result<std::collections::HashMap<oxidj_core::TrackId, [Option<u32>; 8]>, CatalogError>
-    {
-        let mut stmt = self.connection.prepare(
-            "SELECT t.id,c.slot,c.position_ms FROM tracks t JOIN track_hot_cues c \
-             ON c.track_id=t.id AND c.source_sha256=t.sha256 ORDER BY t.id,c.slot",
-        )?;
-        let mut rows = stmt.query([])?;
-        let mut cues = std::collections::HashMap::new();
-        while let Some(row) = rows.next()? {
-            let raw: i64 = row.get(0)?;
-            let id = oxidj_core::TrackId::new(
-                u64::try_from(raw).map_err(|_| rusqlite::Error::InvalidQuery)?,
-            )
-            .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let slot: u8 = row.get(1)?;
-            if !(1..=8).contains(&slot) {
-                return Err(rusqlite::Error::InvalidQuery.into());
-            }
-            cues.entry(id).or_insert([None; 8])[usize::from(slot - 1)] = Some(row.get(2)?);
-        }
-        Ok(cues)
     }
 
     /// Snapshot conflicts for every catalog group, keyed by each member ID.

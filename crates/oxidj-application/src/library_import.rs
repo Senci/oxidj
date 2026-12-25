@@ -1655,27 +1655,12 @@ pub fn export_library_xml(
         mut saved_cue_conflicts,
     ) = (0, 0, 0, 0);
     let saved = opened
-        .all_current_hot_cues()
+        .effective_hot_cues()
         .map_err(|e| LibraryWorkflowError(e.to_string()))?;
     if !saved.is_empty() {
-        let tracks = opened
-            .list_tracks()
-            .map_err(|e| LibraryWorkflowError(e.to_string()))?;
         let own = opened
             .own_track_ids()
             .map_err(|e| LibraryWorkflowError(e.to_string()))?;
-        let mut group_by_id = HashMap::new();
-        let mut holders: HashMap<_, Vec<_>> = HashMap::new();
-        for track in &tracks {
-            let key = (track.sha256, track.byte_length);
-            group_by_id.insert(track.id, key);
-            if let Some(cues) = saved.get(&track.id) {
-                holders.entry(key).or_default().push((track.id, *cues));
-            }
-        }
-        for values in holders.values_mut() {
-            values.sort_by_key(|(id, _)| id.as_u64());
-        }
         let mut linked: HashMap<usize, Vec<_>> = HashMap::new();
         for (id, position) in &links {
             linked.entry(*position).or_default().push(*id);
@@ -1691,28 +1676,18 @@ pub fn export_library_xml(
                 linked.get(&order[position]).cloned().unwrap_or_default()
             };
             ids.sort_by_key(|id| id.as_u64());
-            let keys: Vec<_> = ids
-                .iter()
-                .filter_map(|id| group_by_id.get(id).copied())
-                .collect();
-            for key in &keys {
-                if let Some(values) = holders.get(key)
-                    && let Some((_, first)) = values.first()
-                    && values.iter().any(|(_, cues)| cues != first)
+            for id in &ids {
+                if let Some(set) = saved.get(id)
+                    && set.differing_copies
                 {
-                    conflicting_groups.insert(*key);
+                    conflicting_groups.insert(set.song);
                 }
             }
             let selected = ids
                 .iter()
-                .find_map(|id| saved.get(id).copied())
-                .or_else(|| {
-                    keys.iter()
-                        .filter_map(|key| holders.get(key))
-                        .flat_map(|values| values.iter())
-                        .min_by_key(|(id, _)| id.as_u64())
-                        .map(|(_, cues)| *cues)
-                });
+                .filter_map(|id| saved.get(id).map(|set| (*id, set)))
+                .min_by_key(|(id, set)| (set.holder != *id, set.holder.as_u64()))
+                .map(|(_, set)| set.cues);
             if let Some(cues) = selected {
                 let mut written = false;
                 for (slot, ms) in cues.into_iter().enumerate() {
@@ -1832,56 +1807,6 @@ mod tests {
                 sort_order: 1,
             }],
         }
-    }
-
-    #[test]
-    fn imported_track_prefers_its_linked_copy_over_lower_identical_holder() {
-        let dir = std::env::temp_dir().join(format!(
-            "oxidj-export-priority-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("catalog.sqlite");
-        let mut catalog = Catalog::open(&path).unwrap();
-        let other = catalog
-            .insert_track("fixture", "/other/b.wav", [7; 32], 8)
-            .unwrap()
-            .id;
-        let linked = catalog
-            .insert_track("fixture-linked", "/m/Contents/a.wav", [7; 32], 8)
-            .unwrap()
-            .id;
-        catalog.set_hot_cue(other, [7; 32], 1, 1000).unwrap();
-        // Construct a pre-v33 divergent-copy fixture; normal cue writes synchronize holders.
-        assert!(std::process::Command::new("sqlite3")
-            .arg(&path)
-            .arg(format!("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) SELECT {},1,2000,sha256 FROM tracks WHERE id={}", linked.as_u64(), linked.as_u64()))
-            .status().unwrap().success());
-        catalog
-            .import_library(&LibrarySnapshot {
-                tracks: vec![LibraryTrack {
-                    title: "A".into(),
-                    duration_seconds: 30,
-                    location: "file://localhost/Contents/a.wav".into(),
-                    ..LibraryTrack::default()
-                }],
-                roots: vec![LibraryNode::Playlist {
-                    name: "P".into(),
-                    members: vec![0],
-                }],
-            })
-            .unwrap();
-        drop(catalog);
-        let output = dir.join("export.xml");
-        let report = export_library_xml(&path, &output, None, false).unwrap();
-        let xml = std::fs::read_to_string(output).unwrap();
-        assert!(xml.contains("Start=\"2.000\" Num=\"0\""), "{xml}");
-        assert_eq!(report.saved_cue_conflicts, 1);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
