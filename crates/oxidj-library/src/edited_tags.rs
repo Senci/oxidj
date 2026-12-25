@@ -109,19 +109,25 @@ impl Catalog {
                 "catalog source identity changed during check",
             ));
         }
-        let stored = tx.query_row("SELECT format_version,sample_rate,samples_per_peak,sample_count,source_sha256,peaks FROM track_waveforms WHERE track_id=?1", [id], |r| {
-            Ok((r.get::<_, u32>(0)?,r.get::<_, u32>(1)?,r.get::<_, u32>(2)?,r.get::<_, i64>(3)?,r.get::<_, Vec<u8>>(4)?,r.get::<_, Vec<u8>>(5)?))
+        let stored = tx.query_row("SELECT w.format_version,w.sample_rate,w.samples_per_peak,w.sample_count,w.source_sha256,w.peaks,w.track_id FROM track_waveforms w JOIN tracks t ON t.id=w.track_id WHERE t.sha256=?2 AND t.byte_length=?3 AND w.source_sha256=?2 ORDER BY (w.track_id=?1) DESC,w.track_id LIMIT 1", params![id, expected.sha256.as_slice(), i64::try_from(expected.byte_length).map_err(|_| CatalogError::InvalidRecord("file length exceeds SQLite range"))?], |r| {
+            Ok((r.get::<_, u32>(0)?,r.get::<_, u32>(1)?,r.get::<_, u32>(2)?,r.get::<_, i64>(3)?,r.get::<_, Vec<u8>>(4)?,r.get::<_, Vec<u8>>(5)?,r.get::<_, i64>(6)?))
         }).optional()?;
-        let stored_peaks = stored
-            .as_ref()
-            .and_then(|(version, rate, spp, count, source, blob)| {
-                if *version != WAVEFORM_FORMAT_VERSION || source.as_slice() != expected.sha256 {
-                    return None;
-                }
-                crate::waveform_store::decode_peaks(i64::from(*rate), i64::from(*spp), *count, blob)
+        let stored_peaks =
+            stored
+                .as_ref()
+                .and_then(|(version, rate, spp, count, source, blob, _)| {
+                    if *version != WAVEFORM_FORMAT_VERSION || source.as_slice() != expected.sha256 {
+                        return None;
+                    }
+                    crate::waveform_store::decode_peaks(
+                        i64::from(*rate),
+                        i64::from(*spp),
+                        *count,
+                        blob,
+                    )
                     .ok()
                     .filter(|p| usable_same_waveform(p, p))
-            });
+                });
         let same = stored_peaks
             .as_ref()
             .is_some_and(|old| candidate.is_some_and(|new| usable_same_waveform(old, new)));
@@ -150,6 +156,12 @@ impl Catalog {
         }
         check_stamp()?;
         if same {
+            let peer = stored.as_ref().unwrap().6;
+            if peer != id {
+                tx.execute("INSERT INTO track_waveforms(track_id,format_version,sample_rate,samples_per_peak,sample_count,source_sha256,peaks) SELECT ?1,format_version,sample_rate,samples_per_peak,sample_count,source_sha256,peaks FROM track_waveforms WHERE track_id=?2 ON CONFLICT(track_id) DO UPDATE SET format_version=excluded.format_version,sample_rate=excluded.sample_rate,samples_per_peak=excluded.samples_per_peak,sample_count=excluded.sample_count,source_sha256=excluded.source_sha256,peaks=excluded.peaks WHERE track_waveforms.source_sha256<>?3", params![id, peer, digest.as_slice()])?;
+                tx.execute("INSERT INTO track_tempo_grids(track_id,format_version,algorithm,bpm_hundredths,confidence,sample_rate,duration_ms,range_min_bpm,range_max_bpm,source_sha256,beats) SELECT ?1,format_version,algorithm,bpm_hundredths,confidence,sample_rate,duration_ms,range_min_bpm,range_max_bpm,source_sha256,beats FROM track_tempo_grids WHERE track_id=?2 AND source_sha256=?4 ON CONFLICT(track_id) DO UPDATE SET format_version=excluded.format_version,algorithm=excluded.algorithm,bpm_hundredths=excluded.bpm_hundredths,confidence=excluded.confidence,sample_rate=excluded.sample_rate,duration_ms=excluded.duration_ms,range_min_bpm=excluded.range_min_bpm,range_max_bpm=excluded.range_max_bpm,source_sha256=excluded.source_sha256,beats=excluded.beats WHERE track_tempo_grids.source_sha256<>?3 AND track_tempo_grids.source_sha256<>?4", params![id, peer, digest.as_slice(), expected.sha256.as_slice()])?;
+                tx.execute("INSERT INTO track_keys(track_id,source_sha256,algorithm,key_code) SELECT ?1,source_sha256,algorithm,key_code FROM track_keys WHERE track_id=?2 AND source_sha256=?4 ON CONFLICT(track_id) DO UPDATE SET source_sha256=excluded.source_sha256,algorithm=excluded.algorithm,key_code=excluded.key_code WHERE track_keys.source_sha256<>?3 AND track_keys.source_sha256<>?4", params![id, peer, digest.as_slice(), expected.sha256.as_slice()])?;
+            }
             let owners = crate::tempo_store::cue_holders(&tx, id, &expected.sha256)?;
             let local: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM track_hot_cues WHERE track_id=?1 AND source_sha256=?2)", params![id, expected.sha256.as_slice()], |r| r.get(0))?;
             if !local && let Some(&owner) = owners.first() {
@@ -247,6 +259,71 @@ mod tests {
         let (new, length) = crate::file_sha256(&path).unwrap();
         (root, db, track, new, length)
     }
+    #[test]
+    fn retag_unanalysed_copy_uses_peer_waveform_and_keeps_cue() {
+        let (root, mut db, track, _, _) = setup();
+        let grid = oxidj_core::tempo::TempoGrid::new(
+            120.0,
+            (0..140).map(|i| 225 + i * 500).collect(),
+            0.9,
+            "test",
+        )
+        .unwrap();
+        db.store_computed_beat_grid(
+            track.id,
+            track.sha256,
+            crate::TempoBasis {
+                sample_rate: 44_100,
+                duration_ms: 70_000,
+                range_min_bpm: 70,
+                range_max_bpm: 180,
+            },
+            &grid,
+        )
+        .unwrap();
+        db.store_track_key(
+            track.id,
+            track.sha256,
+            "test",
+            Some(oxidj_core::key::Key::Major(2)),
+        )
+        .unwrap();
+        db.set_grid_correction(track.id, track.sha256, 125.5)
+            .unwrap();
+        let path = root.path().join("duplicate-unanalysed.wav");
+        std::fs::write(&path, b"old").unwrap();
+        let copy = db
+            .insert_track(
+                "copy",
+                path.to_str().unwrap(),
+                track.sha256,
+                track.byte_length,
+            )
+            .unwrap();
+        std::fs::write(&path, b"new duplicate tags").unwrap();
+        let (new, length) = crate::file_sha256(&path).unwrap();
+        assert!(
+            db.reconcile_source(&copy, new, length, Some(&peaks()), false)
+                .unwrap()
+        );
+        assert_eq!(db.hot_cue(copy.id, new, 1).unwrap(), Some(200));
+        assert_eq!(db.computed_beat_grid(copy.id).unwrap().unwrap().grid, grid);
+        assert_eq!(db.grid_correction(copy.id, new).unwrap(), Some(125.5));
+        assert_eq!(db.computed_tempos().unwrap()[&copy.id].0, 120.0);
+        assert_eq!(
+            db.track_key(copy.id).unwrap().unwrap().key,
+            Some(oxidj_core::key::Key::Major(2))
+        );
+        assert_eq!(
+            db.read_waveform(copy.id).unwrap().unwrap().source_sha256,
+            new
+        );
+        assert_eq!(
+            db.read_waveform(track.id).unwrap().unwrap().source_sha256,
+            track.sha256
+        );
+    }
+
     #[test]
     fn retagging_duplicate_copies_effective_cues_before_identity_move() {
         let (root, mut db, track, _, _) = setup();
