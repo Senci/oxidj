@@ -270,6 +270,34 @@ fn playlist_analyze_selection_groups_identical_copies() {
         }
     }
     assert_eq!(shell.app.open_playlist().unwrap().1, vec![0, 1]);
+    std::fs::remove_file(&source).unwrap();
+    std::fs::remove_file(&copy).unwrap();
+    shell.app.reload();
+    let out = shell.settle();
+    shell.click(
+        find(&nodes(&out), "Analyze selected tracks: BPM, grid and key")
+            .2
+            .center(),
+    );
+    assert_eq!(
+        shell
+            .app
+            .tempo_progress
+            .total
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    let start = std::time::Instant::now();
+    while shell.app.tempo_job.is_some() {
+        assert!(start.elapsed().as_secs() < 600);
+        shell.settle();
+        std::thread::yield_now();
+    }
+    assert!(
+        shell.app.notice.contains("could not be read"),
+        "{}",
+        shell.app.notice
+    );
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }
