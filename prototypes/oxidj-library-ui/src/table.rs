@@ -105,7 +105,7 @@ fn fit_score(row: &Row, fit: Fit) -> Option<(u8, f64)> {
 #[derive(Default)]
 pub(crate) struct TableState {
     fit_sort: Option<(usize, bool)>,
-    deck_bpm: Option<(u64, u64, Option<f64>)>,
+    deck_bpm: Option<(u64, Option<usize>, u64, Option<f64>)>,
     fit_timing: Option<(usize, u64, f64, std::time::Instant, f64)>,
     fit_missing: (usize, usize),
     /// Selected rows by key: file ID in the library, position in a playlist.
@@ -199,18 +199,21 @@ impl LibraryApp {
         if self
             .table
             .deck_bpm
-            .is_none_or(|(old, version, _)| old != id || version != generation)
+            .is_none_or(|(old, position, version, _)| {
+                old != id || position != track.imported_position || version != generation
+            })
         {
             let bpm = track
                 .imported_position
                 .and_then(|p| self.rows.imported.get(p))
                 .or_else(|| self.row_of(id))
                 .and_then(|row| row.bpm);
-            self.table.deck_bpm = Some((id, generation, bpm));
+            self.table.deck_bpm = Some((id, track.imported_position, generation, bpm));
         }
         track
-            .bpm_at(deck.position_ms)
-            .or(self.table.deck_bpm.and_then(|(_, _, bpm)| bpm))
+            .computed_bpm
+            .or_else(|| track.constant_fit().map(|fit| fit.bpm()))
+            .or(self.table.deck_bpm.and_then(|(_, _, _, bpm)| bpm))
     }
 
     pub(crate) fn fit_deck_reason(&mut self) -> Option<&'static str> {

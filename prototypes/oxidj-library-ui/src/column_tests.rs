@@ -163,6 +163,25 @@ fn fits_deck_filters_the_production_playlist() {
     let mut shell = Shell::new(&db, 1440.0);
     shell.app.load_deck(0, tracks[0].id.as_u64());
     let playlist = text_rect(&mut shell, "♫ Matches");
+    let beats: Vec<_> = [0, 600, 1100, 1700]
+        .into_iter()
+        .enumerate()
+        .map(|(i, time_ms)| oxidj_library::LibraryBeat {
+            time_ms,
+            beat_in_bar: (i + 1) as u8,
+            tempo_hundredths_bpm: 12000,
+        })
+        .collect();
+    let grid = crate::beat_grid::BeatGrid::new(&beats, 4000.0).unwrap();
+    let track = shell.app.decks.decks[0].track.as_mut().unwrap();
+    track.fit = None;
+    track.computed_bpm = None;
+    track.grid = Some((grid, crate::track_waveform::GridSource::Library));
+    assert_eq!(
+        shell.app.fit_deck_bpm(),
+        Some(120.0),
+        "variable grid uses library BPM"
+    );
     shell.click(playlist.center());
     shell.settle();
     assert!(
