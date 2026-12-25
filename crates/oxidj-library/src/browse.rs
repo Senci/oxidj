@@ -133,6 +133,20 @@ impl Catalog {
         Ok(found)
     }
 
+    /// Resolve vendor metadata for a copy, preferring its own match and then
+    /// the first matching identical copy in catalog ID order.
+    pub fn imported_position_for_track(&self, id: TrackId) -> Result<Option<usize>, CatalogError> {
+        let links = self.library_positions()?;
+        let own = self.own_track_ids()?;
+        let vendor = |id: &TrackId| links.get(id).copied().filter(|p| !own.contains_key(p));
+        if let Some(position) = vendor(&id) {
+            return Ok(Some(position));
+        }
+        Ok(self
+            .track_group(id)?
+            .and_then(|group| group.copies.iter().find_map(|copy| vendor(&copy.track.id))))
+    }
+
     /// Computed `(bpm, confidence)` of every track whose stored grid still
     /// belongs to its current audio.
     pub fn computed_tempos(&self) -> Result<HashMap<TrackId, (f64, f32)>, CatalogError> {
@@ -233,6 +247,45 @@ mod tests {
             "exact, suffix, ambiguous, unknown"
         );
         drop(catalog);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn imported_position_follows_identical_copy_and_prefers_own_match() {
+        let root = scratch("peer-position");
+        let mut db = Catalog::open(root.join("catalog.sqlite")).unwrap();
+        let a = db
+            .insert_track("a", "/usb/Contents/a.wav", [1; 32], 12)
+            .unwrap()
+            .id;
+        let b = db
+            .insert_track("b", "/other/a.wav", [1; 32], 12)
+            .unwrap()
+            .id;
+        db.import_library(&LibrarySnapshot {
+            tracks: vec![
+                LibraryTrack {
+                    title: "Vendor".into(),
+                    location: "/Contents/a.wav".into(),
+                    ..Default::default()
+                },
+                LibraryTrack {
+                    title: "Own match".into(),
+                    location: "/other/a.wav".into(),
+                    ..Default::default()
+                },
+            ],
+            roots: vec![],
+        })
+        .unwrap();
+        let c = db
+            .insert_track("c", "/third/a.wav", [1; 32], 12)
+            .unwrap()
+            .id;
+        assert_eq!(db.imported_position_for_track(a).unwrap(), Some(0));
+        assert_eq!(db.imported_position_for_track(b).unwrap(), Some(1));
+        assert_eq!(db.imported_position_for_track(c).unwrap(), Some(0));
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 

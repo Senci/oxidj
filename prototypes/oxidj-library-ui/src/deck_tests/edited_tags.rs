@@ -248,7 +248,9 @@ fn edited_tags_f5_unchanged_files_never_dispatch_a_hash_check() {
 fn edited_tags_deck_load_and_cue_preempt_batch_and_stop_never_drops_deck_load() {
     let (root, db, old) = fixture("priority-batch", "flac");
     for i in 0..6 {
-        std::fs::write(root.join(format!("audio/peer-{i}.flac")), FLAC).unwrap();
+        let path = root.join(format!("audio/peer-{i}.flac"));
+        std::fs::write(&path, FLAC).unwrap();
+        retag(&path, &format!("Unique peer {i}"), false);
     }
     let mut c = Catalog::open(&db).unwrap();
     c.import_audio_directory(root.join("audio")).unwrap();
@@ -324,6 +326,10 @@ fn edited_tags_add_folder_reports_all_three_outcomes() {
     let unknown = root.join("audio/unknown.flac");
     std::fs::write(&different, FLAC).unwrap();
     std::fs::write(&unknown, FLAC).unwrap();
+    retag(&different, "Distinct different", false);
+    retag(&unknown, "Distinct unknown", false);
+    let peer = root.join("audio/unknown-peer.flac");
+    std::fs::copy(&unknown, &peer).unwrap();
     let mut c = Catalog::open(&db).unwrap();
     c.import_audio_directory(root.join("audio")).unwrap();
     let peaks = c.read_waveform(old.id).unwrap().unwrap().peaks;
@@ -343,6 +349,18 @@ fn edited_tags_add_folder_reports_all_three_outcomes() {
     sql.execute(
         "DELETE FROM track_waveforms WHERE track_id=?1",
         [i64::try_from(unknown_track.id.as_u64()).unwrap()],
+    )
+    .unwrap();
+    let peer_track = track_of(&Catalog::open(&db).unwrap(), "unknown-peer.flac").track;
+    assert_eq!(peer_track.sha256, unknown_track.sha256);
+    assert_eq!(peer_track.byte_length, unknown_track.byte_length);
+    let catalog = Catalog::open(&db).unwrap();
+    assert!(catalog.read_waveform(unknown_track.id).unwrap().is_none());
+    assert!(catalog.song_waveform(unknown_track.id).unwrap().is_some());
+    drop(catalog);
+    sql.execute(
+        "DELETE FROM track_waveforms WHERE track_id=?1",
+        [i64::try_from(peer_track.id.as_u64()).unwrap()],
     )
     .unwrap();
     drop(sql);
@@ -653,6 +671,125 @@ fn wait_jobs(h: &mut Harness) {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
+#[test]
+fn edited_tags_unanalysed_copy_keeps_peer_preparation_after_restart() {
+    let (root, db, original) = fixture("peer-retag", "flac");
+    let copy = root.join("audio/copy.flac");
+    std::fs::copy(&original.path, &copy).unwrap();
+    let mut c = Catalog::open(&db).unwrap();
+    let peer = c
+        .insert_track(
+            "retag-copy",
+            copy.to_str().unwrap(),
+            original.sha256,
+            original.byte_length,
+        )
+        .unwrap();
+    c.set_hot_cue(original.id, original.sha256, 4, 2000)
+        .unwrap();
+    assert!(c.read_waveform(peer.id).unwrap().is_none());
+    drop(c);
+    let mut h = Harness::new(db.clone());
+    h.app.show_decks = true;
+    h.app.load_deck(0, peer.id.as_u64());
+    h.wait_audio();
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(2000.0));
+    retag(&copy, "Retagged peer", true);
+    h.tap(egui::Key::F5);
+    wait_jobs(&mut h);
+    let c = h.app.catalog.as_ref().unwrap();
+    let updated = c.read_track(peer.id).unwrap().unwrap();
+    assert_ne!(updated.sha256, original.sha256, "{}", h.app.notice);
+    assert_eq!(c.hot_cue(peer.id, updated.sha256, 4).unwrap(), Some(2000));
+    assert_eq!(
+        c.grid_correction(peer.id, updated.sha256).unwrap(),
+        Some(37.0)
+    );
+    assert_eq!(
+        c.computed_beat_grid(peer.id).unwrap().unwrap().grid.bpm(),
+        120.0
+    );
+    assert_eq!(
+        c.track_key(peer.id).unwrap().unwrap().key,
+        Some(Key::Minor(5))
+    );
+    assert!(c.read_waveform(peer.id).unwrap().is_some());
+    assert_eq!(
+        c.read_track(original.id).unwrap().unwrap().sha256,
+        original.sha256
+    );
+    drop(h);
+    let mut h = Harness::new(db);
+    h.app.show_decks = true;
+    h.app.load_deck(0, peer.id.as_u64());
+    h.wait_audio();
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(2000.0));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn edited_tags_own_waveform_keeps_peer_preparation_after_restart() {
+    let (root, db, original) = fixture("own-waveform-retag", "flac");
+    let copy = root.join("audio/copy.flac");
+    std::fs::copy(&original.path, &copy).unwrap();
+    let mut c = Catalog::open(&db).unwrap();
+    let peer = c
+        .insert_track(
+            "retag-copy",
+            copy.to_str().unwrap(),
+            original.sha256,
+            original.byte_length,
+        )
+        .unwrap();
+    c.set_hot_cue(original.id, original.sha256, 4, 2000)
+        .unwrap();
+    let peaks = c.read_waveform(original.id).unwrap().unwrap().peaks;
+    c.store_waveform(peer.id, peer.sha256, &peaks).unwrap();
+    drop(c);
+    let mut h = Harness::new(db.clone());
+    h.app.show_decks = true;
+    h.app.load_deck(0, peer.id.as_u64());
+    h.wait_audio();
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(2000.0));
+    retag(&copy, "Retagged peer", true);
+    h.tap(egui::Key::F5);
+    wait_jobs(&mut h);
+    let c = h.app.catalog.as_ref().unwrap();
+    let updated = c.read_track(peer.id).unwrap().unwrap();
+    assert_ne!(updated.sha256, original.sha256, "{}", h.app.notice);
+    assert_eq!(c.hot_cue(peer.id, updated.sha256, 4).unwrap(), Some(2000));
+    assert_eq!(
+        c.grid_correction(peer.id, updated.sha256).unwrap(),
+        Some(37.0)
+    );
+    assert_eq!(
+        c.computed_beat_grid(peer.id).unwrap().unwrap().grid.bpm(),
+        120.0
+    );
+    assert_eq!(
+        c.track_key(peer.id).unwrap().unwrap().key,
+        Some(Key::Minor(5))
+    );
+    assert!(c.read_waveform(peer.id).unwrap().is_some());
+    assert_eq!(
+        c.read_track(original.id).unwrap().unwrap().sha256,
+        original.sha256
+    );
+    drop(h);
+    let mut h = Harness::new(db);
+    h.app.show_decks = true;
+    h.app.load_deck(0, peer.id.as_u64());
+    h.wait_audio();
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(2000.0));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn edited_tags_encoded_widgets_keep_preparation_and_restart() {
     for (ext, action) in [

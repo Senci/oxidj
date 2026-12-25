@@ -127,6 +127,44 @@ fn saved_key_widget_restart_search_details_and_imported_precedence() {
 }
 
 #[test]
+fn imported_row_uses_key_from_identical_analysed_copy() {
+    let (root, db) = catalog_root("import-copy-key");
+    let mut c = Catalog::open(&db).unwrap();
+    let original = c.list_tracks().unwrap().remove(0);
+    let copy_path = root.join("copy.wav");
+    std::fs::copy(&original.path, &copy_path).unwrap();
+    c.insert_track(
+        "copy",
+        copy_path.to_str().unwrap(),
+        original.sha256,
+        original.byte_length,
+    )
+    .unwrap();
+    c.store_track_key(
+        original.id,
+        original.sha256,
+        "oxidj-chroma-ks-2",
+        Some(oxidj_core::key::Key::Minor(5)),
+    )
+    .unwrap();
+    c.import_library(&LibrarySnapshot {
+        tracks: vec![LibraryTrack {
+            title: "Vendor copy".into(),
+            location: format!("file://localhost{}", copy_path.display()),
+            ..Default::default()
+        }],
+        roots: vec![],
+    })
+    .unwrap();
+    drop(c);
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.settle();
+    assert_eq!(shell.app.rows.imported[0].cell(4), "~4A");
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn key_column_uses_musical_order_with_unknown_then_empty() {
     let (root, db) = catalog_root("key-sort");
     let shell = Shell::new(&db, 1440.0);

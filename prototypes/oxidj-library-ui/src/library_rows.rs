@@ -219,7 +219,7 @@ type TagBatch = Vec<(u64, Option<FileTags>)>;
 /// Rows of the open catalog. Tags are read in the background, once per file.
 #[derive(Default)]
 pub(crate) struct Rows {
-    /// Parallel to `LibraryApp::tracks`.
+    /// One row per identical-content group.
     pub(crate) catalog: Vec<Row>,
     /// Parallel to the imported library's tracks.
     pub(crate) imported: Vec<Row>,
@@ -305,27 +305,145 @@ impl LibraryApp {
             if let Some((position, _)) = link {
                 files[position].push(index);
             }
+        }
+        for group in &self.track_groups {
+            let holders: Vec<_> = group
+                .copies
+                .first()
+                .and_then(|copy| self.preparation_conflicts.get(&copy.track.id))
+                .map(|c| {
+                    c.cue_holders
+                        .iter()
+                        .chain(&c.correction_holders)
+                        .copied()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let Some(file) = group
+                .choose_copy(
+                    None,
+                    |f| f.availability == TrackAvailability::Available,
+                    &holders,
+                )
+                .or_else(|| group.copies.first())
+            else {
+                continue;
+            };
+            let metadata = std::iter::once(file)
+                .chain(
+                    group
+                        .copies
+                        .iter()
+                        .filter(|copy| copy.track.id != file.track.id),
+                )
+                .find(|f| {
+                    links
+                        .get(&f.track.id)
+                        .is_some_and(|p| !own.contains_key(p) && tracks.get(*p).is_some())
+                })
+                .or_else(|| {
+                    group.copies.iter().find(|f| {
+                        self.rows
+                            .tags
+                            .get(&f.track.id.as_u64())
+                            .and_then(Option::as_ref)
+                            .is_some()
+                    })
+                })
+                .unwrap_or(file);
+            let link = links
+                .get(&metadata.track.id)
+                .and_then(|&p| Some((p, tracks.get(p)?)));
             let is_own = link.is_some_and(|(p, _)| own.contains_key(&p));
             let mut row = Row::new(
-                Some(item),
+                Some(file),
                 link.filter(|_| !is_own),
-                self.rows.tags.get(&id.as_u64()).and_then(Option::as_ref),
-                tempos.get(&id).map(|t| t.0),
-                self.rows.keys.get(&id.as_u64()),
+                self.rows
+                    .tags
+                    .get(&metadata.track.id.as_u64())
+                    .and_then(Option::as_ref),
+                tempos
+                    .get(&file.track.id)
+                    .or_else(|| {
+                        group
+                            .copies
+                            .iter()
+                            .find_map(|copy| tempos.get(&copy.track.id))
+                    })
+                    .map(|t| t.0),
+                self.rows.keys.get(&file.track.id.as_u64()).or_else(|| {
+                    group
+                        .copies
+                        .iter()
+                        .find_map(|copy| self.rows.keys.get(&copy.track.id.as_u64()))
+                }),
             );
-            if is_own {
+            if is_own && metadata.track.id == file.track.id {
                 row.imported = link.map(|(p, _)| p);
                 row.own = true;
+            }
+            for copy in &group.copies {
+                row.search.push('\n');
+                row.search.push_str(&copy.track.path.to_lowercase());
             }
             self.rows.catalog.push(row);
         }
         self.rows.imported.clear();
+        let groups_by_id: HashMap<_, _> = self
+            .track_groups
+            .iter()
+            .flat_map(|group| group.copies.iter().map(move |copy| (copy.track.id, group)))
+            .collect();
         for (position, track) in tracks.iter().enumerate() {
-            let file = match files[position][..] {
-                [index] => self.tracks.get(index),
-                _ => None,
-            };
-            let tempo = file.and_then(|f| tempos.get(&f.track.id)).map(|t| t.0);
+            let matches: Vec<_> = files[position]
+                .iter()
+                .filter_map(|&index| self.tracks.get(index))
+                .collect();
+            let file = matches.first().and_then(|first| {
+                let same_song = matches.iter().all(|other| {
+                    other.track.sha256 == first.track.sha256
+                        && other.track.byte_length == first.track.byte_length
+                });
+                if !same_song {
+                    return None;
+                }
+                let group = *groups_by_id.get(&first.track.id)?;
+                let holders: Vec<_> = self
+                    .preparation_conflicts
+                    .get(&first.track.id)
+                    .map(|c| {
+                        c.cue_holders
+                            .iter()
+                            .chain(&c.correction_holders)
+                            .copied()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let exact = oxidj_library::decoded_library_audio_path(&track.location);
+                group
+                    .choose_copy(
+                        exact.as_deref(),
+                        |f| f.availability == TrackAvailability::Available,
+                        &holders,
+                    )
+                    .or_else(|| group.copies.first())
+            });
+            let group = file.and_then(|f| groups_by_id.get(&f.track.id));
+            let tempo = file
+                .and_then(|f| tempos.get(&f.track.id))
+                .or_else(|| {
+                    group.and_then(|g| g.copies.iter().find_map(|f| tempos.get(&f.track.id)))
+                })
+                .map(|t| t.0);
+            let key = file
+                .and_then(|f| self.rows.keys.get(&f.track.id.as_u64()))
+                .or_else(|| {
+                    group.and_then(|g| {
+                        g.copies
+                            .iter()
+                            .find_map(|f| self.rows.keys.get(&f.track.id.as_u64()))
+                    })
+                });
             let is_own = own.contains_key(&position);
             let mut row = Row::new(
                 file,
@@ -334,7 +452,7 @@ impl LibraryApp {
                     .and_then(|f| self.rows.tags.get(&f.track.id.as_u64()))
                     .and_then(Option::as_ref),
                 tempo,
-                file.and_then(|f| self.rows.keys.get(&f.track.id.as_u64())),
+                key,
             );
             row.imported = Some(position);
             row.own = is_own;
@@ -352,16 +470,21 @@ impl LibraryApp {
             return;
         }
         let wanted: Vec<_> = self
-            .tracks
+            .track_groups
             .iter()
             .zip(&self.rows.catalog)
-            .filter(|(item, row)| {
-                (row.imported.is_none() || row.own)
-                    && item.availability == TrackAvailability::Available
-                    && (!self.rows.tags.contains_key(&item.track.id.as_u64())
-                        || self.rows.stale_tags.contains(&item.track.id.as_u64()))
+            .filter(|(_, row)| row.imported.is_none() || row.own)
+            .filter_map(|(group, _)| {
+                group
+                    .copies
+                    .iter()
+                    .find(|item| item.availability == TrackAvailability::Available)
             })
-            .map(|(item, _)| (item.track.id.as_u64(), PathBuf::from(&item.track.path)))
+            .filter(|item| {
+                !self.rows.tags.contains_key(&item.track.id.as_u64())
+                    || self.rows.stale_tags.contains(&item.track.id.as_u64())
+            })
+            .map(|item| (item.track.id.as_u64(), PathBuf::from(&item.track.path)))
             .collect();
         if wanted.is_empty() {
             return;
@@ -434,6 +557,21 @@ impl LibraryApp {
 
     /// The table row of a scanned file.
     pub(crate) fn row_of(&self, id: u64) -> Option<&Row> {
-        self.rows.catalog.iter().find(|row| row.id == Some(id))
+        self.rows
+            .catalog
+            .iter()
+            .find(|row| row.id == Some(id))
+            .or_else(|| {
+                self.track_groups
+                    .iter()
+                    .zip(&self.rows.catalog)
+                    .find_map(|(group, row)| {
+                        group
+                            .copies
+                            .iter()
+                            .any(|copy| copy.track.id.as_u64() == id)
+                            .then_some(row)
+                    })
+            })
     }
 }

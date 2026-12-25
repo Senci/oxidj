@@ -2031,6 +2031,16 @@ impl Catalog {
         let Some(position) = self.library_position_for_locations(locations)? else {
             return Ok(Vec::new());
         };
+        self.beat_grid_for_position(position as usize)
+    }
+
+    /// Imported beats at a resolved vendor-library position.
+    pub fn beat_grid_for_position(
+        &self,
+        position: usize,
+    ) -> Result<Vec<LibraryBeat>, CatalogError> {
+        let position = i64::try_from(position)
+            .map_err(|_| CatalogError::InvalidRecord("invalid library position"))?;
         let mut statement = self.connection.prepare(
             "SELECT time_ms,tempo_hundredths_bpm,beat_in_bar FROM library_beats \
              WHERE track_position=?1 ORDER BY position",
@@ -2069,6 +2079,13 @@ impl Catalog {
         let Some(position) = self.library_position_for_locations(locations)? else {
             return Ok(Vec::new());
         };
+        self.cues_for_position(position as usize)
+    }
+
+    /// Imported cues at a resolved vendor-library position.
+    pub fn cues_for_position(&self, position: usize) -> Result<Vec<LibraryCue>, CatalogError> {
+        let position = i64::try_from(position)
+            .map_err(|_| CatalogError::InvalidRecord("invalid library position"))?;
         let mut statement = self.connection.prepare(
             "SELECT hot_cue,start_ms,end_ms,name,red,green,blue FROM library_cues \
              WHERE track_position=?1 ORDER BY position",

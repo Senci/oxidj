@@ -328,7 +328,7 @@ fn add_selected_computed_grids(
                         return Err(fail("stored computed grid is invalid"));
                     };
                     let correction = catalog
-                        .grid_correction(stored.track_id, stored.source_sha256)
+                        .grid_correction_for_library_location(&track.location, stored.source_sha256)
                         .map_err(|e| LibraryWorkflowError(e.to_string()))?;
                     let (anchor, number) = fit.map_or((f64::from(first), 1), |fit| {
                         fit.start_beat(f64::from(first), correction)
@@ -2416,15 +2416,23 @@ mod tests {
         };
         let mut analysed = |name: &str, bpm: f64, confidence: f32| {
             let op = format!("op-{name}");
+            let digest = match name {
+                "V.wav" => [1; 32],
+                "W.wav" => [2; 32],
+                "L.wav" => [3; 32],
+                "N.wav" => [4; 32],
+                "A.wav" => [5; 32],
+                _ => unreachable!(),
+            };
             let id = catalog
-                .insert_track(&op, &format!("/m/Contents/{name}"), [1; 32], 1)
+                .insert_track(&op, &format!("/m/Contents/{name}"), digest, 1)
                 .unwrap()
                 .id;
             if bpm > 0.0 {
                 let grid =
                     TempoGrid::new(bpm, vec![300, 769, 1_238], confidence, "taktus 0.1.0").unwrap();
                 catalog
-                    .store_computed_beat_grid(id, [1; 32], basis, &grid)
+                    .store_computed_beat_grid(id, digest, basis, &grid)
                     .unwrap();
             }
         };
@@ -2434,7 +2442,7 @@ mod tests {
         analysed("N.wav", 0.0, 0.0);
         analysed("A.wav", 126.5, 0.95);
         catalog
-            .insert_track("twin-2", "/n/Contents/Twin/t.wav", [1; 32], 1)
+            .insert_track("twin-2", "/n/Contents/Twin/t.wav", [6; 32], 1)
             .unwrap();
         catalog
             .insert_track("twin-1", "/m/Contents/Twin/t.wav", [1; 32], 1)

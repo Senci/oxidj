@@ -1,5 +1,14 @@
 # Project Status
 
+## One row per song (v33) — independently approved
+
+Task `t_80d40577` groups identical catalog copies without deleting records or
+changing the format. `cargo xtask ci-full` on `c8c7b76` passed for the builder and
+for the independent reviewer (UI 535 passed, four ignored). The lead checked v32
+and v33 side by side in the running app. The 4,000-song frame test uses renamed
+tables but does not detect silently ignored SQL attempts. Not yet installed.
+[Rules and limits](../docs/milestones/v33-one-row-per-song/README.md).
+
 ## Edited file tags (v32) — independently approved
 
 `feature/edited-tags-v32`, task `t_a9f59f57`: changed file identities can retain

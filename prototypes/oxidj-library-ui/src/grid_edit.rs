@@ -22,6 +22,28 @@ pub(crate) fn disabled_reason(track: Option<&DeckTrack>) -> Option<&str> {
 }
 
 impl LibraryApp {
+    pub(crate) fn refresh_group_conflicts(&mut self, id: oxidj_core::TrackId) {
+        let Some(group) = self
+            .group_index
+            .get(&id)
+            .and_then(|&index| self.track_groups.get(index))
+        else {
+            return;
+        };
+        let Ok(conflicts) = self
+            .catalog
+            .as_ref()
+            .map_err(|_| ())
+            .and_then(|db| db.preparation_conflicts_for_track(id).map_err(|_| ()))
+        else {
+            return;
+        };
+        for copy in &group.copies {
+            self.preparation_conflicts.remove(&copy.track.id);
+        }
+        self.preparation_conflicts.extend(conflicts);
+    }
+
     pub(crate) fn edit_deck_grid(&mut self, deck: usize, action: usize) {
         let result = self.save_deck_grid(deck, action);
         match result {
@@ -71,6 +93,7 @@ impl LibraryApp {
             db.set_grid_correction(id, source, time)
                 .map_err(|e| e.to_string())?;
         }
+        self.refresh_group_conflicts(id);
         Ok(())
     }
 }

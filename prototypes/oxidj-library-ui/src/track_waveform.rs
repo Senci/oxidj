@@ -68,7 +68,7 @@ pub const SLIDER_LABEL_WIDTH: f32 = 60.0;
 pub(crate) struct Loaded {
     track: u64,
     /// Imported cues and loops, or why they could not be read.
-    cues: Result<Vec<oxidj_library::LibraryCue>, String>,
+    pub(crate) cues: Result<Vec<oxidj_library::LibraryCue>, String>,
     /// `Ok(None)` = not analysed; `Err` = unreadable/stale row (reason shown).
     pub(crate) computed: Result<Option<WaveformPeaks>, String>,
     vendor: Result<Vec<VendorWaveform>, String>,
@@ -178,12 +178,20 @@ impl WaveformPrefs {
 impl Loaded {
     /// Read `item`'s computed peaks, vendor waveforms, beat grid and tempo.
     pub(crate) fn read(catalog: Option<&Catalog>, item: &TrackDetails) -> Self {
+        Self::read_with_position(catalog, item, None)
+    }
+
+    pub(crate) fn read_with_position(
+        catalog: Option<&Catalog>,
+        item: &TrackDetails,
+        imported: Option<usize>,
+    ) -> Self {
         let id = item.track.id.as_u64();
         let unavailable = || "catalog unavailable".to_string();
         let computed =
             catalog
                 .ok_or_else(unavailable)
-                .and_then(|db| match db.read_waveform(item.track.id) {
+                .and_then(|db| match db.song_waveform(item.track.id) {
                     Ok(Some(stored)) if stored.source_sha256 == item.track.sha256 => {
                         Ok(Some(stored.peaks))
                     }
@@ -192,12 +200,19 @@ impl Loaded {
                     Err(e) => Err(e.to_string()),
                 });
         let (uri, _) = oxidj_application::location_uri(&item.track.path);
+        let position = imported.or_else(|| {
+            catalog.and_then(|db| db.imported_position_for_track(item.track.id).ok().flatten())
+        });
         let vendor = catalog.ok_or_else(unavailable).and_then(|db| {
-            db.vendor_waveforms_for_locations(&[&item.track.path, &uri])
+            position
+                .map_or_else(
+                    || db.vendor_waveforms_for_locations(&[&item.track.path, &uri]),
+                    |p| db.vendor_waveforms_for_position(p),
+                )
                 .map_err(|e| e.to_string())
         });
         let tempo = catalog.ok_or_else(unavailable).and_then(|db| {
-            match db.computed_beat_grid(item.track.id) {
+            match db.song_computed_beat_grid(item.track.id) {
                 Ok(Some(stored)) if stored.source_sha256 == item.track.sha256 => {
                     Ok(Some(ComputedTempo {
                         bpm: stored.grid.bpm(),
@@ -227,8 +242,11 @@ impl Loaded {
             Err(_) => None,
         };
         let grid = match (duration_ms, catalog) {
-            (Some(ms), Some(db)) => db
-                .beat_grid_for_locations(&[&item.track.path, &uri])
+            (Some(ms), Some(db)) => position
+                .map_or_else(
+                    || db.beat_grid_for_locations(&[&item.track.path, &uri]),
+                    |p| db.beat_grid_for_position(p),
+                )
                 .map_err(|e| e.to_string())
                 .and_then(|beats| {
                     // The imported grid always wins; the computed one
@@ -249,7 +267,11 @@ impl Loaded {
             _ => Ok(None),
         };
         let cues = catalog.ok_or_else(unavailable).and_then(|db| {
-            db.cues_for_locations(&[&item.track.path, &uri])
+            position
+                .map_or_else(
+                    || db.cues_for_locations(&[&item.track.path, &uri]),
+                    |p| db.cues_for_position(p),
+                )
                 .map_err(|e| e.to_string())
         });
         Loaded {
@@ -1152,7 +1174,7 @@ mod tests {
         let audio = root.join("audio");
         std::fs::create_dir_all(&audio).unwrap();
         write_wav(&audio.join("g-grid.wav"), 20.0, sine(60.0, 0.8));
-        write_wav(&audio.join("n-nogrid.wav"), 20.0, sine(60.0, 0.8));
+        write_wav(&audio.join("n-nogrid.wav"), 20.0, sine(60.0, 0.7));
         let db = root.join("catalog.sqlite");
         let mut catalog = Catalog::open(&db).unwrap();
         catalog
@@ -1340,7 +1362,7 @@ mod tests {
         let audio = root.join("audio");
         std::fs::create_dir_all(&audio).unwrap();
         write_wav(&audio.join("c-computed.wav"), 20.0, click(120.0));
-        write_wav(&audio.join("v-both.wav"), 20.0, click(120.0));
+        write_wav(&audio.join("v-both.wav"), 20.0, |t| click(120.0)(t) * 0.9);
         write_wav(&audio.join("n-none.wav"), 20.0, sine(60.0, 0.8));
         let db = root.join("catalog.sqlite");
         let mut catalog = Catalog::open(&db).unwrap();

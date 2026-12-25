@@ -24,7 +24,7 @@ impl LibraryApp {
     ) -> Option<Action> {
         let count = self.selection().len();
         let playable = count > 0;
-        let analyzable = !self.busy() && !self.selected_files().is_empty();
+        let analyzable = !self.busy() && self.has_selected_file();
         let guarded = self.playlist_editable();
         let one = self.imported_member.filter(|_| count == 1);
         let mut action = None;

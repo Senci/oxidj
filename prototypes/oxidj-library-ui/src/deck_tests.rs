@@ -101,6 +101,27 @@ fn seed_grid_correction_capture_catalog() {
 }
 
 #[test]
+fn correction_conflict_notice_updates_after_grid_reset() {
+    let (root, mut h) = correction_harness();
+    let a = track_of(h.app.catalog.as_ref().unwrap(), "a.wav").track;
+    let b = track_of(h.app.catalog.as_ref().unwrap(), "b.wav").track;
+    assert_eq!((a.sha256, a.byte_length), (b.sha256, b.byte_length));
+    let sql = rusqlite::Connection::open(&h.app.db_path).unwrap();
+    for (id, value) in [(a.id, 100.0), (b.id, 200.0)] {
+        sql.execute("INSERT INTO track_grid_corrections(track_id,beat_one_ms,source_sha256) VALUES(?1,?2,?3)", rusqlite::params![id.as_u64() as i64, value, a.sha256.as_slice()]).unwrap();
+    }
+    drop(sql);
+    h.app.reload();
+    assert!(h.app.preparation_conflicts.contains_key(&a.id));
+    h.click(h.layout().grid_toggle[0].unwrap().center());
+    h.click(h.layout().grid_buttons[0].unwrap()[4].center());
+    assert!(!h.app.preparation_conflicts.contains_key(&a.id));
+    assert_eq!(correction(&h, 0), Some(200.0));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn grid_correction_real_controls_persist_wrap_reset_and_refuse_failed_save() {
     let (root, mut h) = correction_harness();
     assert!(!h.deck(0).grid_open);
@@ -356,8 +377,8 @@ fn synthetic_124_bpm_analysis_and_deck_grid_diagnostic() {
 #[test]
 fn tempo_only_playable_decks_sync_without_waveforms() {
     let root = temp_root("tempo-only-sync");
-    for name in ["a.wav", "b.wav"] {
-        write_loop_wav(&root.join("audio").join(name), 60.0, 120.0, 0.9);
+    for (name, level) in [("a.wav", 0.9), ("b.wav", 0.89)] {
+        write_loop_wav(&root.join("audio").join(name), 60.0, 120.0, level);
     }
     let db = root.join("catalog.sqlite");
     let mut catalog = Catalog::open(&db).unwrap();
@@ -2078,6 +2099,123 @@ fn saved_cues_repeated_shift_clear_on_empty_pad_preserves_undo() {
             .unwrap(),
         Some(5_000)
     );
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_cues_identical_copies_sync_both_decks() {
+    let (root, mut h) = fresh("saved-cue-copy-sync", 20.0);
+    let original = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+    let copy = root.join("copy.wav");
+    std::fs::copy(&original.path, &copy).unwrap();
+    let peer = h
+        .app
+        .catalog
+        .as_mut()
+        .unwrap()
+        .insert_track(
+            "copy-sync",
+            copy.to_str().unwrap(),
+            original.sha256,
+            original.byte_length,
+        )
+        .unwrap();
+    h.app.reload();
+    h.app.load_deck(0, original.id.as_u64());
+    h.app.load_deck(1, peer.id.as_u64());
+    h.wait_audio();
+    h.wait_cues();
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    assert_eq!(h.deck(1).pads[3], Some(5_000.0));
+    h.clear_pad_menu(0, 3);
+    h.wait_cues();
+    assert_eq!(h.deck(1).pads[3], None);
+    h.key(egui::Key::Z, egui::Modifiers::COMMAND);
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(h.deck(1).pads[3], Some(5_000.0));
+    let db = h.app.db_path.clone();
+    drop(h);
+    let mut h = Harness::new(db);
+    h.app.show_decks = true;
+    h.app.load_deck(0, original.id.as_u64());
+    h.app.load_deck(1, peer.id.as_u64());
+    h.wait_audio();
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(h.deck(1).pads[3], Some(5_000.0));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_cues_conflicting_copies_remain_distinct_after_peer_write_and_restart() {
+    let (root, mut h) = fresh("saved-cue-copy-conflict", 20.0);
+    let original = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+    let copy = root.join("copy.wav");
+    std::fs::copy(&original.path, &copy).unwrap();
+    let peer = h
+        .app
+        .catalog
+        .as_mut()
+        .unwrap()
+        .insert_track(
+            "copy-conflict",
+            copy.to_str().unwrap(),
+            original.sha256,
+            original.byte_length,
+        )
+        .unwrap();
+    let db = h.app.db_path.clone();
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    for (id, value) in [(original.id, 5000), (peer.id, 7000)] {
+        sql.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,4,?2,?3)", rusqlite::params![id.as_u64() as i64, value, original.sha256.as_slice()]).unwrap();
+    }
+    drop(sql);
+    h.app.reload();
+    h.app.load_deck(0, original.id.as_u64());
+    h.app.load_deck(1, peer.id.as_u64());
+    h.wait_audio();
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5000.0));
+    assert_eq!(h.deck(1).pads[3], Some(7000.0));
+    h.seek(0, 9000.0);
+    h.click(h.layout().pads[0].unwrap()[4].center());
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5000.0));
+    assert_eq!(h.deck(1).pads[3], Some(7000.0));
+    assert_eq!(h.deck(1).pads[4], None);
+    assert!(h.app.preparation_conflicts.contains_key(&original.id));
+    drop(h);
+    let mut h = Harness::new(db.clone());
+    h.app.show_decks = true;
+    h.app.load_deck(0, original.id.as_u64());
+    h.app.load_deck(1, peer.id.as_u64());
+    h.wait_audio();
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5000.0));
+    assert_eq!(h.deck(0).pads[4], Some(9000.0));
+    assert_eq!(h.deck(1).pads[3], Some(7000.0));
+    assert_eq!(h.deck(1).pads[4], None);
+    h.clear_pad_menu(0, 3);
+    h.wait_cues();
+    h.clear_pad_menu(0, 4);
+    h.wait_cues();
+    assert!(!h.app.preparation_conflicts.contains_key(&original.id));
+    drop(h);
+    let mut h = Harness::new(db);
+    h.app.show_decks = true;
+    h.app.load_deck(0, original.id.as_u64());
+    h.app.load_deck(1, peer.id.as_u64());
+    h.wait_audio();
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(7000.0));
+    assert_eq!(h.deck(1).pads[3], Some(7000.0));
+    assert_eq!(h.deck(0).pads[4], None);
+    assert_eq!(h.deck(1).pads[4], None);
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }

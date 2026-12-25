@@ -89,6 +89,19 @@ fn row_id(playlist: bool, key: u64) -> egui::Id {
 }
 
 impl LibraryApp {
+    pub(crate) fn remap_catalog_selection(&mut self) {
+        if self.imported_playlist.is_some() {
+            return;
+        }
+        let remap = |id| self.row_of(id).and_then(|row| row.id).unwrap_or(id);
+        let selected = self.selected.map(remap);
+        let marked = self.table.marked.iter().copied().map(remap).collect();
+        let anchor = self.table.anchor.map(remap);
+        self.selected = selected;
+        self.table.marked = marked;
+        self.table.anchor = anchor;
+    }
+
     fn row_key(&self, index: usize, members: Option<&[usize]>) -> u64 {
         match members {
             Some(_) => index as u64,
@@ -124,6 +137,19 @@ impl LibraryApp {
         }
     }
 
+    /// Whether any selected row has a file, without grouping songs per frame.
+    pub(crate) fn has_selected_file(&self) -> bool {
+        match self.open_playlist() {
+            Some((_, members)) => self.selection().iter().any(|&at| {
+                members
+                    .get(at as usize)
+                    .and_then(|&member| self.rows.imported.get(member))
+                    .is_some_and(|row| row.id.is_some())
+            }),
+            None => self.primary().is_some(),
+        }
+    }
+
     /// File IDs of the selected rows.
     pub(crate) fn selected_files(&self) -> Vec<u64> {
         let selection = self.selection();
@@ -134,6 +160,18 @@ impl LibraryApp {
                     .filter_map(|&at| self.rows.imported.get(*members.get(at as usize)?)?.id)
                     .collect();
                 ids.sort_unstable();
+                let mut songs = std::collections::HashSet::new();
+                let selected: std::collections::HashSet<_> = ids.iter().copied().collect();
+                let mut duplicate_ids = std::collections::HashSet::new();
+                for track in &self.tracks {
+                    let id = track.track.id.as_u64();
+                    if selected.contains(&id)
+                        && !songs.insert((track.track.sha256, track.track.byte_length))
+                    {
+                        duplicate_ids.insert(id);
+                    }
+                }
+                ids.retain(|id| !duplicate_ids.contains(id));
                 ids.dedup();
                 ids
             }

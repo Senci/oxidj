@@ -830,7 +830,7 @@ fn right_click_menu_acts_on_the_row_under_the_pointer() {
 fn mixed_folder_and_imported_rows_drag_to_nested_playlist_then_undo() {
     let (root, db) = library("v30-mixed-drag");
     let extra = root.join("audio/zz-folder.wav");
-    std::fs::copy(root.join("audio/tone-a.wav"), &extra).unwrap();
+    write_wav(&extra, 0.75);
     Catalog::open(&db)
         .unwrap()
         .import_audio_directory(root.join("audio"))
@@ -873,6 +873,74 @@ fn mixed_folder_and_imported_rows_drag_to_nested_playlist_then_undo() {
         4,
         "unused materialized row stays out of All tracks"
     );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn marked_rows_and_range_anchor_survive_copy_remount() {
+    let (root, db) = library("v33-copy-selection-remount");
+    let original = root.join("audio/tone-a.wav");
+    let copy = root.join("audio/zz-copy.wav");
+    std::fs::copy(&original, &copy).unwrap();
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(root.join("audio"))
+        .unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    let other = text_rect(&mut shell, "Song 2").center();
+    shell.click(other);
+    let other_id = shell.app.selected.unwrap();
+    let first = text_rect(&mut shell, "Song 0").center();
+    click_with(&mut shell, first, CTRL);
+    let old = shell.app.selected.unwrap();
+    assert_eq!(shell.app.selection().len(), 2);
+    std::fs::remove_file(original).unwrap();
+    shell.app.reload();
+    let new = shell.app.selected.unwrap();
+    assert_ne!(old, new);
+    assert_eq!(shell.app.selection().len(), 2);
+    assert!(shell.app.selection().contains(&new));
+    assert!(shell.app.selection().contains(&other_id));
+    let middle = text_rect(&mut shell, "Song 1").center();
+    click_with(&mut shell, middle, SHIFT);
+    assert!(
+        shell.app.selection().contains(&new),
+        "range begins at the remapped anchor"
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn playlist_add_keeps_identical_copy_entries_and_undoes_them() {
+    let (root, db) = library("v33-copy-playlist-add");
+    std::fs::copy(root.join("audio/tone-a.wav"), root.join("audio/tone-b.wav")).unwrap();
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    sql.execute(
+        "UPDATE tracks SET sha256=(SELECT sha256 FROM tracks WHERE path=?1), byte_length=(SELECT byte_length FROM tracks WHERE path=?1) WHERE path=?2",
+        rusqlite::params![root.join("audio/tone-a.wav").to_str().unwrap(), root.join("audio/tone-b.wav").to_str().unwrap()],
+    ).unwrap();
+    drop(sql);
+    let mut shell = Shell::new(&db, 1440.0);
+    let list = playlist_rows(&mut shell, "Warm-up")[0].1.center();
+    shell.click(list);
+    let first = text_rect(&mut shell, "Song 0").center();
+    shell.click(first);
+    let second = text_rect(&mut shell, "Song 1").center();
+    click_with(&mut shell, second, CTRL);
+    assert_eq!(shell.app.selection().len(), 2);
+    assert_eq!(shell.app.selected_files().len(), 1);
+    press_named(&mut shell, "Add selected to playlist…");
+    plain(&mut shell, egui::Key::Enter);
+    assert_eq!(
+        members(&shell, &[0, 0]),
+        [0, 1, 2, 3, 0, 1],
+        "{}",
+        shell.app.notice
+    );
+    press(&mut shell, egui::Key::Z, CTRL);
+    assert_eq!(members(&shell, &[0, 0]), [0, 1, 2, 3]);
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }

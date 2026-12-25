@@ -1128,13 +1128,13 @@ impl LibraryApp {
         SectionHeading { title: "Library" }.show(ui, tokens);
         ui.add_space(4.0);
         let available = self
-            .tracks
+            .track_groups
             .iter()
-            .filter(|track| track.availability == TrackAvailability::Available)
+            .filter(|group| group.availability() == TrackAvailability::Available)
             .count();
-        let missing = self.tracks.len().saturating_sub(available);
+        let missing = self.track_groups.len().saturating_sub(available);
         for (filter, label, count) in [
-            (None, "All tracks", self.tracks.len()),
+            (None, "All tracks", self.track_groups.len()),
             (Some(TrackAvailability::Available), "Available", available),
             (Some(TrackAvailability::Missing), "Missing", missing),
         ] {
@@ -1268,6 +1268,36 @@ impl LibraryApp {
             );
             return;
         };
+        if let Some(conflict) = self.preparation_conflicts.get(&item.track.id) {
+            if !conflict.cue_holders.is_empty() {
+                ui.label(
+                    egui::RichText::new("Another copy of this song has different saved cues")
+                        .color(tokens.muted_text),
+                );
+            }
+            if !conflict.correction_holders.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "Another copy of this song has a different grid correction",
+                    )
+                    .color(tokens.muted_text),
+                );
+            }
+        }
+        if let Some(group) = self
+            .group_index
+            .get(&item.track.id)
+            .and_then(|&index| self.track_groups.get(index))
+            .filter(|group| group.copies.len() > 1)
+        {
+            SectionHeading { title: "Locations" }.show(ui, tokens);
+            for copy in &group.copies {
+                let (state, _) = availability_status(copy.availability);
+                let label = format!("{state} — {}", copy.track.path);
+                ui.add(egui::Label::new(&label).truncate())
+                    .on_hover_text(label);
+            }
+        }
         self.show_imported_cues(ui, &item, tokens);
         ui.add_space(8.0);
         self.track_waveform

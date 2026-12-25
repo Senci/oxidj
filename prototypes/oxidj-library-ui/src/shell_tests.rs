@@ -62,6 +62,586 @@ fn catalog_root(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     (root, db)
 }
 
+#[test]
+fn reload_retains_copy_groups_and_all_playlist_identities() {
+    let (root, db) = catalog_root("group-snapshot");
+    let audio = root.join("audio");
+    std::fs::copy(audio.join("tone-a.wav"), audio.join("copy.wav")).unwrap();
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(audio.to_str().unwrap())
+        .unwrap();
+    for _ in 0..2 {
+        let mut shell = Shell::new(&db, 1440.0);
+        shell.app.reload();
+        assert_eq!(shell.app.tracks.len(), 4);
+        assert_eq!(shell.app.track_groups.len(), 3);
+        assert_eq!(
+            shell
+                .app
+                .track_groups
+                .iter()
+                .filter(|g| g.copies.len() == 2)
+                .count(),
+            1
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn single_copy_details_do_not_repeat_locations() {
+    let (root, db) = catalog_root("single-location-details");
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.app.selected = Some(shell.app.rows.catalog[0].id.unwrap());
+    let output = shell.settle();
+    let painted: Vec<_> = texts(&output).into_iter().map(|(text, _)| text).collect();
+    assert!(
+        !painted.iter().any(|text| text == "Locations"),
+        "{painted:?}"
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn load_missing_catalog_copy_uses_available_identical_copy() {
+    let (root, db) = catalog_root("load-identical");
+    let original = root.join("audio/tone-a.wav");
+    let copy = root.join("audio/copy.wav");
+    std::fs::copy(&original, &copy).unwrap();
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    let original_id = shell
+        .app
+        .tracks
+        .iter()
+        .find(|t| t.track.path == original.to_string_lossy())
+        .unwrap()
+        .track
+        .id
+        .as_u64();
+    std::fs::remove_file(original).unwrap();
+    shell.app.reload();
+    shell.app.load_deck(0, original_id);
+    assert_eq!(shell.app.decks.decks[0].track.as_ref().unwrap().path, copy);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn missing_requested_copy_load_prefers_conflicting_holder() {
+    let (root, db) = catalog_root("load-conflict-holder");
+    let original = root.join("audio/tone-a.wav");
+    for name in ["copy-a.wav", "copy-b.wav", "copy-c.wav"] {
+        std::fs::copy(&original, root.join("audio").join(name)).unwrap();
+    }
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    let copies: Vec<_> = catalog
+        .list_tracks()
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.path.ends_with("tone-a.wav") || t.path.contains("copy-"))
+        .collect();
+    let requested = copies
+        .iter()
+        .find(|t| t.path.ends_with("tone-a.wav"))
+        .unwrap();
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    for (name, value) in [("copy-b.wav", 100), ("copy-c.wav", 200)] {
+        let copy = copies.iter().find(|t| t.path.ends_with(name)).unwrap();
+        sql.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,?2,?3)", rusqlite::params![copy.id.as_u64() as i64, value, copy.sha256.as_slice()]).unwrap();
+        sql.execute("INSERT INTO track_grid_corrections(track_id,beat_one_ms,source_sha256) VALUES(?1,?2,?3)", rusqlite::params![copy.id.as_u64() as i64, f64::from(value), copy.sha256.as_slice()]).unwrap();
+    }
+    drop(sql);
+    drop(catalog);
+    std::fs::remove_file(&original).unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.app.load_deck(0, requested.id.as_u64());
+    shell.app.selected = Some(requested.id.as_u64());
+    let output = shell.settle();
+    let painted: Vec<_> = texts(&output).into_iter().map(|(text, _)| text).collect();
+    assert!(
+        painted
+            .iter()
+            .any(|text| text == "Another copy of this song has different saved cues"),
+        "{painted:?}"
+    );
+    assert!(
+        painted
+            .iter()
+            .any(|text| text == "Another copy of this song has a different grid correction"),
+        "{painted:?}"
+    );
+    assert!(
+        painted.iter().any(|text| text.contains("copy-a.wav")),
+        "{painted:?}"
+    );
+    assert_eq!(
+        shell.app.decks.decks[0].track.as_ref().unwrap().path,
+        root.join("audio/copy-b.wav")
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn four_thousand_song_groups_stay_stable_during_frame() {
+    let (root, _) = catalog_root("v33-four-thousand");
+    let db = root.join("large.sqlite");
+    drop(Catalog::open(&db).unwrap());
+    let mut sql = rusqlite::Connection::open(&db).unwrap();
+    let tx = sql.transaction().unwrap();
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO tracks(path,sha256,byte_length) VALUES(?1,?2,?3)")
+            .unwrap();
+        for song in 0u32..4000 {
+            let mut digest = [0u8; 32];
+            digest[..4].copy_from_slice(&song.to_le_bytes());
+            for copy in 0..3 {
+                insert
+                    .execute(rusqlite::params![
+                        format!("/synthetic/mount-{copy}/{song}.wav"),
+                        &digest[..],
+                        12345
+                    ])
+                    .unwrap();
+            }
+        }
+    }
+    tx.commit().unwrap();
+    drop(sql);
+    let mut shell = Shell::new(&db, 1440.0);
+    assert_eq!(shell.app.tracks.len(), 12_000);
+    assert_eq!(shell.app.track_groups.len(), 4_000);
+    assert_eq!(shell.app.rows.catalog.len(), 4_000);
+    let group_storage = shell.app.track_groups.as_ptr();
+    let row_storage = shell.app.rows.catalog.as_ptr();
+    let other = rusqlite::Connection::open(&db).unwrap();
+    let mut list = other
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        .unwrap();
+    let tables: Vec<String> = list
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    drop(list);
+    for table in &tables {
+        other
+            .execute(
+                &format!("ALTER TABLE \"{table}\" RENAME TO \"{table}_gone\""),
+                [],
+            )
+            .unwrap();
+    }
+    shell.settle();
+    assert_eq!(shell.app.track_groups.as_ptr(), group_storage);
+    assert_eq!(shell.app.rows.catalog.as_ptr(), row_storage);
+    assert!(shell.app.load_error.is_none());
+    shell.app.reload();
+    assert!(
+        shell.app.load_error.is_some(),
+        "renamed tables must make a real reload fail"
+    );
+    drop(other);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn selected_song_survives_available_copy_change_on_reload() {
+    let (root, db) = catalog_root("selected-copy-remount");
+    let original = root.join("audio/tone-a.wav");
+    let copy = root.join("audio/zz-copy.wav");
+    std::fs::copy(&original, &copy).unwrap();
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    let id = shell
+        .app
+        .rows
+        .catalog
+        .iter()
+        .find(|r| r.path == original.to_string_lossy())
+        .unwrap()
+        .id
+        .unwrap();
+    shell.app.selected = Some(id);
+    std::fs::remove_file(&original).unwrap();
+    shell.app.reload();
+    let selected = shell.app.selected.expect("song remains selected");
+    let row = shell
+        .app
+        .row_of(selected)
+        .expect("selected row remains visible");
+    assert_eq!(row.path, copy.to_string_lossy());
+    assert_eq!(Some(selected), row.id);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn playlist_analyze_selection_groups_identical_copies() {
+    let (root, db) = catalog_root("playlist-selection-copies");
+    let source = root.join("audio/tone-a.wav");
+    let copy = root.join("audio/copy.wav");
+    std::fs::copy(&source, &copy).unwrap();
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    catalog
+        .import_library(&LibrarySnapshot {
+            tracks: vec![
+                LibraryTrack {
+                    title: "First".into(),
+                    location: source.to_string_lossy().into_owned(),
+                    ..Default::default()
+                },
+                LibraryTrack {
+                    title: "Second".into(),
+                    location: copy.to_string_lossy().into_owned(),
+                    ..Default::default()
+                },
+            ],
+            roots: vec![oxidj_library::LibraryNode::Playlist {
+                name: "Copies".into(),
+                members: vec![0, 1],
+            }],
+        })
+        .unwrap();
+    drop(catalog);
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.app.imported_playlist = Some(vec![0]);
+    shell.app.imported_member = Some(0);
+    shell.settle();
+    shell.shortcut(egui::Key::A);
+    assert_eq!(shell.app.selection().len(), 2);
+    assert_eq!(shell.app.selected_files().len(), 1);
+    assert!(shell.app.has_selected_file());
+    for (index, group) in shell.app.track_groups.iter().enumerate() {
+        for copy in &group.copies {
+            assert_eq!(shell.app.group_index.get(&copy.track.id), Some(&index));
+        }
+    }
+    assert_eq!(shell.app.open_playlist().unwrap().1, vec![0, 1]);
+    std::fs::remove_file(&source).unwrap();
+    std::fs::remove_file(&copy).unwrap();
+    shell.app.reload();
+    let out = shell.settle();
+    shell.click(
+        find(&nodes(&out), "Analyze selected tracks: BPM, grid and key")
+            .2
+            .center(),
+    );
+    assert_eq!(
+        shell
+            .app
+            .tempo_progress
+            .total
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    let start = std::time::Instant::now();
+    while shell.app.tempo_job.is_some() {
+        assert!(start.elapsed().as_secs() < 600);
+        shell.settle();
+        std::thread::yield_now();
+    }
+    assert!(
+        shell.app.notice.contains("could not be read"),
+        "{}",
+        shell.app.notice
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn imported_row_prefers_exact_available_copy() {
+    let (root, db) = catalog_root("exact-copy-row");
+    let source = root.join("audio/tone-a.wav");
+    let copy = root.join("audio/zz-copy.wav");
+    std::fs::copy(&source, &copy).unwrap();
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    catalog
+        .import_library(&LibrarySnapshot {
+            tracks: vec![LibraryTrack {
+                title: "Exact".into(),
+                location: copy.to_string_lossy().into_owned(),
+                ..Default::default()
+            }],
+            roots: vec![],
+        })
+        .unwrap();
+    drop(catalog);
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.settle();
+    assert_eq!(shell.app.rows.imported[0].path, copy.to_string_lossy());
+    shell.app.load_imported_member(0, 0);
+    assert_eq!(shell.app.decks.decks[0].track.as_ref().unwrap().path, copy);
+    std::fs::remove_file(&copy).unwrap();
+    shell.app.reload();
+    assert_eq!(shell.app.rows.imported[0].path, source.to_string_lossy());
+    assert_eq!(
+        shell.app.rows.imported[0].availability,
+        Some(TrackAvailability::Available)
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn available_copy_without_contents_inherits_vendor_preparation_and_metadata() {
+    let (root, db) = catalog_root("vendor-peer-missing");
+    let source = root.join("audio/tone-a.wav");
+    let dir = root.join("usb/Contents");
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = dir.join("song.wav");
+    std::fs::copy(&source, &missing).unwrap();
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog.import_audio_directory(&dir).unwrap();
+    catalog
+        .import_library(&LibrarySnapshot {
+            tracks: vec![LibraryTrack {
+                title: "Vendor Song".into(),
+                artist: Some("Vendor Artist".into()),
+                key: Some("8A".into()),
+                duration_seconds: 10,
+                location: "/Contents/song.wav".into(),
+                beat_grid: (0..8)
+                    .map(|i| oxidj_library::LibraryBeat {
+                        time_ms: i * 500,
+                        tempo_hundredths_bpm: 12000,
+                        beat_in_bar: (i % 4 + 1) as u8,
+                    })
+                    .collect(),
+                cues: vec![oxidj_library::LibraryCue {
+                    hot_cue: Some(1),
+                    start_ms: 100,
+                    end_ms: None,
+                    name: "Vendor Cue".into(),
+                    colour: None,
+                }],
+                ..Default::default()
+            }],
+            roots: vec![],
+        })
+        .unwrap();
+    drop(catalog);
+    std::fs::remove_file(missing).unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    let out = shell.settle();
+    let row = shell
+        .app
+        .rows
+        .catalog
+        .iter()
+        .find(|r| r.title == "Vendor Song")
+        .unwrap();
+    assert_eq!(row.artist.as_deref(), Some("Vendor Artist"));
+    assert!(row.key.is_some());
+    shell.click(find(&nodes(&out), "Vendor Song").2.center());
+    shell.frame(
+        vec![egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+        Default::default(),
+    );
+    let loaded = shell.app.decks.decks[0].track.as_ref().unwrap();
+    assert_eq!(loaded.path, source);
+    assert_eq!(loaded.cues[0].name, "Vendor Cue");
+    assert!(matches!(
+        loaded.grid,
+        Some((_, crate::track_waveform::GridSource::Library))
+    ));
+    assert!(loaded.name.contains("Vendor Song") && loaded.name.contains("Vendor Artist"));
+    assert!(loaded.key.is_some());
+    let chosen = shell
+        .app
+        .tracks
+        .iter()
+        .find(|t| t.track.path == source.to_string_lossy())
+        .unwrap()
+        .track
+        .clone();
+    shell
+        .app
+        .catalog
+        .as_mut()
+        .unwrap()
+        .create_playlist_with_tracks(
+            "Own",
+            &[oxidj_library::PlaylistTrack::Catalog {
+                id: chosen.id,
+                sha256: chosen.sha256,
+                metadata: Default::default(),
+            }],
+            None,
+        )
+        .unwrap();
+    shell.app.reload();
+    let own = shell.app.catalog.as_ref().unwrap().own_track_ids().unwrap();
+    let position = *own.iter().find(|(_, id)| **id == chosen.id).unwrap().0;
+    shell
+        .app
+        .load_deck_with_position(0, chosen.id.as_u64(), Some(position));
+    assert_eq!(
+        shell.app.decks.decks[0].track.as_ref().unwrap().cues[0].name,
+        "Vendor Cue"
+    );
+    shell.app.reload();
+    assert_eq!(
+        shell.app.decks.decks[0].track.as_ref().unwrap().cues[0].name,
+        "Vendor Cue"
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn imported_playlist_member_keeps_its_own_cues_across_reload() {
+    let (root, db) = catalog_root("vendor-playlist-cues");
+    let source = root.join("audio/tone-a.wav");
+    let mut catalog = Catalog::open(&db).unwrap();
+    for (i, name) in ["one.wav", "two.wav"].iter().enumerate() {
+        let dir = root.join(format!("mount-{i}/Contents"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&source, dir.join(name)).unwrap();
+        catalog.import_audio_directory(&dir).unwrap();
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    let track = |name: &str, cue: &str| LibraryTrack {
+        title: cue.into(),
+        location: format!("/Contents/{name}"),
+        cues: vec![oxidj_library::LibraryCue {
+            hot_cue: Some(1),
+            start_ms: 100,
+            end_ms: None,
+            name: cue.into(),
+            colour: None,
+        }],
+        ..Default::default()
+    };
+    catalog
+        .import_library(&LibrarySnapshot {
+            tracks: vec![track("one.wav", "First"), track("two.wav", "Second")],
+            roots: vec![],
+        })
+        .unwrap();
+    drop(catalog);
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.settle();
+    shell.app.load_imported_member(1, 0);
+    let cue = || {
+        shell.app.decks.decks[0].track.as_ref().unwrap().cues[0]
+            .name
+            .clone()
+    };
+    assert_eq!(cue(), "Second");
+    shell.app.reload();
+    assert_eq!(
+        shell.app.decks.decks[0].track.as_ref().unwrap().cues[0].name,
+        "Second"
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn imported_playlist_row_resolves_identical_mount_copies() {
+    let (root, db) = catalog_root("identical-playlist");
+    let source = root.join("audio/tone-a.wav");
+    for mount in ["mount-a", "mount-b"] {
+        let dir = root.join(mount).join("Contents");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&source, dir.join("song.wav")).unwrap();
+        Catalog::open(&db)
+            .unwrap()
+            .import_audio_directory(dir.to_str().unwrap())
+            .unwrap();
+    }
+    std::fs::remove_file(&source).unwrap();
+    Catalog::open(&db)
+        .unwrap()
+        .import_library(&LibrarySnapshot {
+            tracks: vec![LibraryTrack {
+                title: "Imported song".into(),
+                location: "file://localhost/Contents/song.wav".into(),
+                ..Default::default()
+            }],
+            roots: vec![],
+        })
+        .unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.settle();
+    assert!(
+        shell.app.rows.imported[0].id.is_some(),
+        "identical local copies must resolve to one playlist song"
+    );
+    let missing = root.join("mount-a/Contents/song.wav");
+    std::fs::remove_file(missing).unwrap();
+    shell.app.reload();
+    shell.app.load_imported_member(0, 0);
+    let loaded = shell.app.decks.decks[0]
+        .track
+        .as_ref()
+        .expect("playlist must load the available copy");
+    assert_eq!(loaded.path, root.join("mount-b/Contents/song.wav"));
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn identical_catalog_copies_show_one_song_after_restart() {
+    let (root, db) = catalog_root("identical-copies");
+    let audio = root.join("audio");
+    std::fs::copy(audio.join("tone-a.wav"), audio.join("copy.wav")).unwrap();
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(audio.to_str().unwrap())
+        .unwrap();
+    for _ in 0..2 {
+        let mut shell = Shell::new(&db, 1440.0);
+        shell.settle();
+        assert_eq!(
+            shell.app.rows.catalog.len(),
+            3,
+            "identical copies form one catalog row"
+        );
+        let group = shell
+            .app
+            .track_groups
+            .iter()
+            .find(|g| g.copies.len() == 2)
+            .unwrap();
+        for copy in &group.copies {
+            assert!(
+                shell.app.row_of(copy.track.id.as_u64()).is_some(),
+                "every copy resolves to its song row"
+            );
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 type Node = (Role, Option<String>, Rect);
 
 #[path = "library_interaction_tests.rs"]
@@ -1290,7 +1870,7 @@ fn import_references_queues_new_tracks_and_reloads_waveforms_on_completion() {
 fn decks_bar_truncates_long_names_and_keeps_play_cue_reachable() {
     let (root, _) = catalog_root("decks");
     let long = format!("{}.wav", "very-long-synthetic-track-name-".repeat(5));
-    write_wav(&root.join("audio").join(&long), 0.6);
+    write_wav(&root.join("audio").join(&long), 0.65);
     let db = root.join("catalog.sqlite");
     Catalog::open(&db)
         .unwrap()
@@ -1974,7 +2554,7 @@ fn device_relative_playlist_action_resolves_and_refuses_ambiguous_or_missing() {
     let contents = root.join("Contents");
     std::fs::create_dir_all(&contents).unwrap();
     let audio = contents.join("Lab A.wav");
-    write_wav(&audio, 0.6);
+    write_wav(&audio, 0.62);
     let snapshot = LibrarySnapshot {
         tracks: vec![LibraryTrack {
             title: "device song".into(),
@@ -2032,7 +2612,7 @@ fn device_relative_playlist_action_resolves_and_refuses_ambiguous_or_missing() {
     std::fs::write(&audio, source).unwrap();
     let rival = root.join("other/Contents");
     std::fs::create_dir_all(&rival).unwrap();
-    write_wav(&rival.join("Lab A.wav"), 0.6);
+    write_wav(&rival.join("Lab A.wav"), 0.63);
     shell
         .app
         .catalog

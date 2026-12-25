@@ -996,10 +996,10 @@ impl Catalog {
             std::str::from_utf8(&decoded).map_err(|_| CatalogError::UnavailableLibraryAudio)?;
         let (path, existing) = match self.local_track_for_library_location(location)? {
             tempo_store::LocalMatch::Found(id) => {
-                let track = self
-                    .read_track(id)?
+                let selected = self
+                    .available_group_copy(id, Some(decoded_path))?
                     .ok_or(CatalogError::UnavailableLibraryAudio)?;
-                (track.path, Some(id))
+                (selected.track.path, Some(selected.track.id))
             }
             tempo_store::LocalMatch::Ambiguous => {
                 return Err(CatalogError::UnavailableLibraryAudio);
@@ -1029,12 +1029,18 @@ impl Catalog {
     }
     /// Results are ordered by stable local ID; presentation sorting belongs to callers.
     pub fn list_track_details(&self) -> Result<Vec<TrackDetails>, CatalogError> {
+        self.track_details_matching(None)
+    }
+
+    fn track_details_matching(&self, id: Option<i64>) -> Result<Vec<TrackDetails>, CatalogError> {
         let mut statement = self.connection.prepare(
             "SELECT t.id,t.path,t.sha256,t.byte_length,f.duration_seconds,f.sample_rate,\
              f.channels,f.bit_depth FROM tracks t \
-             LEFT JOIN audio_facts f ON f.track_id=t.id ORDER BY t.id",
+             LEFT JOIN audio_facts f ON f.track_id=t.id \
+             WHERE ?1 IS NULL OR (t.sha256=(SELECT sha256 FROM tracks WHERE id=?1) \
+             AND t.byte_length=(SELECT byte_length FROM tracks WHERE id=?1)) ORDER BY t.id",
         )?;
-        let rows = statement.query_map([], |row| {
+        let rows = statement.query_map([id], |row| {
             let id: i64 = row.get(0)?;
             let digest: Vec<u8> = row.get(2)?;
             let byte_length: i64 = row.get(3)?;
@@ -1080,6 +1086,145 @@ impl Catalog {
             });
         }
         Ok(tracks)
+    }
+
+    /// Snapshot conflicts for every catalog group, keyed by each member ID.
+    pub fn preparation_conflicts(
+        &self,
+    ) -> Result<std::collections::HashMap<oxidj_core::TrackId, PreparationConflicts>, CatalogError>
+    {
+        self.preparation_conflicts_matching(None)
+    }
+
+    /// Snapshot conflicts for only the identical-content group containing `id`.
+    pub fn preparation_conflicts_for_track(
+        &self,
+        id: oxidj_core::TrackId,
+    ) -> Result<std::collections::HashMap<oxidj_core::TrackId, PreparationConflicts>, CatalogError>
+    {
+        let key = i64::try_from(id.as_u64())
+            .map_err(|_| CatalogError::InvalidRecord("track ID exceeds SQLite range"))?;
+        self.preparation_conflicts_matching(Some(key))
+    }
+
+    fn preparation_conflicts_matching(
+        &self,
+        id: Option<i64>,
+    ) -> Result<std::collections::HashMap<oxidj_core::TrackId, PreparationConflicts>, CatalogError>
+    {
+        type CopyPreparation = (oxidj_core::TrackId, Vec<(u8, u32)>, Option<f64>);
+        let mut stmt = self.connection.prepare(
+            "SELECT t.id,t.sha256,t.byte_length,h.slot,h.position_ms,c.beat_one_ms \
+             FROM tracks t LEFT JOIN track_hot_cues h ON h.track_id=t.id AND h.source_sha256=t.sha256 \
+             LEFT JOIN track_grid_corrections c ON c.track_id=t.id AND c.source_sha256=t.sha256 \
+             WHERE ?1 IS NULL OR (t.sha256=(SELECT sha256 FROM tracks WHERE id=?1) \
+             AND t.byte_length=(SELECT byte_length FROM tracks WHERE id=?1)) \
+             ORDER BY t.id,h.slot"
+        )?;
+        let mut rows = stmt.query([id])?;
+        let mut groups: std::collections::HashMap<(Vec<u8>, i64), Vec<CopyPreparation>> =
+            Default::default();
+        while let Some(row) = rows.next()? {
+            let raw_id: i64 = row.get(0)?;
+            let id = oxidj_core::TrackId::new(
+                u64::try_from(raw_id).map_err(|_| rusqlite::Error::InvalidQuery)?,
+            )
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let key = (row.get(1)?, row.get(2)?);
+            let entries = groups.entry(key).or_default();
+            if entries.last().is_none_or(|entry| entry.0 != id) {
+                entries.push((id, Vec::new(), row.get(5)?));
+            }
+            if let Some(slot) = row.get::<_, Option<u8>>(3)? {
+                entries
+                    .last_mut()
+                    .expect("entry just inserted")
+                    .1
+                    .push((slot, row.get(4)?));
+            }
+        }
+        let mut result = std::collections::HashMap::new();
+        for entries in groups.into_values() {
+            let cues: Vec<_> = entries.iter().filter(|entry| !entry.1.is_empty()).collect();
+            let corrections: Vec<_> = entries.iter().filter(|entry| entry.2.is_some()).collect();
+            let conflict = PreparationConflicts {
+                cue_holders: if cues
+                    .first()
+                    .is_some_and(|first| cues.iter().any(|entry| entry.1 != first.1))
+                {
+                    cues.iter().map(|entry| entry.0).collect()
+                } else {
+                    Vec::new()
+                },
+                correction_holders: if corrections
+                    .first()
+                    .is_some_and(|first| corrections.iter().any(|entry| entry.2 != first.2))
+                {
+                    corrections.iter().map(|entry| entry.0).collect()
+                } else {
+                    Vec::new()
+                },
+            };
+            if !conflict.cue_holders.is_empty() || !conflict.correction_holders.is_empty() {
+                for entry in entries {
+                    result.insert(entry.0, conflict.clone());
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    fn available_group_copy(
+        &self,
+        id: oxidj_core::TrackId,
+        exact: Option<&str>,
+    ) -> Result<Option<TrackDetails>, CatalogError> {
+        let Some(group) = self.track_group(id)? else {
+            return Ok(None);
+        };
+        let key = i64::try_from(id.as_u64())
+            .map_err(|_| CatalogError::InvalidRecord("track ID exceeds SQLite range"))?;
+        let conflict = self
+            .preparation_conflicts_matching(Some(key))?
+            .remove(&id)
+            .unwrap_or_default();
+        let holders: Vec<_> = conflict
+            .cue_holders
+            .into_iter()
+            .chain(conflict.correction_holders)
+            .collect();
+        Ok(group
+            .choose_copy(
+                exact,
+                |copy| std::fs::File::open(&copy.track.path).is_ok(),
+                &holders,
+            )
+            .cloned())
+    }
+
+    /// Retrieve a single identical-content group for a catalog reference.
+    pub fn track_group(&self, id: oxidj_core::TrackId) -> Result<Option<TrackGroup>, CatalogError> {
+        let key = i64::try_from(id.as_u64())
+            .map_err(|_| CatalogError::InvalidRecord("track ID exceeds SQLite range"))?;
+        let copies = self.track_details_matching(Some(key))?;
+        Ok((!copies.is_empty()).then_some(TrackGroup { copies }))
+    }
+
+    /// Build a non-destructive snapshot of identical catalog copies. Callers
+    /// should retain it until their next catalog reload rather than regrouping
+    /// on each UI frame. Groups and copies are ordered by local ID.
+    pub fn list_track_groups(&self) -> Result<Vec<TrackGroup>, CatalogError> {
+        let mut groups: Vec<TrackGroup> = Vec::new();
+        let mut indices = std::collections::HashMap::new();
+        for item in self.list_track_details()? {
+            let key = (item.track.sha256, item.track.byte_length);
+            let index = *indices.entry(key).or_insert_with(|| {
+                groups.push(TrackGroup { copies: Vec::new() });
+                groups.len() - 1
+            });
+            groups[index].copies.push(item);
+        }
+        Ok(groups)
     }
 
     /// Insert a reference with transactional operation-ID replay protection.
@@ -1964,6 +2109,60 @@ pub struct TrackDetails {
     pub availability: TrackAvailability,
 }
 
+/// Conflict information for one identical-content group at reload time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PreparationConflicts {
+    pub cue_holders: Vec<oxidj_core::TrackId>,
+    pub correction_holders: Vec<oxidj_core::TrackId>,
+}
+
+/// Identical catalog references in stable ID order; no records are merged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackGroup {
+    pub copies: Vec<TrackDetails>,
+}
+
+impl TrackGroup {
+    /// Choose a playable copy without accessing the filesystem.
+    pub fn choose_copy<F>(
+        &self,
+        exact_path: Option<&str>,
+        available: F,
+        conflict_holders: &[oxidj_core::TrackId],
+    ) -> Option<&TrackDetails>
+    where
+        F: Fn(&TrackDetails) -> bool,
+    {
+        self.copies
+            .iter()
+            .find(|copy| exact_path == Some(copy.track.path.as_str()) && available(copy))
+            .or_else(|| {
+                self.copies
+                    .iter()
+                    .find(|copy| conflict_holders.contains(&copy.track.id) && available(copy))
+            })
+            .or_else(|| self.copies.iter().find(|copy| available(copy)))
+    }
+
+    /// A song is available when at least one of its references is present.
+    pub fn availability(&self) -> TrackAvailability {
+        if self
+            .copies
+            .iter()
+            .any(|copy| copy.availability == TrackAvailability::Available)
+        {
+            TrackAvailability::Available
+        } else {
+            TrackAvailability::Missing
+        }
+    }
+}
+
+/// Decode a local or file-URI library location for exact-path comparison.
+pub fn decoded_library_audio_path(location: &str) -> Option<String> {
+    waveform_store::decoded_path(location).and_then(|bytes| String::from_utf8(bytes).ok())
+}
+
 /// Minimum accepted local catalog record. Digest is the raw 32-byte SHA-256.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrackReference {
@@ -1977,6 +2176,37 @@ pub struct TrackReference {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn group_choose_copy_respects_exact_conflict_and_availability() {
+        let copy = |id, path: &str| TrackDetails {
+            track: TrackReference {
+                id: oxidj_core::TrackId::new(id).unwrap(),
+                path: path.into(),
+                sha256: [1; 32],
+                byte_length: 1,
+            },
+            duration_seconds: None,
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            availability: TrackAvailability::Available,
+        };
+        let group = TrackGroup {
+            copies: vec![copy(1, "a"), copy(2, "b"), copy(3, "c")],
+        };
+        let holder = [oxidj_core::TrackId::new(2).unwrap()];
+        let cases = [
+            (Some("c"), "", Some(3)),
+            (Some("c"), "c", Some(2)),
+            (None, "b", Some(1)),
+            (None, "abc", None),
+        ];
+        for (exact, missing, expected) in cases {
+            let chosen = group.choose_copy(exact, |c| !missing.contains(&c.track.path), &holder);
+            assert_eq!(chosen.map(|c| c.track.id.as_u64()), expected);
+        }
+    }
 
     fn database_path() -> std::path::PathBuf {
         let nonce = SystemTime::now()
@@ -1993,6 +2223,79 @@ mod tests {
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
         let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
+    }
+
+    #[test]
+    fn conflict_snapshot_compares_complete_current_preparation_per_group() {
+        let path = database_path();
+        let mut db = Catalog::open(&path).unwrap();
+        let a = db.insert_track("a", "/a", [7; 32], 10).unwrap();
+        let b = db.insert_track("b", "/b", [7; 32], 10).unwrap();
+        let c = db.insert_track("c", "/c", [7; 32], 10).unwrap();
+        let d = db.insert_track("d", "/d", [7; 32], 11).unwrap();
+        for (id, value) in [(a.id, 100), (b.id, 200), (d.id, 300)] {
+            db.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,?2,?3)", rusqlite::params![id.as_u64() as i64, value, [7_u8; 32].as_slice()]).unwrap();
+        }
+        db.connection.execute("INSERT INTO track_grid_corrections(track_id,beat_one_ms,source_sha256) VALUES(?1,?2,?3)", rusqlite::params![a.id.as_u64() as i64, 10.0, [7_u8; 32].as_slice()]).unwrap();
+        db.connection.execute("INSERT INTO track_grid_corrections(track_id,beat_one_ms,source_sha256) VALUES(?1,?2,?3)", rusqlite::params![b.id.as_u64() as i64, 20.0, [7_u8; 32].as_slice()]).unwrap();
+        let snapshot = db.preparation_conflicts().unwrap();
+        assert_eq!(snapshot[&c.id].cue_holders, vec![a.id, b.id]);
+        assert_eq!(snapshot[&c.id].correction_holders, vec![a.id, b.id]);
+        assert!(snapshot.get(&d.id).is_none_or(|x| x.cue_holders.is_empty()));
+        drop(db);
+        remove_database(&path);
+    }
+
+    #[test]
+    fn identical_copy_groups_are_ordered_and_survive_reopen() {
+        let root = database_path().with_extension("groups");
+        std::fs::create_dir_all(&root).unwrap();
+        let db_path = root.join("catalog.sqlite");
+        let available = root.join("present.wav");
+        std::fs::write(&available, b"synthetic").unwrap();
+        let missing = root.join("missing.wav");
+        let different_length = root.join("different-length.wav");
+        let different_digest = root.join("different-digest.wav");
+        let mut db = Catalog::open(&db_path).unwrap();
+        for (i, path, digest, length) in [
+            (1, &missing, [1; 32], 9),
+            (2, &different_length, [1; 32], 10),
+            (3, &available, [1; 32], 9),
+            (4, &different_digest, [2; 32], 9),
+        ] {
+            db.insert_track(&format!("op-{i}"), path.to_str().unwrap(), digest, length)
+                .unwrap();
+        }
+        let groups = db.list_track_groups().unwrap();
+        assert_eq!(
+            db.track_group(oxidj_core::TrackId::new(3).unwrap())
+                .unwrap(),
+            Some(groups[0].clone())
+        );
+        assert_eq!(
+            db.track_group(oxidj_core::TrackId::new(99).unwrap())
+                .unwrap(),
+            None
+        );
+        assert_eq!(groups.len(), 3);
+        assert_eq!(
+            groups[0]
+                .copies
+                .iter()
+                .map(|t| t.track.id.as_u64())
+                .collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert_eq!(groups[1].copies[0].track.id.as_u64(), 2);
+        assert_eq!(groups[2].copies[0].track.id.as_u64(), 4);
+        assert_eq!(groups[0].availability(), TrackAvailability::Available);
+        assert_eq!(groups[1].availability(), TrackAvailability::Missing);
+        assert_eq!(db.list_tracks().unwrap().len(), 4);
+        drop(db);
+        let db = Catalog::open(&db_path).unwrap();
+        assert_eq!(db.list_track_groups().unwrap(), groups);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

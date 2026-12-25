@@ -77,6 +77,106 @@ fn bad() -> CatalogError {
     CatalogError::InvalidRecord("stored tempo grid is invalid")
 }
 
+// Resolve the whole cue set, not individual slots. Call inside the same immediate
+// transaction as a write so a concurrent editor cannot change the holder set.
+pub(crate) fn cue_holders(
+    conn: &rusqlite::Connection,
+    key: i64,
+    source: &[u8; 32],
+) -> Result<Vec<i64>, CatalogError> {
+    let mut statement = conn.prepare("SELECT t.id FROM tracks t WHERE t.sha256=?2 AND t.byte_length=(SELECT byte_length FROM tracks WHERE id=?1 AND sha256=?2) ORDER BY t.id")?;
+    let ids = statement
+        .query_map(rusqlite::params![key, source.as_slice()], |r| {
+            r.get::<_, i64>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut holders = Vec::new();
+    for id in &ids {
+        let mut stmt = conn.prepare("SELECT slot,position_ms FROM track_hot_cues WHERE track_id=?1 AND source_sha256=?2 ORDER BY slot")?;
+        let cues = stmt
+            .query_map(rusqlite::params![id, source.as_slice()], |r| {
+                Ok((r.get::<_, u8>(0)?, r.get::<_, u32>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if !cues.is_empty() {
+            holders.push((*id, cues));
+        }
+    }
+    if holders.is_empty() {
+        return Ok(vec![ids[0]]);
+    }
+    if holders.iter().all(|(_, cues)| *cues == holders[0].1) {
+        return Ok(holders.into_iter().map(|(id, _)| id).collect());
+    }
+    Ok(vec![
+        holders
+            .iter()
+            .find(|(id, _)| *id == key)
+            .unwrap_or(&holders[0])
+            .0,
+    ])
+}
+
+pub(crate) fn correction_holders(
+    conn: &rusqlite::Connection,
+    key: i64,
+    source: &[u8; 32],
+    for_write: bool,
+) -> Result<Vec<i64>, CatalogError> {
+    let mut stmt = conn.prepare("SELECT t.id,c.beat_one_ms FROM tracks t LEFT JOIN track_grid_corrections c ON c.track_id=t.id AND c.source_sha256=?2 WHERE t.sha256=?2 AND t.byte_length=(SELECT byte_length FROM tracks WHERE id=?1 AND sha256=?2) ORDER BY t.id")?;
+    let rows = stmt
+        .query_map(rusqlite::params![key, source.as_slice()], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<f64>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let holders: Vec<_> = rows
+        .iter()
+        .filter_map(|(id, v)| v.map(|value| (*id, value)))
+        .collect();
+    if holders.is_empty() {
+        if for_write {
+            let owner = conn.query_row("SELECT t.id FROM tracks t WHERE t.sha256=?2 AND t.byte_length=(SELECT byte_length FROM tracks WHERE id=?1 AND sha256=?2) AND NOT EXISTS(SELECT 1 FROM track_grid_corrections c WHERE c.track_id=t.id AND c.source_sha256<>?2) ORDER BY t.id LIMIT 1", rusqlite::params![key, source.as_slice()], |r| r.get(0)).optional()?;
+            return Ok(vec![owner.unwrap_or(key)]);
+        }
+        return Ok(rows.first().map(|r| vec![r.0]).unwrap_or_default());
+    }
+    if holders.iter().all(|(_, v)| *v == holders[0].1) {
+        return Ok(holders.iter().map(|(id, _)| *id).collect());
+    }
+    Ok(vec![
+        holders
+            .iter()
+            .find(|(id, _)| *id == key)
+            .unwrap_or(&holders[0])
+            .0,
+    ])
+}
+
+fn cue_write_holders(
+    conn: &rusqlite::Connection,
+    key: i64,
+    slot: u8,
+    source: &[u8; 32],
+) -> Result<Vec<i64>, CatalogError> {
+    let holders = cue_holders(conn, key, source)?;
+    let Some(&first) = holders.first() else {
+        return Ok(holders);
+    };
+    let has_cues: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM track_hot_cues WHERE track_id=?1 AND source_sha256=?2)",
+        rusqlite::params![first, source.as_slice()],
+        |r| r.get(0),
+    )?;
+    if has_cues {
+        return Ok(holders);
+    }
+    let owner = conn.query_row("SELECT t.id FROM tracks t WHERE t.sha256=?2 AND t.byte_length=(SELECT byte_length FROM tracks WHERE id=?1 AND sha256=?2) AND NOT EXISTS(SELECT 1 FROM track_hot_cues c WHERE c.track_id=t.id AND c.slot=?3 AND c.source_sha256<>?2) ORDER BY t.id LIMIT 1", rusqlite::params![key, source.as_slice(), slot], |r| r.get(0)).optional()?.unwrap_or(key);
+    Ok(vec![owner])
+}
+
 impl Catalog {
     /// Save a hot cue for a catalog source and slot (milliseconds).
     pub fn set_hot_cue(
@@ -101,7 +201,9 @@ impl Catalog {
         if !known {
             return Err(CatalogError::InvalidRecord("missing or stale track"));
         }
-        tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256", rusqlite::params![key, slot, position_ms, source.as_slice()])?;
+        for owner in cue_write_holders(&tx, key, slot, &source)? {
+            tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256", rusqlite::params![owner, slot, position_ms, source.as_slice()])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -130,12 +232,15 @@ impl Catalog {
         if !known {
             return Err(CatalogError::InvalidRecord("missing or stale track"));
         }
+        let holders = cue_write_holders(&tx, key, slot, &source)?;
         let existing = tx.query_row(
             "SELECT position_ms FROM track_hot_cues WHERE track_id=?1 AND slot=?2 AND source_sha256=?3",
-            rusqlite::params![key, slot, source.as_slice()], |r| r.get(0),
+            rusqlite::params![holders[0], slot, source.as_slice()], |r| r.get(0),
         ).optional()?;
         if existing.is_none() {
-            tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256", rusqlite::params![key, slot, position_ms, source.as_slice()])?;
+            for owner in holders {
+                tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256", rusqlite::params![owner, slot, position_ms, source.as_slice()])?;
+            }
         }
         tx.commit()?;
         Ok(existing)
@@ -147,9 +252,14 @@ impl Catalog {
         id: TrackId,
         source: [u8; 32],
     ) -> Result<[Option<u32>; 8], CatalogError> {
-        let mut stmt = self.connection.prepare("SELECT c.slot,c.position_ms FROM track_hot_cues c JOIN tracks t ON t.id=c.track_id WHERE c.track_id=?1 AND c.source_sha256=?2 AND t.sha256=?2")?;
-        let mut rows = stmt.query(rusqlite::params![track_key(id)?, source.as_slice()])?;
         let mut pads = [None; 8];
+        let tx = self.connection.unchecked_transaction()?;
+        let holders = cue_holders(&tx, track_key(id)?, &source)?;
+        let Some(owner) = holders.first() else {
+            return Ok(pads);
+        };
+        let mut stmt = tx.prepare("SELECT c.slot,c.position_ms FROM track_hot_cues c JOIN tracks t ON t.id=c.track_id WHERE c.track_id=?1 AND c.source_sha256=?2 AND t.sha256=?2")?;
+        let mut rows = stmt.query(rusqlite::params![owner, source.as_slice()])?;
         while let Some(row) = rows.next()? {
             let slot: u8 = row.get(0)?;
             if !(1..=8).contains(&slot) {
@@ -170,7 +280,7 @@ impl Catalog {
         if !(1..=8).contains(&slot) {
             return Err(CatalogError::InvalidRecord("invalid hot cue slot"));
         }
-        Ok(self.connection.query_row("SELECT c.position_ms FROM track_hot_cues c JOIN tracks t ON t.id=c.track_id WHERE c.track_id=?1 AND c.slot=?2 AND c.source_sha256=?3 AND t.sha256=?3", rusqlite::params![track_key(id)?, slot, source.as_slice()], |r| r.get(0)).optional()?)
+        Ok(self.hot_cues(id, source)?[usize::from(slot - 1)])
     }
     /// Remove only a cue belonging to the current source identity.
     pub fn remove_hot_cue(
@@ -186,7 +296,10 @@ impl Catalog {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let count = tx.execute("DELETE FROM track_hot_cues WHERE track_id=?1 AND slot=?2 AND source_sha256=?3 AND EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND sha256=?3)", rusqlite::params![key, slot, source.as_slice()])?;
+        let mut count = 0;
+        for owner in cue_holders(&tx, key, &source)? {
+            count += tx.execute("DELETE FROM track_hot_cues WHERE track_id=?1 AND slot=?2 AND source_sha256=?3 AND EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND sha256=?3)", rusqlite::params![owner, slot, source.as_slice()])?;
+        }
         tx.commit()?;
         Ok(count != 0)
     }
@@ -206,7 +319,7 @@ impl Catalog {
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let row: Option<(i64, f64, String, Vec<u8>)> = tx.query_row(
-            "SELECT g.bpm_hundredths,g.confidence,g.algorithm,g.beats FROM track_tempo_grids g JOIN tracks t ON t.id=g.track_id WHERE g.track_id=?1 AND g.source_sha256=?2 AND t.sha256=?2",
+            "SELECT g.bpm_hundredths,g.confidence,g.algorithm,g.beats FROM tracks requested JOIN tracks t ON t.sha256=requested.sha256 AND t.byte_length=requested.byte_length JOIN track_tempo_grids g ON g.track_id=t.id AND g.source_sha256=requested.sha256 WHERE requested.id=?1 AND requested.sha256=?2 ORDER BY (t.id=?1) DESC,t.id LIMIT 1",
             rusqlite::params![key, source.as_slice()],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         ).optional()?;
@@ -229,7 +342,9 @@ impl Catalog {
                 "computed grid has no steady fit",
             ));
         }
-        tx.execute("INSERT INTO track_grid_corrections(track_id,source_sha256,beat_one_ms) VALUES(?1,?2,?3) ON CONFLICT(track_id) DO UPDATE SET source_sha256=excluded.source_sha256,beat_one_ms=excluded.beat_one_ms", rusqlite::params![key, source.as_slice(), time])?;
+        for owner in correction_holders(&tx, key, &source, true)? {
+            tx.execute("INSERT INTO track_grid_corrections(track_id,source_sha256,beat_one_ms) VALUES(?1,?2,?3) ON CONFLICT(track_id) DO UPDATE SET source_sha256=excluded.source_sha256,beat_one_ms=excluded.beat_one_ms", rusqlite::params![owner, source.as_slice(), time])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -240,7 +355,15 @@ impl Catalog {
         id: TrackId,
         source: [u8; 32],
     ) -> Result<Option<f64>, CatalogError> {
-        Ok(self.connection.query_row("SELECT c.beat_one_ms FROM track_grid_corrections c JOIN tracks t ON t.id=c.track_id JOIN track_tempo_grids g ON g.track_id=c.track_id WHERE c.track_id=?1 AND c.source_sha256=?2 AND t.sha256=?2 AND g.source_sha256=?2", rusqlite::params![track_key(id)?, source.as_slice()], |r| r.get(0)).optional()?)
+        let key = track_key(id)?;
+        let tx = self.connection.unchecked_transaction()?;
+        let Some(owner) = correction_holders(&tx, key, &source, false)?
+            .first()
+            .copied()
+        else {
+            return Ok(None);
+        };
+        Ok(tx.query_row("SELECT c.beat_one_ms FROM track_grid_corrections c JOIN tracks t ON t.id=?1 WHERE c.track_id=?2 AND c.source_sha256=?3 AND t.sha256=?3 AND EXISTS(SELECT 1 FROM tracks peer JOIN track_tempo_grids g ON g.track_id=peer.id AND g.source_sha256=t.sha256 WHERE peer.sha256=t.sha256 AND peer.byte_length=t.byte_length)", rusqlite::params![key, owner, source.as_slice()], |r| r.get(0)).optional()?)
     }
 
     /// Delete the correction for a source identity.
@@ -252,7 +375,10 @@ impl Catalog {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let count = tx.execute("DELETE FROM track_grid_corrections WHERE track_id=?1 AND source_sha256=?2 AND EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND sha256=?2)", rusqlite::params![track_key(id)?, source.as_slice()])?;
+        let mut count = 0;
+        for owner in correction_holders(&tx, track_key(id)?, &source, false)? {
+            count += tx.execute("DELETE FROM track_grid_corrections WHERE track_id=?1 AND source_sha256=?2 AND EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND sha256=?2)", rusqlite::params![owner, source.as_slice()])?;
+        }
         tx.commit()?;
         Ok(count != 0)
     }
@@ -340,17 +466,12 @@ impl Catalog {
     ///
     /// 1. Exact: a local track whose path equals the location's (percent-decoded)
     ///    path. Its grid always wins, even at low confidence. If it has no grid
-    ///    and the decoded path starts with `/Contents/`, a single strictly longer
-    ///    suffix reference may supply one only when both recorded SHA-256 digests
-    ///    and byte lengths agree and the grid's source digest agrees as well.
-    ///    Count suffix candidates before checking their identities; multiple
-    ///    candidates or a nested library rival are ambiguous. This is an
-    ///    export lookup only, reads no audio and does not change catalog identity.
-    /// 2. Device-relative: when the decoded path starts with `/Contents/`, the
-    ///    local tracks whose path ends with it (a component-boundary suffix,
-    ///    case-sensitive bytes). Zero → [`LibraryComputedGrid::NoMatch`]; more
-    ///    than one, or a match that also ends with a *different* library
-    ///    `/Contents/` path (nested suffixes) → [`LibraryComputedGrid::Ambiguous`].
+    ///    and the decoded path starts with `/Contents/`, suffix references may
+    ///    supply one when their recorded SHA-256 digests and byte lengths agree.
+    ///    Different identities or a nested library rival remain ambiguous.
+    /// 2. Device-relative: when the decoded path starts with `/Contents/`, local
+    ///    tracks ending with it resolve when they all have the same identity.
+    ///    Different identities or nested library rivals remain ambiguous.
     ///
     /// Any other location form is [`LibraryComputedGrid::NoMatch`].
     pub fn computed_beat_grid_for_library_location(
@@ -359,15 +480,42 @@ impl Catalog {
     ) -> Result<LibraryComputedGrid, CatalogError> {
         Ok(match self.local_track_for_library_location(location)? {
             LocalMatch::Found(id) => match self.computed_beat_grid(id)? {
-                Some(stored) => LibraryComputedGrid::Found(stored),
-                None if self.own_track_for_location(location)?.is_some() => {
-                    LibraryComputedGrid::NotAnalyzed
+                Some(stored)
+                    if self
+                        .read_track(id)?
+                        .is_some_and(|track| track.sha256 == stored.source_sha256) =>
+                {
+                    LibraryComputedGrid::Found(stored)
                 }
-                None => self.same_identity_suffix_grid(location, id)?,
+                _ => {
+                    let suffix = if self.own_track_for_location(location)?.is_some() {
+                        LibraryComputedGrid::NotAnalyzed
+                    } else {
+                        self.same_identity_suffix_grid(location, id)?
+                    };
+                    match suffix {
+                        LibraryComputedGrid::NotAnalyzed => self
+                            .song_computed_beat_grid(id)?
+                            .map_or(LibraryComputedGrid::NotAnalyzed, LibraryComputedGrid::Found),
+                        other => other,
+                    }
+                }
             },
             LocalMatch::NoMatch => LibraryComputedGrid::NoMatch,
             LocalMatch::Ambiguous => LibraryComputedGrid::Ambiguous,
         })
+    }
+
+    /// Resolve the correction using the matched copy, not a peer supplying its grid.
+    pub fn grid_correction_for_library_location(
+        &self,
+        location: &str,
+        source: [u8; 32],
+    ) -> Result<Option<f64>, CatalogError> {
+        match self.local_track_for_library_location(location)? {
+            LocalMatch::Found(id) => self.grid_correction(id, source),
+            LocalMatch::NoMatch | LocalMatch::Ambiguous => Ok(None),
+        }
     }
 
     // Export-only: do not change catalog identity or audio resolution.
@@ -422,13 +570,13 @@ impl Catalog {
             .iter()
             .filter(|(_, path)| path.len() > wanted.len() && path.as_bytes().ends_with(&wanted))
             .collect();
-        let candidate = match candidates.as_slice() {
-            [] => return Ok(LocalMatch::NoMatch),
-            [one] => *one,
-            _ => return Ok(LocalMatch::Ambiguous),
-        };
-        if self.has_nested_rival(&wanted, &candidate.1)? {
-            return Ok(LocalMatch::Ambiguous);
+        if candidates.is_empty() {
+            return Ok(LocalMatch::NoMatch);
+        }
+        for candidate in &candidates {
+            if self.has_nested_rival(&wanted, &candidate.1)? {
+                return Ok(LocalMatch::Ambiguous);
+            }
         }
         let identity = |id| -> Result<(Vec<u8>, i64), CatalogError> {
             let (digest, length): (Vec<u8>, i64) = self.connection.query_row(
@@ -442,11 +590,17 @@ impl Catalog {
             Ok((digest, length))
         };
         let exact = identity(exact_key)?;
-        let donor = identity(candidate.0)?;
+        let donor = identity(candidates[0].0)?;
+        for candidate in &candidates[1..] {
+            if identity(candidate.0)? != donor {
+                return Ok(LocalMatch::Ambiguous);
+            }
+        }
         if exact != donor {
             return Ok(LocalMatch::NoMatch);
         }
-        let id = TrackId::new(u64::try_from(candidate.0).map_err(|_| bad())?).map_err(|_| bad())?;
+        let id =
+            TrackId::new(u64::try_from(candidates[0].0).map_err(|_| bad())?).map_err(|_| bad())?;
         Ok(LocalMatch::Found(id))
     }
 
@@ -508,10 +662,15 @@ impl Catalog {
         };
         let mut statement = self
             .connection
-            .prepare("SELECT id, path FROM tracks ORDER BY id")?;
+            .prepare("SELECT id, path, sha256, byte_length FROM tracks ORDER BY id")?;
         let locals = statement
             .query_map([], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let pick = |hits: Vec<i64>| match hits.as_slice() {
@@ -521,21 +680,30 @@ impl Catalog {
         };
         let exact: Vec<i64> = locals
             .iter()
-            .filter(|(_, path)| path.as_bytes() == wanted.as_slice())
-            .map(|(id, _)| *id)
+            .filter(|(_, path, _, _)| path.as_bytes() == wanted.as_slice())
+            .map(|(id, _, _, _)| *id)
             .collect();
         let found = match pick(exact) {
             Some(found) => found,
             None if wanted.starts_with(b"/Contents/") => {
-                let hits: Vec<&(i64, String)> = locals
+                let hits: Vec<_> = locals
                     .iter()
-                    .filter(|(_, path)| path.as_bytes().ends_with(&wanted))
+                    .filter(|(_, path, _, _)| path.as_bytes().ends_with(&wanted))
                     .collect();
-                match hits.as_slice() {
-                    [] => return Ok(LocalMatch::NoMatch),
-                    [(id, path)] => (!self.has_nested_rival(&wanted, path)?).then_some(*id),
-                    _ => None,
+                let Some(first) = hits.first() else {
+                    return Ok(LocalMatch::NoMatch);
+                };
+                let mut same_song = first.2.len() == 32 && first.3 >= 0;
+                for hit in &hits {
+                    if hit.2 != first.2
+                        || hit.3 != first.3
+                        || self.has_nested_rival(&wanted, &hit.1)?
+                    {
+                        same_song = false;
+                        break;
+                    }
                 }
+                same_song.then_some(first.0)
             }
             None => return Ok(LocalMatch::NoMatch),
         };
@@ -544,6 +712,24 @@ impl Catalog {
         };
         let id = TrackId::new(u64::try_from(id).map_err(|_| bad())?).map_err(|_| bad())?;
         Ok(LocalMatch::Found(id))
+    }
+
+    /// Resolve a current computed grid for the song represented by this copy.
+    pub fn song_computed_beat_grid(
+        &self,
+        id: TrackId,
+    ) -> Result<Option<StoredBeatGrid>, CatalogError> {
+        let key = track_key(id)?;
+        let owner: Option<i64> = self.connection.query_row(
+            "SELECT peer.id FROM tracks requested JOIN tracks peer ON peer.sha256=requested.sha256 AND peer.byte_length=requested.byte_length JOIN track_tempo_grids g ON g.track_id=peer.id AND g.source_sha256=requested.sha256 WHERE requested.id=?1 ORDER BY (peer.id=?1) DESC,peer.id LIMIT 1",
+            [key], |r| r.get(0),
+        ).optional()?;
+        match owner {
+            Some(owner) => self.computed_beat_grid(
+                TrackId::new(u64::try_from(owner).map_err(|_| bad())?).map_err(|_| bad())?,
+            ),
+            None => Ok(None),
+        }
     }
 
     /// The computed grid of track `id`; `None` when none is stored. A row with
@@ -745,6 +931,128 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    #[test]
+    fn missing_imported_audio_keeps_its_catalog_path_and_id() {
+        let db_path = db();
+        let missing = db_path.with_extension("missing.wav");
+        let mut catalog = Catalog::open(&db_path).unwrap();
+        let id = catalog
+            .insert_track("missing", missing.to_str().unwrap(), [1; 32], 15)
+            .unwrap()
+            .id;
+        assert_eq!(
+            catalog
+                .library_audio_path(missing.to_str().unwrap())
+                .unwrap(),
+            Some((missing, Some(id)))
+        );
+        drop(catalog);
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn imported_reference_prefers_available_conflicting_holder_without_exact_match() {
+        let db_path = db();
+        let root = db_path.with_extension("holder-copies");
+        let mut catalog = Catalog::open(&db_path).unwrap();
+        let mut ids = Vec::new();
+        for name in ["a", "b", "c"] {
+            let dir = root.join(name).join("Contents");
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("song.wav");
+            std::fs::write(&path, b"synthetic audio").unwrap();
+            ids.push(
+                catalog
+                    .insert_track(name, path.to_str().unwrap(), [1; 32], 15)
+                    .unwrap()
+                    .id,
+            );
+        }
+        for (id, value) in [(ids[1], 100), (ids[2], 200)] {
+            catalog.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,?2,?3)", rusqlite::params![track_key(id).unwrap(), value, [1_u8; 32].as_slice()]).unwrap();
+        }
+        assert_eq!(
+            catalog
+                .reference_id_for_library_location("/Contents/song.wav")
+                .unwrap(),
+            Some(ids[1])
+        );
+        assert_eq!(
+            catalog
+                .library_audio_path("/Contents/song.wav")
+                .unwrap()
+                .unwrap()
+                .1,
+            Some(ids[1])
+        );
+        drop(catalog);
+        std::fs::remove_dir_all(root).unwrap();
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn imported_reference_uses_available_identical_copy_when_exact_is_missing() {
+        let db_path = db();
+        let root = db_path.with_extension("copies");
+        std::fs::create_dir_all(&root).unwrap();
+        let a = root.join("a.wav");
+        let b = root.join("b.wav");
+        std::fs::write(&a, b"synthetic audio").unwrap();
+        std::fs::copy(&a, &b).unwrap();
+        let mut catalog = Catalog::open(&db_path).unwrap();
+        let first = catalog
+            .insert_track("a", a.to_str().unwrap(), [1; 32], 15)
+            .unwrap()
+            .id;
+        let second = catalog
+            .insert_track("b", b.to_str().unwrap(), [1; 32], 15)
+            .unwrap()
+            .id;
+        assert_eq!(
+            catalog
+                .reference_id_for_library_location(a.to_str().unwrap())
+                .unwrap(),
+            Some(first)
+        );
+        std::fs::remove_file(&a).unwrap();
+        assert_eq!(
+            catalog
+                .reference_id_for_library_location(a.to_str().unwrap())
+                .unwrap(),
+            Some(second)
+        );
+        drop(catalog);
+        std::fs::remove_dir_all(root).unwrap();
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn identical_suffix_copies_are_one_song_but_different_songs_are_ambiguous() {
+        let path = db();
+        let mut catalog = Catalog::open(&path).unwrap();
+        let a = catalog
+            .insert_track("a", "/a/Contents/song.wav", [1; 32], 10)
+            .unwrap()
+            .id;
+        catalog
+            .insert_track("b", "/b/Contents/song.wav", [1; 32], 10)
+            .unwrap();
+        assert!(
+            matches!(catalog.local_track_for_library_location("/Contents/song.wav").unwrap(), LocalMatch::Found(id) if id == a)
+        );
+        catalog
+            .insert_track("c", "/c/Contents/song.wav", [2; 32], 10)
+            .unwrap();
+        assert!(matches!(
+            catalog
+                .local_track_for_library_location("/Contents/song.wav")
+                .unwrap(),
+            LocalMatch::Ambiguous
+        ));
+        drop(catalog);
+        let _ = std::fs::remove_file(path);
+    }
+
     /// M7 slice 5: library location → local computed grid, the reverse of the
     /// W10 device-relative rule. Unique match only; every refusal is exact.
     #[test]
@@ -752,7 +1060,14 @@ mod tests {
         use crate::{LibrarySnapshot, LibraryTrack};
         let path = db();
         let mut catalog = Catalog::open(&path).unwrap();
-        let mut local = |op: &str, p: &str| catalog.insert_track(op, p, [7; 32], 10).unwrap().id;
+        let mut local = |op: &str, p: &str| {
+            let digest = if op == "2" || op == "4" {
+                [8; 32]
+            } else {
+                [7; 32]
+            };
+            catalog.insert_track(op, p, digest, 10).unwrap().id
+        };
         let song = local("1", "/m/Contents/Art/a b.wav");
         let plain = local("2", "/m/Contents/Art/plain.wav");
         local("3", "/x/Contents/Twin/t.wav");
@@ -819,6 +1134,59 @@ mod tests {
         }
         drop(catalog);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn export_ignores_stale_exact_grid_and_uses_current_identical_copy() {
+        let path = db();
+        let mut catalog = Catalog::open(&path).unwrap();
+        let exact = catalog
+            .insert_track("stale", "/Contents/song.wav", [7; 32], 10)
+            .unwrap();
+        catalog
+            .store_computed_beat_grid(exact.id, [7; 32], BASIS, &grid(100.0))
+            .unwrap();
+        catalog
+            .connection
+            .execute(
+                "UPDATE tracks SET sha256=?1 WHERE id=?2",
+                rusqlite::params![[8_u8; 32].as_slice(), track_key(exact.id).unwrap()],
+            )
+            .unwrap();
+        let peer = catalog
+            .insert_track("peer", "/m/Contents/song.wav", [8; 32], 10)
+            .unwrap();
+        catalog
+            .store_computed_beat_grid(peer.id, [8; 32], BASIS, &grid(128.0))
+            .unwrap();
+        assert!(
+            matches!(catalog.computed_beat_grid_for_library_location("/Contents/song.wav").unwrap(), LibraryComputedGrid::Found(g) if g.grid == grid(128.0))
+        );
+        drop(catalog);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn exact_unanalyzed_copy_can_use_multiple_identical_suffix_donors() {
+        let path = db();
+        let mut catalog = Catalog::open(&path).unwrap();
+        catalog
+            .insert_track("exact", "/Contents/song.wav", [7; 32], 10)
+            .unwrap();
+        let a = catalog
+            .insert_track("a", "/a/Contents/song.wav", [7; 32], 10)
+            .unwrap();
+        catalog
+            .insert_track("b", "/b/Contents/song.wav", [7; 32], 10)
+            .unwrap();
+        catalog
+            .store_computed_beat_grid(a.id, [7; 32], BASIS, &grid(128.0))
+            .unwrap();
+        assert!(
+            matches!(catalog.computed_beat_grid_for_library_location("/Contents/song.wav").unwrap(), LibraryComputedGrid::Found(g) if g.grid == grid(128.0))
+        );
+        drop(catalog);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -1053,6 +1421,112 @@ mod tests {
     }
 
     #[test]
+    fn identical_copy_reads_and_edits_existing_cue_holder_after_restart() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c
+            .insert_track("op-a", "/mount-a/song", [7; 32], 10)
+            .unwrap();
+        let b = c
+            .insert_track("op-b", "/mount-b/song", [7; 32], 10)
+            .unwrap();
+        c.set_hot_cue(a.id, [7; 32], 1, 123).unwrap();
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(123));
+        c.set_hot_cue(b.id, [7; 32], 2, 456).unwrap();
+        drop(c);
+        let c = Catalog::open(&path).unwrap();
+        assert_eq!(
+            c.hot_cues(a.id, [7; 32]).unwrap()[..2],
+            [Some(123), Some(456)]
+        );
+        assert_eq!(
+            c.hot_cues(b.id, [7; 32]).unwrap()[..2],
+            [Some(123), Some(456)]
+        );
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn cue_holders_preserve_conflicts_and_delete_equal_copies_together() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("a", "/a", [7; 32], 10).unwrap();
+        let b = c.insert_track("b", "/b", [7; 32], 10).unwrap();
+        let other = c.insert_track("c", "/c", [7; 32], 11).unwrap();
+        for (id, value) in [(a.id, 100), (b.id, 200), (other.id, 300)] {
+            c.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,?2,?3)", rusqlite::params![track_key(id).unwrap(), value, [7_u8; 32].as_slice()]).unwrap();
+        }
+        assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), Some(100));
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(200));
+        c.set_hot_cue(b.id, [7; 32], 2, 400).unwrap();
+        assert_eq!(c.hot_cue(a.id, [7; 32], 2).unwrap(), None);
+        assert_eq!(c.hot_cue(other.id, [7; 32], 1).unwrap(), Some(300));
+        c.connection
+            .execute(
+                "DELETE FROM track_hot_cues WHERE track_id=?1 AND slot=2",
+                [track_key(b.id).unwrap()],
+            )
+            .unwrap();
+        c.connection
+            .execute(
+                "UPDATE track_hot_cues SET position_ms=100 WHERE track_id=?1",
+                [track_key(b.id).unwrap()],
+            )
+            .unwrap();
+        assert!(c.remove_hot_cue(a.id, [7; 32], 1).unwrap());
+        drop(c);
+        let c = Catalog::open(&path).unwrap();
+        assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), None);
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), None);
+        assert_eq!(c.hot_cue(other.id, [7; 32], 1).unwrap(), Some(300));
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn cue_write_skips_stale_lowest_owner() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("stale-a", "/stale-a", [7; 32], 10).unwrap();
+        let b = c.insert_track("stale-b", "/stale-b", [7; 32], 10).unwrap();
+        c.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,100,?2)", rusqlite::params![track_key(a.id).unwrap(), [8_u8; 32].as_slice()]).unwrap();
+        c.set_hot_cue(b.id, [7; 32], 1, 200).unwrap();
+        let saved: (u32, Vec<u8>) = c
+            .connection
+            .query_row(
+                "SELECT position_ms,source_sha256 FROM track_hot_cues WHERE track_id=?1 AND slot=1",
+                [track_key(a.id).unwrap()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(saved, (100, vec![8_u8; 32]));
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(200));
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn cue_write_replaces_stale_slot_on_loaded_copy_when_no_safe_owner() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("a", "/a", [7; 32], 10).unwrap();
+        c.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,100,?2)", rusqlite::params![track_key(a.id).unwrap(), [8_u8; 32].as_slice()]).unwrap();
+        c.set_hot_cue(a.id, [7; 32], 1, 200).unwrap();
+        let saved: (u32, Vec<u8>) = c
+            .connection
+            .query_row(
+                "SELECT position_ms,source_sha256 FROM track_hot_cues WHERE track_id=?1 AND slot=1",
+                [track_key(a.id).unwrap()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(saved, (200, vec![7_u8; 32]));
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn saved_hot_cues_are_source_bound_and_support_slot_replacement_and_removal() {
         let path = db();
         let mut c = Catalog::open(&path).unwrap();
@@ -1256,6 +1730,228 @@ mod tests {
             drop(c);
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    #[test]
+    fn competing_duplicate_conditional_inserts_resolve_under_write_lock() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("race-a", "/race-a", [7; 32], 10).unwrap();
+        let b = c.insert_track("race-b", "/race-b", [7; 32], 10).unwrap();
+        drop(c);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let threads: Vec<_> = [(a.id, 100), (b.id, 200)]
+            .into_iter()
+            .map(|(id, value)| {
+                let path = path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let mut db = Catalog::open(path).unwrap();
+                    barrier.wait();
+                    db.set_hot_cue_if_empty(id, [7; 32], 1, value).unwrap()
+                })
+            })
+            .collect();
+        let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|v| v.is_none()).count(), 1);
+        let c = Catalog::open(&path).unwrap();
+        let saved = c.hot_cue(a.id, [7; 32], 1).unwrap().unwrap();
+        assert!(saved == 100 || saved == 200);
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(saved));
+        assert!(results.contains(&Some(saved)));
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn shared_cue_conditional_undo_and_multi_holder_rollback() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("ua", "/ua", [7; 32], 10).unwrap();
+        let b = c.insert_track("ub", "/ub", [7; 32], 10).unwrap();
+        for id in [a.id, b.id] {
+            c.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,100,?2)", rusqlite::params![track_key(id).unwrap(), [7_u8;32].as_slice()]).unwrap();
+        }
+        assert_eq!(
+            c.set_hot_cue_if_empty(b.id, [7; 32], 1, 200).unwrap(),
+            Some(100)
+        );
+        c.connection.execute_batch(&format!("CREATE TRIGGER fail_second BEFORE UPDATE ON track_hot_cues WHEN NEW.track_id={} BEGIN SELECT RAISE(ABORT,'injected'); END;", track_key(b.id).unwrap())).unwrap();
+        assert!(c.set_hot_cue(a.id, [7; 32], 1, 300).is_err());
+        assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), Some(100));
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(100));
+        c.connection
+            .execute_batch("DROP TRIGGER fail_second")
+            .unwrap();
+        assert!(c.remove_hot_cue(b.id, [7; 32], 1).unwrap());
+        assert_eq!(c.set_hot_cue_if_empty(b.id, [7; 32], 1, 100).unwrap(), None);
+        assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), Some(100));
+        c.set_hot_cue(a.id, [7; 32], 1, 400).unwrap();
+        assert_eq!(
+            c.set_hot_cue_if_empty(b.id, [7; 32], 1, 100).unwrap(),
+            Some(400)
+        );
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn correction_conflicts_stale_selection_and_atomic_updates() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("ca", "/ca", [7; 32], 10).unwrap();
+        let b = c.insert_track("cb", "/cb", [7; 32], 10).unwrap();
+        let d = c.insert_track("cd", "/cd", [7; 32], 10).unwrap();
+        let steady = TempoGrid::new(
+            120.0,
+            (0..140).map(|i| 225 + i * 500).collect(),
+            0.9,
+            "test",
+        )
+        .unwrap();
+        for id in [a.id, b.id, d.id] {
+            c.store_computed_beat_grid(id, [7; 32], BASIS, &steady)
+                .unwrap();
+        }
+        c.connection
+            .execute(
+                "INSERT INTO track_grid_corrections VALUES(?1,?2,99)",
+                rusqlite::params![track_key(a.id).unwrap(), [8_u8; 32].as_slice()],
+            )
+            .unwrap();
+        c.set_grid_correction(d.id, [7; 32], 100.0).unwrap();
+        let stale: Vec<u8> = c
+            .connection
+            .query_row(
+                "SELECT source_sha256 FROM track_grid_corrections WHERE track_id=?1",
+                [track_key(a.id).unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stale, vec![8; 32]);
+        c.connection
+            .execute(
+                "INSERT INTO track_grid_corrections VALUES(?1,?2,200)",
+                rusqlite::params![track_key(d.id).unwrap(), [7_u8; 32].as_slice()],
+            )
+            .unwrap();
+        assert_eq!(c.grid_correction(a.id, [7; 32]).unwrap(), Some(100.0));
+        assert_eq!(c.grid_correction(d.id, [7; 32]).unwrap(), Some(200.0));
+        c.set_grid_correction(d.id, [7; 32], 300.0).unwrap();
+        assert_eq!(c.grid_correction(b.id, [7; 32]).unwrap(), Some(100.0));
+        c.connection
+            .execute(
+                "UPDATE track_grid_corrections SET beat_one_ms=100 WHERE track_id=?1",
+                [track_key(d.id).unwrap()],
+            )
+            .unwrap();
+        c.connection.execute_batch(&format!("CREATE TRIGGER fail_grid BEFORE UPDATE ON track_grid_corrections WHEN NEW.track_id={} BEGIN SELECT RAISE(ABORT,'injected'); END;", track_key(d.id).unwrap())).unwrap();
+        assert!(c.set_grid_correction(b.id, [7; 32], 400.0).is_err());
+        assert_eq!(c.grid_correction(b.id, [7; 32]).unwrap(), Some(100.0));
+        c.connection
+            .execute_batch("DROP TRIGGER fail_grid")
+            .unwrap();
+        assert!(c.reset_grid_correction(d.id, [7; 32]).unwrap());
+        assert_eq!(c.grid_correction(b.id, [7; 32]).unwrap(), None);
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn export_grid_for_unanalysed_exact_copy_matches_song_grid() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c
+            .insert_track("export-a", "/other/a.wav", [7; 32], 10)
+            .unwrap();
+        let b = c
+            .insert_track("export-b", "/mount/b.wav", [7; 32], 10)
+            .unwrap();
+        let grid = grid(120.0);
+        c.store_computed_beat_grid(a.id, [7; 32], BASIS, &grid)
+            .unwrap();
+        let shown = c.song_computed_beat_grid(b.id).unwrap().unwrap().grid;
+        assert!(
+            matches!(c.computed_beat_grid_for_library_location("file://localhost/mount/b.wav").unwrap(), LibraryComputedGrid::Found(g) if g.grid == shown)
+        );
+        c.connection
+            .execute(
+                "INSERT INTO track_grid_corrections VALUES(?1,?2,100)",
+                rusqlite::params![track_key(a.id).unwrap(), [7_u8; 32].as_slice()],
+            )
+            .unwrap();
+        c.connection
+            .execute(
+                "INSERT INTO track_grid_corrections VALUES(?1,?2,200)",
+                rusqlite::params![track_key(b.id).unwrap(), [7_u8; 32].as_slice()],
+            )
+            .unwrap();
+        assert_eq!(
+            c.grid_correction_for_library_location("file://localhost/mount/b.wav", [7; 32])
+                .unwrap(),
+            Some(200.0)
+        );
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn unanalyzed_identical_copy_uses_and_changes_grid_correction() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("fa", "/fa", [7; 32], 10).unwrap();
+        let b = c.insert_track("fb", "/fb", [7; 32], 10).unwrap();
+        let steady = TempoGrid::new(
+            120.0,
+            (0..140).map(|i| 225 + i * 500).collect(),
+            0.9,
+            "test",
+        )
+        .unwrap();
+        c.store_computed_beat_grid(a.id, [7; 32], BASIS, &steady)
+            .unwrap();
+        c.set_grid_correction(a.id, [7; 32], 100.0).unwrap();
+        assert_eq!(c.grid_correction(b.id, [7; 32]).unwrap(), Some(100.0));
+        assert_eq!(
+            c.song_computed_beat_grid(b.id).unwrap().unwrap().grid,
+            steady
+        );
+        let own =
+            TempoGrid::new(100.0, (0..140).map(|i| 100 + i * 600).collect(), 0.8, "own").unwrap();
+        c.store_computed_beat_grid(b.id, [7; 32], BASIS, &own)
+            .unwrap();
+        assert_eq!(c.song_computed_beat_grid(b.id).unwrap().unwrap().grid, own);
+        c.set_grid_correction(b.id, [7; 32], 200.0).unwrap();
+        drop(c);
+        let c = Catalog::open(&path).unwrap();
+        assert_eq!(c.grid_correction(a.id, [7; 32]).unwrap(), Some(200.0));
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn identical_copy_reads_and_updates_correction_holder() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("ga", "/ga", [7; 32], 10).unwrap();
+        let b = c.insert_track("gb", "/gb", [7; 32], 10).unwrap();
+        let steady = TempoGrid::new(
+            120.0,
+            (0..140).map(|i| 225 + i * 500).collect(),
+            0.9,
+            "test",
+        )
+        .unwrap();
+        for id in [a.id, b.id] {
+            c.store_computed_beat_grid(id, [7; 32], BASIS, &steady)
+                .unwrap();
+        }
+        c.set_grid_correction(a.id, [7; 32], 100.0).unwrap();
+        assert_eq!(c.grid_correction(b.id, [7; 32]).unwrap(), Some(100.0));
+        c.set_grid_correction(b.id, [7; 32], 200.0).unwrap();
+        assert_eq!(c.grid_correction(a.id, [7; 32]).unwrap(), Some(200.0));
+        drop(c);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

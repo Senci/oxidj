@@ -43,6 +43,11 @@ pub(crate) struct LibraryApp {
     pub(crate) catalog: Result<Catalog, String>,
 
     pub(crate) tracks: Vec<TrackDetails>,
+    /// Snapshot built once per reload; playlists still address individual copies.
+    pub(crate) track_groups: Vec<oxidj_library::TrackGroup>,
+    pub(crate) group_index: std::collections::HashMap<oxidj_core::TrackId, usize>,
+    pub(crate) preparation_conflicts:
+        std::collections::HashMap<oxidj_core::TrackId, oxidj_library::PreparationConflicts>,
     pub(crate) load_error: Option<String>,
     pub(crate) search: String,
     pub(crate) import_root: String,
@@ -322,6 +327,9 @@ impl LibraryApp {
             db_path,
             catalog,
             tracks: vec![],
+            track_groups: vec![],
+            group_index: Default::default(),
+            preparation_conflicts: Default::default(),
             load_error: None,
             search: String::new(),
             import_root: String::new(),
@@ -728,11 +736,18 @@ impl LibraryApp {
             .map(|t| (t.track.id, t.track.sha256))
             .collect();
         self.tracks.clear();
+        self.track_groups.clear();
+        self.group_index.clear();
+        self.preparation_conflicts.clear();
         self.navigation_playlist_guards.clear();
         self.load_error = None;
         self.track_waveform.invalidate();
         match &self.catalog {
             Ok(db) => {
+                match db.preparation_conflicts() {
+                    Ok(conflicts) => self.preparation_conflicts = conflicts,
+                    Err(e) => self.load_error = Some(e.to_string()),
+                }
                 self.imported_navigation = db
                     .guarded_library_navigation()
                     .map(|(nav, guards)| {
@@ -740,8 +755,21 @@ impl LibraryApp {
                         std::sync::Arc::new(nav)
                     })
                     .map_err(|error| error.to_string());
-                match db.list_track_details() {
-                    Ok(rows) => self.tracks = rows,
+                match db.list_track_groups() {
+                    Ok(groups) => {
+                        self.track_groups = groups;
+                        for (index, group) in self.track_groups.iter().enumerate() {
+                            for copy in &group.copies {
+                                self.group_index.insert(copy.track.id, index);
+                            }
+                        }
+                        self.tracks = self
+                            .track_groups
+                            .iter()
+                            .flat_map(|group| group.copies.iter().cloned())
+                            .collect();
+                        self.tracks.sort_by_key(|item| item.track.id);
+                    }
                     Err(e) => self.load_error = Some(e.to_string()),
                 }
             }
@@ -766,6 +794,7 @@ impl LibraryApp {
         self.check_undo();
         self.reload_keys();
         self.rebuild_rows();
+        self.remap_catalog_selection();
         self.refresh_decks();
     }
 
@@ -800,7 +829,7 @@ impl LibraryApp {
                 .ok_or_else(|| "resolved audio reference is unavailable".to_owned())
         })();
         match result {
-            Ok(id) => self.load_deck(deck, id),
+            Ok(id) => self.load_deck_with_position(deck, id, Some(member)),
             Err(error) => self.notice = format!("Playlist load refused: {error}"),
         }
     }
