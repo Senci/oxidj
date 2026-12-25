@@ -39,8 +39,11 @@ replacements in the app. A repeated source with no chosen replacements says
 ## Matching and preservation
 
 Locations decode URI escapes, unify separators and normalize dot components;
-case and device prefixes are retained. Only unique matches on both imported
-sides update. Ambiguity is counted and left alone. All imported metadata, cues,
+case and device prefixes are retained. Songs match by normalized location, only
+if unique among the source songs and unique among the IMPORTED songs of the
+library. Own folder tracks are OxiDJ data: never matched, never changed, never a
+reason to skip an imported song. Ambiguity among imported songs is counted and
+left alone. All imported metadata, cues,
 beats and vendor waveforms are replaced on a matched song, retaining its stored
 position and persistent identity. New songs append in source order at MAX+1,
 not at the count (sparse-position regression). No songs are deleted.

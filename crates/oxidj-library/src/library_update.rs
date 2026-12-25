@@ -849,6 +849,106 @@ mod tests {
     }
 
     #[test]
+    fn update_imported_location_matching_ignores_own_rows_but_not_imported_duplicates() {
+        for duplicate_imported in [false, true] {
+            let mut db = memory_catalog().unwrap();
+            let mut tracks = vec![
+                song("/Contents/A B.mp3", "imported original"),
+                song("file://localhost/Contents/A%20B.mp3", "own original"),
+            ];
+            if duplicate_imported {
+                tracks.push(song("/Contents/./A B.mp3", "second imported original"));
+            }
+            let before = LibrarySnapshot {
+                tracks,
+                roots: vec![LibraryNode::Playlist {
+                    name: "own work".into(),
+                    members: vec![1, 0, 1],
+                }],
+            };
+            db.import_library(&before).unwrap();
+            db.connection
+                .execute_batch(
+                    "INSERT INTO tracks VALUES(1,'/Contents/A B.mp3',zeroblob(32),5);
+                INSERT INTO library_own_tracks VALUES(1,1);
+                INSERT INTO track_hot_cues VALUES(1,1,234,zeroblob(32));
+                INSERT INTO track_grid_corrections VALUES(1,zeroblob(32),123.0);",
+                )
+                .unwrap();
+            let preserved = |db: &Catalog| {
+                [
+                    "tracks",
+                    "library_own_tracks",
+                    "track_hot_cues",
+                    "track_grid_corrections",
+                    "library_track_identity",
+                    "library_node_identity",
+                    "library_nodes",
+                    "library_members",
+                ]
+                .iter()
+                .map(|table| {
+                    let mut query = db
+                        .connection
+                        .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+                        .unwrap();
+                    let columns = query.column_count();
+                    query
+                        .query_map([], |row| {
+                            (0..columns)
+                                .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                                .collect::<Result<Vec<_>, _>>()
+                        })
+                        .unwrap()
+                        .collect::<Result<Vec<_>, _>>()
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+            };
+            let local_before = preserved(&db);
+            let source = LibrarySnapshot {
+                tracks: vec![song("/Contents/A B.mp3", "rekordbox changed")],
+                roots: vec![],
+            };
+            let review = db.review_library_update(&source).unwrap();
+            assert_eq!(review.counts.new_tracks, 0);
+            assert_eq!(
+                review.counts.changed_tracks,
+                usize::from(!duplicate_imported)
+            );
+            assert_eq!(
+                review.counts.ambiguous_tracks,
+                usize::from(duplicate_imported)
+            );
+            assert_eq!(db.library_snapshot().unwrap(), before);
+            let applied = db
+                .apply_library_update(&review, &[], || {
+                    assert!(!duplicate_imported, "ambiguous no-op must not copy");
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(applied, !duplicate_imported);
+            let mut expected = before;
+            if !duplicate_imported {
+                expected.tracks[0] = source.tracks[0].clone();
+            }
+            assert_eq!(db.library_snapshot().unwrap(), expected);
+            assert_eq!(preserved(&db), local_before);
+            let again = db.review_library_update(&source).unwrap();
+            assert_eq!(
+                (again.counts.new_tracks, again.counts.changed_tracks),
+                (0, 0)
+            );
+            assert!(
+                !db.apply_library_update(&again, &[], || panic!("nothing to update must not copy"))
+                    .unwrap()
+            );
+            assert_eq!(db.library_snapshot().unwrap(), expected);
+            assert_eq!(preserved(&db), local_before);
+        }
+    }
+
+    #[test]
     fn update_scale_1331_tracks_uses_indexed_child_deletes() {
         let root = std::env::temp_dir().join(format!("oxidj-update-scale-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
