@@ -206,6 +206,7 @@ pub(crate) struct LibraryApp {
     /// Further selected tracks of the add or create dialog.
     pub(crate) playlist_extra: Vec<oxidj_library::PlaylistTrack>,
     pub(crate) undo: Option<crate::playlists::Undo>,
+    pub(crate) tree_ui: crate::playlist_tree_ui::TreeUi,
     /// The open dialog has not been painted yet.
     pub(crate) dialog_fresh: bool,
     pub(crate) dialog_error: Option<String>,
@@ -492,6 +493,7 @@ impl LibraryApp {
             catalog_remove_pending: None,
             playlist_extra: vec![],
             undo: None,
+            tree_ui: Default::default(),
             dialog_fresh: false,
             dialog_error: None,
             show_shortcuts: false,
@@ -748,6 +750,7 @@ impl LibraryApp {
         self.group_index.clear();
         self.preparation_conflicts.clear();
         self.navigation_playlist_guards.clear();
+        self.tree_ui.snapshot = None;
         self.load_error = None;
         self.track_waveform.invalidate();
         match &self.catalog {
@@ -757,8 +760,9 @@ impl LibraryApp {
                     Err(e) => self.load_error = Some(e.to_string()),
                 }
                 self.imported_navigation = db
-                    .guarded_library_navigation()
-                    .map(|(nav, guards)| {
+                    .guarded_playlist_tree_navigation()
+                    .map(|((nav, guards), tree)| {
+                        self.tree_ui.snapshot = Some(tree);
                         self.navigation_playlist_guards = guards;
                         std::sync::Arc::new(nav)
                     })

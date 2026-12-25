@@ -648,6 +648,8 @@ type Node = (Role, Option<String>, Rect);
 mod library_interaction_tests;
 #[path = "pdb_import_tests.rs"]
 mod pdb_import_tests;
+#[path = "playlist_tree_tests.rs"]
+mod playlist_tree_tests;
 
 /// The file columns the library showed before v28, in their old order. They
 /// are optional now; the gestures under test are the same for every column.

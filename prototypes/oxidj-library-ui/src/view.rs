@@ -1160,7 +1160,22 @@ impl LibraryApp {
             }
         }
         ui.add_space(8.0);
-        SectionHeading { title: "Playlists" }.show(ui, tokens);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let add = crate::components::tool_button(
+                    ui,
+                    tokens,
+                    Icon::Plus,
+                    None,
+                    "New playlist folder",
+                    true,
+                );
+                if add.clicked() {
+                    self.new_playlist_folder();
+                }
+                SectionHeading { title: "Playlists" }.show(ui, tokens);
+            });
+        });
         ui.add_space(4.0);
         self.playlist_tree(ui, tokens);
     }

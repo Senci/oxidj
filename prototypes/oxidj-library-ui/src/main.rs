@@ -28,6 +28,7 @@ mod waveform_analysis;
 #[path = "../../../xtask/tests/f02_playlist_member_insert_oracle.rs"]
 mod f02_playlist_member_insert_oracle;
 mod playlist_ops;
+mod playlist_tree_ui;
 mod playlists;
 mod saved_cues;
 mod settings;

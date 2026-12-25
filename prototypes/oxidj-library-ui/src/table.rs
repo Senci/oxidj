@@ -305,6 +305,13 @@ impl LibraryApp {
     }
 
     /// Selected row keys, always including the primary one.
+    pub(crate) fn tree_selection_context(&mut self, preserve: bool) {
+        if !preserve {
+            self.table.marked.clear();
+        }
+        self.table.marked_in = self.imported_playlist.clone();
+    }
+
     pub(crate) fn selection(&self) -> BTreeSet<u64> {
         let Some(primary) = self.primary() else {
             return BTreeSet::new();

@@ -21,6 +21,14 @@ pub(crate) struct UpdateUi {
     pub gate: Option<std::sync::Arc<std::sync::Barrier>>,
 }
 impl UpdateUi {
+    #[cfg(test)]
+    pub(crate) fn hold_writes_for_test(&mut self) -> std::sync::mpsc::Sender<UpdateResult> {
+        let (tx, rx) = channel();
+        self.applying = true;
+        self.job = Some(rx);
+        tx
+    }
+
     pub(crate) fn write_pause(&self) -> Option<&'static str> {
         (self.applying && self.job.is_some())
             .then_some("Rekordbox update is saving; try again when it finishes")

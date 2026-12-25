@@ -104,7 +104,7 @@ pub struct TreeEdit {
     pub created: Option<i64>,
 }
 
-fn snapshot(c: &Connection) -> Result<TreeSnapshot, CatalogError> {
+pub(crate) fn snapshot(c: &Connection) -> Result<TreeSnapshot, CatalogError> {
     let nodes = c
         .prepare("SELECT id,parent_id,sibling_order,name,is_folder FROM library_nodes ORDER BY id")?
         .query_map([], |r| {
