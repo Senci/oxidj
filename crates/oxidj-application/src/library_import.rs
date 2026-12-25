@@ -204,6 +204,10 @@ pub struct LibraryExportReport {
     pub key_suggestions_not_exported: usize,
     /// Saved cues written, tracks with written cues, imported-slot collisions and conflicting songs.
     pub saved_cues_written: usize,
+    /// Saved loops are counted separately from point cues.
+    pub saved_loops_written: usize,
+    pub saved_loop_tracks: usize,
+    pub saved_loops_held_back: usize,
     pub saved_cue_tracks: usize,
     pub saved_cues_held_back: usize,
     pub saved_cue_conflicts: usize,
@@ -1658,6 +1662,7 @@ pub fn export_library_xml(
         mut saved_cues_held_back,
         mut saved_cue_conflicts,
     ) = (0, 0, 0, 0);
+    let (mut saved_loops_written, mut saved_loop_tracks, mut saved_loops_held_back) = (0, 0, 0);
     let saved = opened
         .effective_hot_cues()
         .map_err(|e| LibraryWorkflowError(e.to_string()))?;
@@ -1691,31 +1696,43 @@ pub fn export_library_xml(
                 .iter()
                 .filter_map(|id| saved.get(id).map(|set| (*id, set)))
                 .min_by_key(|(id, set)| (set.holder != *id, set.holder.as_u64()))
-                .map(|(_, set)| set.cues);
+                .map(|(_, set)| set.cues.clone());
             if let Some(cues) = selected {
                 let mut written = false;
-                for (slot, ms) in cues.into_iter().enumerate() {
-                    if let Some(ms) = ms {
+                let mut loop_written = false;
+                for (slot, cue) in cues.into_iter().enumerate() {
+                    if let Some(cue) = cue {
+                        let is_loop = cue.end_ms.is_some();
                         if track
                             .cues
                             .iter()
                             .any(|cue| cue.hot_cue == Some(slot as u32 + 1))
                         {
-                            saved_cues_held_back += 1;
+                            if is_loop {
+                                saved_loops_held_back += 1;
+                            } else {
+                                saved_cues_held_back += 1;
+                            }
                         } else {
                             track.cues.push(oxidj_library::LibraryCue {
                                 hot_cue: Some(slot as u32 + 1),
-                                start_ms: ms,
-                                end_ms: None,
-                                name: String::new(),
-                                colour: None,
+                                start_ms: cue.start_ms,
+                                end_ms: cue.end_ms,
+                                name: cue.name.unwrap_or_default(),
+                                colour: cue.colour,
                             });
-                            saved_cues_written += 1;
-                            written = true;
+                            if is_loop {
+                                saved_loops_written += 1;
+                                loop_written = true;
+                            } else {
+                                saved_cues_written += 1;
+                                written = true;
+                            }
                         }
                     }
                 }
                 saved_cue_tracks += usize::from(written);
+                saved_loop_tracks += usize::from(loop_written);
             }
         }
         saved_cue_conflicts = conflicting_groups.len();
@@ -1764,6 +1781,9 @@ pub fn export_library_xml(
         export_device_unknown: drive.is_some() && !own_positions.is_empty() && root.is_none(),
         key_suggestions_not_exported,
         saved_cues_written,
+        saved_loops_written,
+        saved_loop_tracks,
+        saved_loops_held_back,
         saved_cue_tracks,
         saved_cues_held_back,
         saved_cue_conflicts,

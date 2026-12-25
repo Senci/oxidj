@@ -151,11 +151,22 @@ pub enum Command {
         deck: usize,
         frame: f64,
     },
+    /// Atomically recall a saved loop: seek to start and activate [start, end),
+    /// preserving play/preview, speed and key lock. Invalid ranges do nothing.
+    RecallLoop {
+        deck: usize,
+        start: f64,
+        end: f64,
+    },
     LoopIn {
         deck: usize,
     },
     /// After IN: close the loop here. On an active loop: exit it.
     LoopOut {
+        deck: usize,
+    },
+    /// Leave an active loop without ever closing a new one; play state is kept.
+    LeaveLoop {
         deck: usize,
     },
     /// Halve (0.5) or double (2.0) the active loop from its start.
@@ -210,8 +221,10 @@ impl Command {
             | Self::CueDown { deck }
             | Self::CueUp { deck }
             | Self::Seek { deck, .. }
+            | Self::RecallLoop { deck, .. }
             | Self::LoopIn { deck }
             | Self::LoopOut { deck }
+            | Self::LeaveLoop { deck }
             | Self::LoopScale { deck, .. }
             | Self::Gain { deck, .. }
             | Self::Speed { deck, .. }
@@ -526,6 +539,22 @@ impl DeckState {
     }
 
     fn apply_command(&mut self, command: Command) {
+        if let Command::RecallLoop { start, end, .. } = command {
+            let minimum = self.min_loop();
+            // Independently converted millisecond endpoints can lose a few
+            // ULPs on subtraction. Allow only rounding noise, capped well below
+            // one sample even for large positions; keep the exact endpoints.
+            let rounding = (4.0 * f64::EPSILON * end.abs().max(minimum)).min(1e-6);
+            if !start.is_finite()
+                || !end.is_finite()
+                || start < 0.0
+                || end <= start
+                || end > self.frames()
+                || end - start < minimum - rounding
+            {
+                return;
+            }
+        }
         // Every jump or start restarts the stretch history; tempo, gain and
         // loop edges at the current position do not.
         if !matches!(
@@ -534,6 +563,7 @@ impl DeckState {
                 | Command::Speed { .. }
                 | Command::LoopIn { .. }
                 | Command::LoopOut { .. }
+                | Command::LeaveLoop { .. }
                 | Command::KeyLock { .. }
         ) {
             self.primed = false;
@@ -629,6 +659,11 @@ impl DeckState {
                     }
                 }
             }
+            Command::RecallLoop { start, end, .. } => {
+                self.pos = start;
+                self.loop_in = Some(start);
+                self.loop_range = Some((start, end));
+            }
             Command::LoopIn { .. } => self.loop_in = Some(self.pos),
             Command::LoopOut { .. } => {
                 if self.loop_range.take().is_some() {
@@ -639,6 +674,11 @@ impl DeckState {
                     && self.pos - start >= self.min_loop()
                 {
                     self.loop_range = Some((start, self.pos));
+                }
+            }
+            Command::LeaveLoop { .. } => {
+                if self.loop_range.take().is_some() {
+                    self.primed = false;
                 }
             }
             Command::LoopScale { factor, .. } => {

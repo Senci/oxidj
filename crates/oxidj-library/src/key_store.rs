@@ -269,7 +269,7 @@ mod tests {
             c.connection
                 .pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))
                 .unwrap(),
-            14
+            crate::SCHEMA_VERSION
         );
         c.connection
             .execute_batch("DROP TABLE track_keys; PRAGMA journal_mode=DELETE")
@@ -282,11 +282,12 @@ mod tests {
                 .unwrap(),
             "delete"
         );
-        c.pragma_update(None, "user_version", 15).unwrap();
+        c.pragma_update(None, "user_version", crate::SCHEMA_VERSION + 1)
+            .unwrap();
         drop(c);
         assert!(matches!(
             Catalog::open(&path),
-            Err(CatalogError::UnsupportedSchema(15))
+            Err(CatalogError::UnsupportedSchema(v)) if v == crate::SCHEMA_VERSION + 1
         ));
         let _ = std::fs::remove_file(path);
     }

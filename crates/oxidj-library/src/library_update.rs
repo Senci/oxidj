@@ -805,14 +805,21 @@ mod tests {
             })
             .unwrap();
         db.apply_library_update(&review, &[], || {
-            let writer = Catalog::open(&file)?;
+            let mut writer = Catalog::open(&file)?;
             writer
                 .connection
                 .busy_timeout(std::time::Duration::from_millis(50))?;
             for i in 1..=6 {
-                writer.connection.execute(
-                    "INSERT INTO track_hot_cues VALUES(1,?1,?2,zeroblob(32))",
-                    rusqlite::params![i, i * 100],
+                writer.set_hot_cue(
+                    crate::TrackId::new(1).unwrap(),
+                    [0; 32],
+                    i,
+                    crate::SavedHotCue {
+                        start_ms: u32::from(i) * 100,
+                        end_ms: Some(u32::from(i) * 100 + 1000),
+                        name: Some("Saved during update".into()),
+                        colour: Some([10, 20, 30]),
+                    },
                 )?;
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
@@ -826,6 +833,22 @@ mod tests {
             .query_row("SELECT count(*) FROM track_hot_cues", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 6);
+        for path in [&file, &root.join("copy.sqlite")] {
+            let saved = Catalog::open_read_only(path).unwrap();
+            for i in 1..=6 {
+                assert_eq!(
+                    saved
+                        .hot_cue(crate::TrackId::new(1).unwrap(), [0; 32], i)
+                        .unwrap(),
+                    Some(crate::SavedHotCue {
+                        start_ms: u32::from(i) * 100,
+                        end_ms: Some(u32::from(i) * 100 + 1000),
+                        name: Some("Saved during update".into()),
+                        colour: Some([10, 20, 30]),
+                    })
+                );
+            }
+        }
         assert_eq!(
             reopened.library_snapshot().unwrap().tracks[0].title,
             "after"
@@ -914,7 +937,7 @@ mod tests {
         db.connection.execute_batch("INSERT INTO tracks VALUES(1,'/own',zeroblob(32),5);
             INSERT INTO library_own_tracks VALUES(1,1);
             INSERT INTO track_grid_corrections VALUES(1,zeroblob(32),123.0);
-            INSERT INTO track_hot_cues VALUES(1,1,234,zeroblob(32));
+            INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,1,234,zeroblob(32));
             INSERT INTO track_waveforms VALUES(1,1,48000,1,1,zeroblob(32),zeroblob(6));
             INSERT INTO track_tempo_grids VALUES(1,1,'test',12000,0.9,48000,1000,60,180,zeroblob(32),zeroblob(8));
             INSERT INTO track_keys VALUES(1,'test',zeroblob(32),1);").unwrap();
@@ -991,7 +1014,7 @@ mod tests {
                 .execute_batch(
                     "INSERT INTO tracks VALUES(1,'/Contents/A B.mp3',zeroblob(32),5);
                 INSERT INTO library_own_tracks VALUES(1,1);
-                INSERT INTO track_hot_cues VALUES(1,1,234,zeroblob(32));
+                INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,1,234,zeroblob(32));
                 INSERT INTO track_grid_corrections VALUES(1,zeroblob(32),123.0);",
                 )
                 .unwrap();
@@ -1223,7 +1246,7 @@ mod tests {
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     let slot = saved % 8 + 1;
                     c.execute(
-                        "INSERT OR REPLACE INTO track_hot_cues VALUES(1,?1,?2,zeroblob(32))",
+                        "INSERT OR REPLACE INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,?1,?2,zeroblob(32))",
                         rusqlite::params![slot, saved * 100],
                     )?;
                     saved += 1;
@@ -1422,7 +1445,7 @@ mod tests {
             })
             .unwrap();
         db.connection.execute_batch("INSERT INTO tracks VALUES(1,'own',zeroblob(32),5);
-            INSERT INTO track_hot_cues VALUES(1,1,234,zeroblob(32));
+            INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,1,234,zeroblob(32));
             INSERT INTO track_grid_corrections VALUES(1,zeroblob(32),123.0);
             INSERT INTO track_keys VALUES(1,'test',zeroblob(32),1);
             INSERT INTO track_tempo_grids VALUES(1,1,'test',12000,0.9,48000,1000,60,180,zeroblob(32),zeroblob(8));").unwrap();

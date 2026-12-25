@@ -532,6 +532,16 @@ pub(crate) fn sync_plan(decks: &[Deck; 2], d: usize, range_pct: f32) -> Result<S
     })
 }
 
+/// Preserve imported pad metadata in the same value as locally saved pads.
+pub(crate) fn saved_pad(cue: &LibraryCue) -> oxidj_library::SavedHotCue {
+    oxidj_library::SavedHotCue {
+        start_ms: cue.start_ms,
+        end_ms: cue.end_ms,
+        name: Some(cue.name.clone()),
+        colour: cue.colour,
+    }
+}
+
 /// A deck-local engine request (converted to source frames on flush).
 enum Op {
     Sync(SyncPlan),
@@ -539,6 +549,8 @@ enum Op {
     CueDown,
     CueUp,
     Seek(f64),
+    RecallLoop(f64, f64),
+    LeaveLoop,
     LoopIn,
     LoopOut,
     LoopScale(f64),
@@ -655,8 +667,10 @@ pub(crate) struct Deck {
     pub(crate) loop_in: Option<f64>,
     /// Active manual loop `[start, end)`.
     pub(crate) loop_range: Option<(f64, f64)>,
+    /// Pad that owns the running loop (scaling never edits its saved value).
+    loop_pad: Option<usize>,
     /// Hot-cue pads (ms), seeded from the imported hot cues.
-    pub(crate) pads: [Option<f64>; PADS],
+    pub(crate) pads: [Option<oxidj_library::SavedHotCue>; PADS],
     pub(crate) saved_cues: crate::saved_cues::DeckCues,
     /// CUE key (Q / P) is held and owes a release.
     pub(crate) cue_held: bool,
@@ -677,9 +691,9 @@ pub(crate) struct Deck {
 impl Deck {
     /// Show `track` and start decoding its audio off the UI thread.
     pub(crate) fn load(&mut self, track: DeckTrack) {
-        let mut pads = [None; PADS];
+        let mut pads = [const { None }; PADS];
         for (n, pad) in pads.iter_mut().enumerate() {
-            *pad = track.hot_cue(n + 1).map(|c| f64::from(c.start_ms));
+            *pad = track.hot_cue(n + 1).map(saved_pad);
         }
         let audio = DeckAudio::Loading(Loading::spawn(track.path.clone()));
         *self = Self {
@@ -696,6 +710,13 @@ impl Deck {
             unload: true,
             ..Self::default()
         };
+    }
+
+    /// Legacy cue-position assertions keep testing times; loop tests compare
+    /// the complete pad value directly.
+    #[cfg(test)]
+    pub(crate) fn pad_ms(&self, slot: usize) -> Option<f64> {
+        self.pads[slot].as_ref().map(|cue| f64::from(cue.start_ms))
     }
 
     /// Audio decoded and handed to the engine: the controls are live.
@@ -763,16 +784,51 @@ impl Deck {
         self.queue(Op::CueUp);
     }
 
-    /// A set pad jumps there; an empty pad stores the current position.
+    /// Empty pads save the active loop or current cue. Loop recall is one
+    /// atomic audio command; cue recall exits a running loop before seeking.
     pub(crate) fn pad(&mut self, index: usize) {
         if !self.ready() || index >= PADS {
             return;
         }
-        match self.pads[index] {
-            Some(ms) => self.seek(ms),
+        match self.pads[index].clone() {
+            Some(cue) => {
+                let start = f64::from(cue.start_ms);
+                if let Some(end) = cue.end_ms {
+                    let end = f64::from(end);
+                    if self.loop_pad == Some(index) && self.loop_range.is_some() {
+                        self.leave_loop();
+                    } else if end <= self.duration() && end - start >= oxidj_audio::MIN_LOOP_MS {
+                        self.queue(Op::RecallLoop(start, end));
+                        self.position_ms = start;
+                        self.loop_in = Some(start);
+                        self.loop_range = Some((start, end));
+                        self.loop_pad = Some(index);
+                    } else {
+                        // Invalid imported ranges still work as jump points.
+                        self.leave_loop();
+                        self.seek(start);
+                    }
+                } else {
+                    // Always queue this, even when the last snapshot has no loop.
+                    self.leave_loop();
+                    self.seek(start);
+                }
+            }
             None => {
-                self.pads[index] = Some(self.position_ms);
-                self.saved_cues.change(index, None, self.pads[index]);
+                let (start, end) = self.loop_range.map_or((self.position_ms, None), |(a, b)| {
+                    (a, Some(b.round() as u32))
+                });
+                self.pads[index] = Some(oxidj_library::SavedHotCue {
+                    start_ms: start.round() as u32,
+                    end_ms: end,
+                    name: None,
+                    colour: None,
+                });
+                self.saved_cues
+                    .change(index, None, self.pads[index].clone());
+                if end.is_some() {
+                    self.loop_pad = Some(index);
+                }
             }
         }
     }
@@ -792,12 +848,21 @@ impl Deck {
         }
     }
 
+    fn leave_loop(&mut self) {
+        self.queue(Op::LeaveLoop);
+        self.loop_pad = None;
+        self.loop_range = None;
+    }
+
     pub(crate) fn loop_in(&mut self) {
+        self.loop_pad = None;
         self.queue(Op::LoopIn);
     }
 
     /// OUT closes a loop after IN; on an active loop it exits the loop.
     pub(crate) fn loop_out(&mut self) {
+        // Keep ownership until the next snapshot: a pad pressed after OUT
+        // must idempotently leave, not re-enter using the stale active range.
         self.queue(Op::LoopOut);
     }
 
@@ -1217,7 +1282,13 @@ impl DeckArea {
                         frame: frame(ms),
                     },
                     Op::LoopIn => Command::LoopIn { deck: d },
+                    Op::RecallLoop(start, end) => Command::RecallLoop {
+                        deck: d,
+                        start: frame(start),
+                        end: frame(end),
+                    },
                     Op::LoopOut => Command::LoopOut { deck: d },
+                    Op::LeaveLoop => Command::LeaveLoop { deck: d },
                     Op::LoopScale(f) => Command::LoopScale { deck: d, factor: f },
                 };
                 self.engine.send(command);
@@ -1653,11 +1724,24 @@ pub(crate) fn cue_label_at(deck: &Deck, window: (f64, f64), rect: Rect, x: f32) 
         }
     };
     for (i, pad) in deck.pads.iter().enumerate() {
-        if let Some(ms) = *pad {
-            consider(ms, format!("Hot cue {} · {}", i + 1, format_clock(ms)));
+        if let Some(cue) = pad {
+            let ms = f64::from(cue.start_ms);
+            if let Some(end) = cue.end_ms {
+                let length = f64::from(end - cue.start_ms) / 1000.0;
+                consider(
+                    ms,
+                    format!("Loop {} · {length:.3} s · {}", i + 1, format_clock(ms)),
+                );
+                consider(
+                    f64::from(end),
+                    format!("Loop {} end · {length:.3} s", i + 1),
+                );
+            } else {
+                consider(ms, format!("Hot cue {} · {}", i + 1, format_clock(ms)));
+            }
         }
     }
-    for cue in &track.cues {
+    for cue in track.cues.iter().filter(|c| c.hot_cue.is_none()) {
         let start = f64::from(cue.start_ms);
         match (cue.hot_cue, cue.end_ms) {
             (_, Some(end)) => {
@@ -1728,7 +1812,11 @@ fn paint_cues(
             );
         }
     };
-    for cue in track.cues.iter().filter(|c| c.end_ms.is_some()) {
+    for cue in track
+        .cues
+        .iter()
+        .filter(|c| c.end_ms.is_some() && c.hot_cue.is_none())
+    {
         let colour = cue
             .hot_cue
             .map_or(memory, |n| pad_colour(n as usize, Some(cue)));
@@ -1738,6 +1826,18 @@ fn paint_cues(
             colour,
             46,
         );
+    }
+    for (index, cue) in deck.pads.iter().enumerate() {
+        if let Some(cue) = cue
+            && let Some(end) = cue.end_ms
+        {
+            bracket(
+                f64::from(cue.start_ms),
+                f64::from(end),
+                pad_colour(index + 1, track.hot_cue(index + 1)),
+                46,
+            );
+        }
     }
     if let Some((a, b)) = deck.loop_range {
         bracket(a, b, label, 40);
@@ -1762,8 +1862,8 @@ fn paint_cues(
         ));
     }
     for (index, pad) in deck.pads.iter().enumerate() {
-        let Some(ms) = *pad else { continue };
-        let x = x_at(ms, window, rect);
+        let Some(cue) = pad else { continue };
+        let x = x_at(f64::from(cue.start_ms), window, rect);
         if x < rect.left() || x > rect.right() {
             continue;
         }
@@ -3142,12 +3242,33 @@ impl LibraryApp {
                 let n = p + 1;
                 let set = deck.pads[p].is_some();
                 let colour = pad_colour(n, deck.track.as_ref().and_then(|t| t.hot_cue(n)));
-                let name = format!(
-                    "Deck {letter} hot cue {n} ({})",
-                    if set { "set" } else { "empty" }
+                let loop_length = deck.pads[p]
+                    .as_ref()
+                    .and_then(|cue| cue.end_ms.map(|end| f64::from(end - cue.start_ms) / 1000.0));
+                let name = loop_length.map_or_else(
+                    || {
+                        format!(
+                            "Deck {letter} hot cue {n} ({})",
+                            if set { "set" } else { "empty" }
+                        )
+                    },
+                    |seconds| format!("Deck {letter} Loop {n} ({seconds:.3} s)"),
                 );
                 let imported = deck.track.as_ref().and_then(|t| t.hot_cue(n)).is_some();
-                let tip = if imported {
+                let loop_tip = loop_length.map(|seconds| {
+                    format!(
+                        "{} Loop · {seconds:.3} s; click to loop, press again to leave{}",
+                        if imported { "Imported" } else { "Saved" },
+                        if imported {
+                            " (read-only)"
+                        } else {
+                            "; Shift-click or right-click to clear"
+                        }
+                    )
+                });
+                let tip = if let Some(tip) = loop_tip.as_deref() {
+                    tip
+                } else if imported {
                     "Imported hot cue (read-only); click to jump"
                 } else if set {
                     "Your hot cue; saved in the background. Click to jump, Shift-click or right-click to clear"
@@ -3156,6 +3277,24 @@ impl LibraryApp {
                 };
                 let response =
                     pad_button(ui, r, n, set, colour, loaded, &name, tokens).on_hover_text(tip);
+                if loop_length.is_some() {
+                    let at = r.right_top() + vec2(-11.0, 4.0);
+                    let ink = crate::theme::ink_on(colour);
+                    ui.painter().add(Shape::line(
+                        vec![
+                            at + vec2(0.0, 3.0),
+                            at,
+                            at + vec2(6.0, 0.0),
+                            at + vec2(6.0, 6.0),
+                            at + vec2(0.0, 6.0),
+                        ],
+                        Stroke::new(1.0, ink),
+                    ));
+                    ui.painter().line_segment(
+                        [at + vec2(0.0, 6.0), at + vec2(2.0, 4.0)],
+                        Stroke::new(1.0, ink),
+                    );
+                }
                 if response.clicked() {
                     if ui.input(|i| i.modifiers.shift) {
                         deck.clear_pad(p);
@@ -3167,9 +3306,18 @@ impl LibraryApp {
                     if ui
                         .add_enabled(
                             loaded && set && !imported,
-                            egui::Button::new(format!("Clear hot cue {n}")),
+                            egui::Button::new(format!(
+                                "Clear {} {n}",
+                                if loop_length.is_some() {
+                                    "loop"
+                                } else {
+                                    "hot cue"
+                                }
+                            )),
                         )
-                        .on_disabled_hover_text(if imported {
+                        .on_disabled_hover_text(if imported && loop_length.is_some() {
+                            "Imported loop (read-only)"
+                        } else if imported {
                             "Imported hot cue (read-only)"
                         } else {
                             "No hot cue to clear"

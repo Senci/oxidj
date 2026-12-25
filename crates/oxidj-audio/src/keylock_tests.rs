@@ -454,6 +454,60 @@ fn key_lock_short_loop_stays_in_range_and_repeats() {
     assert!(render_tracked(&mut r, &e, 0, 512 * 10).0.last().unwrap() > &after);
 }
 
+#[test]
+fn saved_loop_recall_with_keylock_and_sync_keeps_speed_and_audible_range() {
+    for keylock in [false, true] {
+        let (mut e, mut r) = deck_with(sine(RATE, 4.0, 440.0), 0);
+        e.send(Command::Load {
+            deck: 1,
+            id: 2,
+            track: sine(RATE, 4.0, 330.0),
+        });
+        e.send(Command::KeyLock {
+            deck: 0,
+            on: keylock,
+        });
+        e.send(Command::Sync {
+            deck: 0,
+            master: 1,
+            speed: 1.25,
+            beat: 24000.0,
+            anchor: 0.0,
+            master_beat: 24000.0,
+            master_anchor: 0.0,
+        });
+        e.send(Command::RecallLoop {
+            deck: 0,
+            start: 48000.0,
+            end: 48960.0,
+        });
+        let paused = render(&mut r, 513);
+        assert_eq!(e.deck(0).frame, 48000.0);
+        assert!(!e.deck(0).playing);
+        assert!(paused.iter().all(|v| *v == 0.0));
+        assert_eq!(r.decks[0].speed, 1.25);
+        e.send(Command::TogglePlay { deck: 0 });
+        let (pos, out) = render_tracked(&mut r, &e, 0, RATE as usize);
+        assert!(pos.iter().all(|p| (48000.0..48960.0).contains(p)));
+        assert!(out.iter().any(|v| v.abs() > 0.1));
+        e.send(Command::RecallLoop {
+            deck: 0,
+            start: 96000.0,
+            end: 144000.0,
+        });
+        render(&mut r, 513);
+        assert_eq!(e.deck(0).loop_range, Some((96000.0, 144000.0)));
+        assert!(e.deck(0).playing);
+        assert_eq!(r.decks[0].speed, 1.25);
+        assert!((e.deck(0).frame - (96000.0 + 513.0 * 1.25)).abs() < 0.01);
+        e.send(Command::TogglePlay { deck: 0 });
+        render(&mut r, 1);
+        let stopped = e.deck(0).frame;
+        render(&mut r, 513);
+        assert_eq!(e.deck(0).frame, stopped);
+    }
+}
+
 // ----------------------------------------------------------------- sync
 
 /// Deck A (left channel) 120 BPM at 44.1 kHz, deck B (right) 126 BPM at

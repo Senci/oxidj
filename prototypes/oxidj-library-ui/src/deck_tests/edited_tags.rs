@@ -190,7 +190,10 @@ fn edited_tags_exit_discards_batch_but_drains_accepted_cue() {
     );
     let c = Catalog::open(&db).unwrap();
     let peer = track_of(&c, "peer-0.flac").track;
-    assert_eq!(c.hot_cues(peer.id, peer.sha256).unwrap()[4], Some(2000));
+    assert_eq!(
+        c.hot_cues(peer.id, peer.sha256).unwrap()[4],
+        Some(2000.into())
+    );
     for t in peers {
         assert_eq!(c.read_track(t.id).unwrap().unwrap(), t);
     }
@@ -293,8 +296,9 @@ fn edited_tags_deck_load_and_cue_preempt_batch_and_stop_never_drops_deck_load() 
             .as_ref()
             .unwrap()
             .hot_cues(peer.id, peer.sha256)
-            .unwrap()[4];
-        if saved == Some(2000) && h.deck(1).pads[1] == Some(1000.0) {
+            .unwrap()[4]
+            .clone();
+        if saved == Some(2000.into()) && h.deck(1).pad_ms(1) == Some(1000.0) {
             break;
         }
         assert!(
@@ -307,14 +311,14 @@ fn edited_tags_deck_load_and_cue_preempt_batch_and_stop_never_drops_deck_load() 
     }
     let (_, done, total, _) = h.app.progress().unwrap();
     assert!(done < total, "deck request finishes before the batch");
-    assert_eq!(h.deck(1).pads[1], Some(1000.0));
+    assert_eq!(h.deck(1).pad_ms(1), Some(1000.0));
     click_named(&mut h, "Stop");
     // A real deck load queued AFTER Stop must not become a skipped batch item.
     h.select_and_load("peer-0.flac", egui::Key::A);
     rest.release();
     wait_jobs(&mut h);
-    assert_eq!(h.deck(0).pads[1], Some(1000.0));
-    assert_eq!(h.deck(0).pads[4], Some(2000.0));
+    assert_eq!(h.deck(0).pad_ms(1), Some(1000.0));
+    assert_eq!(h.deck(0).pad_ms(4), Some(2000.0));
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -459,7 +463,7 @@ fn edited_tags_other_deck_save_survives_and_batch_stop_is_real_widget() {
             .unwrap()
             .hot_cues(other.id, other.sha256)
             .unwrap()[4],
-        Some(2000)
+        Some(2000.into())
     );
     retag(Path::new(&old.path), "Stop before commit", true);
     retag(&other_path, "Not started", false);
@@ -694,14 +698,17 @@ fn edited_tags_unanalysed_copy_keeps_peer_preparation_after_restart() {
     h.app.load_deck(0, peer.id.as_u64());
     h.wait_audio();
     h.wait_cues();
-    assert_eq!(h.deck(0).pads[3], Some(2000.0));
+    assert_eq!(h.deck(0).pad_ms(3), Some(2000.0));
     retag(&copy, "Retagged peer", true);
     h.tap(egui::Key::F5);
     wait_jobs(&mut h);
     let c = h.app.catalog.as_ref().unwrap();
     let updated = c.read_track(peer.id).unwrap().unwrap();
     assert_ne!(updated.sha256, original.sha256, "{}", h.app.notice);
-    assert_eq!(c.hot_cue(peer.id, updated.sha256, 4).unwrap(), Some(2000));
+    assert_eq!(
+        c.hot_cue(peer.id, updated.sha256, 4).unwrap(),
+        Some(2000.into())
+    );
     assert_eq!(
         c.grid_correction(peer.id, updated.sha256).unwrap(),
         Some(37.0)
@@ -725,7 +732,7 @@ fn edited_tags_unanalysed_copy_keeps_peer_preparation_after_restart() {
     h.app.load_deck(0, peer.id.as_u64());
     h.wait_audio();
     h.wait_cues();
-    assert_eq!(h.deck(0).pads[3], Some(2000.0));
+    assert_eq!(h.deck(0).pad_ms(3), Some(2000.0));
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -754,14 +761,17 @@ fn edited_tags_own_waveform_keeps_peer_preparation_after_restart() {
     h.app.load_deck(0, peer.id.as_u64());
     h.wait_audio();
     h.wait_cues();
-    assert_eq!(h.deck(0).pads[3], Some(2000.0));
+    assert_eq!(h.deck(0).pad_ms(3), Some(2000.0));
     retag(&copy, "Retagged peer", true);
     h.tap(egui::Key::F5);
     wait_jobs(&mut h);
     let c = h.app.catalog.as_ref().unwrap();
     let updated = c.read_track(peer.id).unwrap().unwrap();
     assert_ne!(updated.sha256, original.sha256, "{}", h.app.notice);
-    assert_eq!(c.hot_cue(peer.id, updated.sha256, 4).unwrap(), Some(2000));
+    assert_eq!(
+        c.hot_cue(peer.id, updated.sha256, 4).unwrap(),
+        Some(2000.into())
+    );
     assert_eq!(
         c.grid_correction(peer.id, updated.sha256).unwrap(),
         Some(37.0)
@@ -785,7 +795,7 @@ fn edited_tags_own_waveform_keeps_peer_preparation_after_restart() {
     h.app.load_deck(0, peer.id.as_u64());
     h.wait_audio();
     h.wait_cues();
-    assert_eq!(h.deck(0).pads[3], Some(2000.0));
+    assert_eq!(h.deck(0).pad_ms(3), Some(2000.0));
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -872,7 +882,10 @@ fn edited_tags_encoded_widgets_keep_preparation_and_restart() {
         let c = h.app.catalog.as_ref().unwrap();
         let current = c.read_track(old.id).unwrap().unwrap();
         assert_ne!(current.sha256, old.sha256, "{action}: {}", h.app.notice);
-        assert_eq!(c.hot_cues(old.id, current.sha256).unwrap()[3], Some(2000));
+        assert_eq!(
+            c.hot_cues(old.id, current.sha256).unwrap()[3],
+            Some(2000.into())
+        );
         assert_eq!(
             c.grid_correction(old.id, current.sha256).unwrap(),
             Some(37.0)
@@ -892,7 +905,7 @@ fn edited_tags_encoded_widgets_keep_preparation_and_restart() {
             .create_guarded_playlist("Still editable", &guard, None)
             .unwrap();
         assert!(!h.app.unanalyzed().contains(&old.id.as_u64()));
-        assert_eq!(h.deck(0).pads[3], Some(2000.0));
+        assert_eq!(h.deck(0).pad_ms(3), Some(2000.0));
         // Add artwork and enlarge ID3; this is also a same-waveform edit.
         retag(Path::new(&old.path), "Cover title", true);
         assert_eq!(
@@ -926,7 +939,7 @@ fn edited_tags_encoded_widgets_keep_preparation_and_restart() {
         restarted.app.select_playlist(vec![0]);
         restarted.select_and_load(&format!("prepared.{ext}"), egui::Key::A);
         restarted.wait_cues();
-        assert_eq!(restarted.deck(0).pads[3], Some(2000.0));
+        assert_eq!(restarted.deck(0).pad_ms(3), Some(2000.0));
         assert_eq!(restarted.app.rows.catalog[0].title, "Cover title");
         assert!(!restarted.app.unanalyzed().contains(&old.id.as_u64()));
         drop(restarted);
@@ -968,7 +981,7 @@ fn edited_tags_different_audio_and_missing_waveform_refuse_real_widgets() {
                 .unwrap(),
             old
         );
-        assert_eq!(h.deck(0).pads[3], None);
+        assert_eq!(h.deck(0).pad_ms(3), None);
         assert!(
             h.app.notice.contains(if missing {
                 "never analysed"
@@ -1050,7 +1063,7 @@ fn edited_tags_analyze_replacement_never_rebinds_loaded_audio_cues() {
             .unwrap()
             .hot_cues(old.id, current.sha256)
             .unwrap()[6],
-        Some(3500)
+        Some(3500.into())
     );
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
@@ -1080,7 +1093,7 @@ fn edited_tags_stale_list_load_does_not_alias_other_loaded_buffer() {
         h.deck(1).track.as_ref().unwrap().source_sha256,
         current.sha256
     );
-    assert_eq!(h.deck(1).pads[3], Some(2000.0));
+    assert_eq!(h.deck(1).pad_ms(3), Some(2000.0));
     assert!(h.deck(1).saved_cues.note.is_none());
     assert_eq!(h.deck(0).track.as_ref().unwrap().source_sha256, old.sha256);
     h.seek(0, 2500.0);
@@ -1196,11 +1209,11 @@ fn edited_tags_analyze_inflight_move_keeps_pad_edits_across_restart() {
     wait_jobs(&mut h);
     assert_eq!(
         pending[5],
-        Some(2500),
+        Some(2500.into()),
         "pad accepted after Analyze moved the digest must persist before Analyze completes"
     );
-    assert_eq!(h.deck(0).pads[5], Some(2500.0));
-    assert_eq!(h.deck(1).pads[5], Some(2500.0));
+    assert_eq!(h.deck(0).pad_ms(5), Some(2500.0));
+    assert_eq!(h.deck(1).pad_ms(5), Some(2500.0));
     h.seek(1, 3500.0);
     h.click(h.layout().pads[1].unwrap()[6].center());
     h.wait_cues();
@@ -1209,7 +1222,7 @@ fn edited_tags_analyze_inflight_move_keeps_pad_edits_across_restart() {
     restarted.select_and_load("prepared.flac", egui::Key::A);
     restarted.wait_cues();
     for (slot, ms) in [(2, 1000.0), (5, 2500.0), (6, 3500.0)] {
-        assert_eq!(restarted.deck(0).pads[slot], Some(ms));
+        assert_eq!(restarted.deck(0).pad_ms(slot), Some(ms));
     }
     drop(restarted);
     std::fs::remove_dir_all(root).unwrap();
@@ -1240,9 +1253,12 @@ fn edited_tags_cue_queued_during_check_is_not_lost_and_frames_progress() {
     h.wait_cues();
     let c = h.app.catalog.as_ref().unwrap();
     let current = c.read_track(old.id).unwrap().unwrap();
-    assert_eq!(c.hot_cues(old.id, current.sha256).unwrap()[5], Some(2500));
-    assert_eq!(h.deck(0).pads[5], Some(2500.0));
-    assert_eq!(h.deck(1).pads[5], Some(2500.0));
+    assert_eq!(
+        c.hot_cues(old.id, current.sha256).unwrap()[5],
+        Some(2500.into())
+    );
+    assert_eq!(h.deck(0).pad_ms(5), Some(2500.0));
+    assert_eq!(h.deck(1).pad_ms(5), Some(2500.0));
     h.key(
         egui::Key::Z,
         egui::Modifiers {
@@ -1252,8 +1268,8 @@ fn edited_tags_cue_queued_during_check_is_not_lost_and_frames_progress() {
         },
     );
     h.wait_cues();
-    assert_eq!(h.deck(0).pads[2], Some(1500.0));
-    assert_eq!(h.deck(1).pads[2], Some(1500.0));
+    assert_eq!(h.deck(0).pad_ms(2), Some(1500.0));
+    assert_eq!(h.deck(1).pad_ms(2), Some(1500.0));
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }

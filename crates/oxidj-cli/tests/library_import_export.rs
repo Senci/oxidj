@@ -151,6 +151,105 @@ fn saved_hot_cues_cli_report_and_independent_xml_cover_imported_and_own_tracks()
 }
 
 #[test]
+fn saved_loops_cli_separates_counts_and_preserves_exact_range_metadata() {
+    use oxidj_library::{Catalog, LibraryCue, LibrarySnapshot, LibraryTrack, SavedHotCue};
+    let dir = scratch();
+    let catalog = dir.join("loops.sqlite");
+    let mut db = Catalog::open(&catalog).unwrap();
+    db.import_library(&LibrarySnapshot {
+        tracks: vec![LibraryTrack {
+            title: "Loop fixture".into(),
+            duration_seconds: 30,
+            location: "file://localhost/Contents/loops.wav".into(),
+            cues: vec![LibraryCue {
+                hot_cue: Some(1),
+                start_ms: 111,
+                end_ms: None,
+                name: "Imported wins".into(),
+                colour: None,
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .unwrap();
+    let id = db
+        .insert_track("linked", "/missing/Contents/loops.wav", [8; 32], 10)
+        .unwrap()
+        .id;
+    for slot in [1, 2] {
+        db.set_hot_cue(
+            id,
+            [8; 32],
+            slot,
+            SavedHotCue {
+                start_ms: 1234,
+                end_ms: Some(5678),
+                name: Some("Saved & loop".into()),
+                colour: Some([12, 34, 56]),
+            },
+        )
+        .unwrap();
+    }
+    db.set_hot_cue(id, [8; 32], 3, 9001).unwrap();
+    drop(db);
+    let before = std::fs::read(&catalog).unwrap();
+    let xml = dir.join("loops.xml");
+    let result = export_with(&catalog, &xml, &[]);
+    assert!(result.status.success(), "{result:?}");
+    assert!(stdout(&result).contains("SavedHotCues: 1 on 1 tracks; 0 held back by imported marks; 0 songs with differing copies\n"), "{}", stdout(&result));
+    assert!(
+        stdout(&result).contains("SavedLoops: 1 on 1 tracks; 1 held back by imported marks\n"),
+        "{}",
+        stdout(&result)
+    );
+    let attrs = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        decode(&std::fs::read(&xml).unwrap()).children,
+        vec![vec![
+            (
+                "POSITION_MARK".into(),
+                attrs(&[
+                    ("Name", "Imported wins"),
+                    ("Type", "0"),
+                    ("Start", "0.111"),
+                    ("Num", "0")
+                ])
+            ),
+            (
+                "POSITION_MARK".into(),
+                attrs(&[
+                    ("Name", "Saved & loop"),
+                    ("Type", "4"),
+                    ("Start", "1.234"),
+                    ("End", "5.678"),
+                    ("Num", "1"),
+                    ("Red", "12"),
+                    ("Green", "34"),
+                    ("Blue", "56")
+                ])
+            ),
+            (
+                "POSITION_MARK".into(),
+                attrs(&[
+                    ("Name", ""),
+                    ("Type", "0"),
+                    ("Start", "9.001"),
+                    ("Num", "2")
+                ])
+            )
+        ]]
+    );
+    assert_eq!(std::fs::read(&catalog).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn imported_only_export_bytes_are_frozen_for_folder_playlist_work() {
     let dir = scratch();
     let catalog = dir.join("catalog.sqlite");

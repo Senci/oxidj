@@ -1056,6 +1056,33 @@ impl LibraryApp {
                         report.saved_cues_written, report.saved_cue_tracks
                     );
                 }
+                if report.saved_loops_written > 0 {
+                    let mark = if report.saved_loops_written == 1 {
+                        "loop"
+                    } else {
+                        "loops"
+                    };
+                    let track = if report.saved_loop_tracks == 1 {
+                        "track"
+                    } else {
+                        "tracks"
+                    };
+                    self.notice += &format!(
+                        " {} {mark} on {} {track} exported.",
+                        report.saved_loops_written, report.saved_loop_tracks
+                    );
+                }
+                if report.saved_loops_held_back > 0 {
+                    let mark = if report.saved_loops_held_back == 1 {
+                        "loop"
+                    } else {
+                        "loops"
+                    };
+                    self.notice += &format!(
+                        " {} {mark} kept back: Rekordbox already uses that pad.",
+                        report.saved_loops_held_back
+                    );
+                }
                 if report.saved_cues_held_back > 0 {
                     self.notice += &format!(
                         " {} kept back: Rekordbox already uses that pad.",

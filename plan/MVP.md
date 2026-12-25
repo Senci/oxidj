@@ -2,6 +2,19 @@
 
 Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
 
+## Saved loops v38 — independently approved
+
+Empty pads save the active range; loop pads recall/toggle without changing
+play state, and cue pads leave loops. Complete values persist through workers,
+undo, restart, identical copies, edited tags and Rekordbox update. Imported
+loops remain read-only. XML writes Type 4 with exact endpoints and separate
+loop counts; imported slots win. Format 15 keeps old cue rows but **older
+versions cannot open the upgraded library**. No new dependency; name/colour
+editing deferred to v39. Three stages on `feature/saved-loops-v38`, task
+`t_538a6343`; approved at `61e936b` with the full gate passed.
+[Rules and evidence](../docs/milestones/v38-saved-loops/README.md). Real
+Rekordbox validation follows separately.
+
 ## Tidy playlists v37 — independently approved
 
 Guarded delete, duplicate, move, folder creation/rename and exact undo; sidebar

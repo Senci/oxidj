@@ -628,7 +628,9 @@ fn update_widget_busy_stale_and_default_keep_preserve_loaded_transport() {
     // persistence must remain independent of the import/update busy gate.
     let out = shell.settle();
     shell.click(find(&nodes(&out), "Deck A hot cue 8 (empty)").2.center());
-    let expected_pad = shell.app.decks.decks[0].pads[7].expect("pad set during update");
+    let expected_pad = shell.app.decks.decks[0].pads[7]
+        .clone()
+        .expect("pad set during update");
     let track = shell
         .app
         .tracks
@@ -681,7 +683,10 @@ fn update_widget_busy_stale_and_default_keep_preserve_loaded_transport() {
         restarted.settle();
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    assert_eq!(restarted.app.decks.decks[0].pads[7], Some(expected_pad));
+    assert_eq!(
+        restarted.app.decks.decks[0].pads[7],
+        Some(expected_pad.clone())
+    );
     assert_eq!(
         restarted
             .app
@@ -690,7 +695,7 @@ fn update_widget_busy_stale_and_default_keep_preserve_loaded_transport() {
             .unwrap()
             .hot_cue(track.id, track.sha256, 8)
             .unwrap(),
-        Some(expected_pad as u32)
+        Some(expected_pad.clone())
     );
     drop(restarted);
     std::fs::remove_dir_all(root).unwrap();
@@ -738,7 +743,7 @@ fn update_widget_locked_pad_then_immediate_close_flushes_without_blocking_frame(
     let reason = shell.app.decks.decks[0].grid_note.clone();
     let out = shell.settle();
     shell.click(find(&nodes(&out), "Deck A hot cue 8 (empty)").2.center());
-    let pad = shell.app.decks.decks[0].pads[7].unwrap();
+    let pad = shell.app.decks.decks[0].pads[7].clone().unwrap();
     shell.settle();
     let frame_time = start.elapsed();
     assert!(shell.app.decks.decks[0].saved_cues.note.is_none());
@@ -763,7 +768,7 @@ fn update_widget_locked_pad_then_immediate_close_flushes_without_blocking_frame(
             .unwrap()
             .hot_cue(track.id, track.sha256, 8)
             .unwrap(),
-        Some(pad as u32)
+        Some(pad.clone())
     );
     // Update worker may still be copying; its completion is independent of UI.
     let start = std::time::Instant::now();
@@ -783,7 +788,7 @@ fn update_widget_locked_pad_then_immediate_close_flushes_without_blocking_frame(
         restarted.settle();
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    assert_eq!(restarted.app.decks.decks[0].pads[7], Some(pad));
+    assert_eq!(restarted.app.decks.decks[0].pads[7], Some(pad.clone()));
     drop(restarted);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -685,7 +685,7 @@ mod tests {
             INSERT INTO library_cues VALUES(0,0,1,100,NULL,'cue',NULL,NULL,NULL);
             INSERT INTO library_beats VALUES(0,0,0,12000,1);
             INSERT INTO track_grid_corrections VALUES(1,zeroblob(32),123.5);
-            INSERT INTO track_hot_cues VALUES(1,1,321,zeroblob(32));",
+            INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,1,321,zeroblob(32));",
             )
             .unwrap();
         fn rows(c: &Catalog) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {

@@ -95,10 +95,10 @@ pub(crate) fn cue_holders(
     }
     let mut holders = Vec::new();
     for id in &ids {
-        let mut stmt = conn.prepare("SELECT slot,position_ms FROM track_hot_cues WHERE track_id=?1 AND source_sha256=?2 ORDER BY slot")?;
+        let mut stmt = conn.prepare("SELECT slot,position_ms,end_ms,name,red,green,blue FROM track_hot_cues WHERE track_id=?1 AND source_sha256=?2 ORDER BY slot")?;
         let cues = stmt
             .query_map(rusqlite::params![id, source.as_slice()], |r| {
-                Ok((r.get::<_, u8>(0)?, r.get::<_, u32>(1)?))
+                Ok((r.get::<_, u8>(0)?, read_cue(r, 1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         if !cues.is_empty() {
@@ -177,10 +177,53 @@ fn cue_write_holders(
     Ok(vec![owner])
 }
 
+/// One source-bound saved pad. All metadata participates in copy/conflict equality.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedHotCue {
+    pub start_ms: u32,
+    pub end_ms: Option<u32>,
+    pub name: Option<String>,
+    pub colour: Option<[u8; 3]>,
+}
+
+impl From<u32> for SavedHotCue {
+    fn from(start_ms: u32) -> Self {
+        Self {
+            start_ms,
+            end_ms: None,
+            name: None,
+            colour: None,
+        }
+    }
+}
+
+pub(crate) fn read_cue(row: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<SavedHotCue> {
+    let red: Option<u8> = row.get(offset + 3)?;
+    let green: Option<u8> = row.get(offset + 4)?;
+    let blue: Option<u8> = row.get(offset + 5)?;
+    Ok(SavedHotCue {
+        start_ms: row.get(offset)?,
+        end_ms: row.get(offset + 1)?,
+        name: row.get(offset + 2)?,
+        colour: red.zip(green).zip(blue).map(|((r, g), b)| [r, g, b]),
+    })
+}
+
+fn write_cue(
+    tx: &rusqlite::Transaction<'_>,
+    owner: i64,
+    slot: u8,
+    source: &[u8; 32],
+    cue: &SavedHotCue,
+) -> Result<(), CatalogError> {
+    tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256,end_ms,name,red,green,blue) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256,end_ms=excluded.end_ms,name=excluded.name,red=excluded.red,green=excluded.green,blue=excluded.blue", rusqlite::params![owner, slot, cue.start_ms, source.as_slice(), cue.end_ms, cue.name, cue.colour.map(|c| c[0]),cue.colour.map(|c| c[1]),cue.colour.map(|c| c[2])])?;
+    Ok(())
+}
+
 /// A complete current cue set for one catalog track, including identical copies.
 #[derive(Clone, Debug)]
 pub struct EffectiveHotCues {
-    pub cues: [Option<u32>; 8],
+    pub cues: [Option<SavedHotCue>; 8],
     /// Original holder, allowing linked holders to take priority over fallbacks.
     pub holder: TrackId,
     pub song: ([u8; 32], u64),
@@ -195,9 +238,9 @@ impl Catalog {
     ) -> Result<std::collections::HashMap<TrackId, EffectiveHotCues>, CatalogError> {
         use std::collections::{BTreeMap, HashMap};
         type Song = ([u8; 32], u64);
-        type Holders = BTreeMap<TrackId, [Option<u32>; 8]>;
+        type Holders = BTreeMap<TrackId, [Option<SavedHotCue>; 8]>;
         let mut stmt = self.connection.prepare(
-            "SELECT t.id,t.sha256,t.byte_length,c.slot,c.position_ms FROM tracks t \
+            "SELECT t.id,t.sha256,t.byte_length,c.slot,c.position_ms,c.end_ms,c.name,c.red,c.green,c.blue FROM tracks t \
              LEFT JOIN track_hot_cues c ON c.track_id=t.id AND c.source_sha256=t.sha256 \
              ORDER BY t.id,c.slot",
         )?;
@@ -218,11 +261,8 @@ impl Catalog {
                 if !(1..=8).contains(&slot) {
                     return Err(bad());
                 }
-                groups
-                    .entry(song)
-                    .or_default()
-                    .entry(id)
-                    .or_insert([None; 8])[usize::from(slot - 1)] = Some(row.get(4)?);
+                groups.entry(song).or_default().entry(id).or_default()[usize::from(slot - 1)] =
+                    Some(read_cue(row, 4)?);
             }
         }
         let conflicts: HashMap<_, _> = groups
@@ -244,7 +284,7 @@ impl Catalog {
                 result.insert(
                     id,
                     EffectiveHotCues {
-                        cues: holders[&holder],
+                        cues: holders[&holder].clone(),
                         holder,
                         song,
                         differing_copies: conflicts[&song],
@@ -261,8 +301,9 @@ impl Catalog {
         id: TrackId,
         source: [u8; 32],
         slot: u8,
-        position_ms: u32,
+        value: impl Into<SavedHotCue>,
     ) -> Result<(), CatalogError> {
+        let cue = value.into();
         if !(1..=8).contains(&slot) {
             return Err(CatalogError::InvalidRecord("invalid hot cue slot"));
         }
@@ -279,7 +320,7 @@ impl Catalog {
             return Err(CatalogError::InvalidRecord("missing or stale track"));
         }
         for owner in cue_write_holders(&tx, key, slot, &source)? {
-            tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256", rusqlite::params![owner, slot, position_ms, source.as_slice()])?;
+            write_cue(&tx, owner, slot, &source, &cue)?;
         }
         tx.commit()?;
         Ok(())
@@ -292,8 +333,9 @@ impl Catalog {
         id: TrackId,
         source: [u8; 32],
         slot: u8,
-        position_ms: u32,
-    ) -> Result<Option<u32>, CatalogError> {
+        value: impl Into<SavedHotCue>,
+    ) -> Result<Option<SavedHotCue>, CatalogError> {
+        let cue = value.into();
         if !(1..=8).contains(&slot) {
             return Err(CatalogError::InvalidRecord("invalid hot cue slot"));
         }
@@ -311,12 +353,12 @@ impl Catalog {
         }
         let holders = cue_write_holders(&tx, key, slot, &source)?;
         let existing = tx.query_row(
-            "SELECT position_ms FROM track_hot_cues WHERE track_id=?1 AND slot=?2 AND source_sha256=?3",
-            rusqlite::params![holders[0], slot, source.as_slice()], |r| r.get(0),
+            "SELECT position_ms,end_ms,name,red,green,blue FROM track_hot_cues WHERE track_id=?1 AND slot=?2 AND source_sha256=?3",
+            rusqlite::params![holders[0], slot, source.as_slice()], |r| read_cue(r, 0),
         ).optional()?;
         if existing.is_none() {
             for owner in holders {
-                tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256", rusqlite::params![owner, slot, position_ms, source.as_slice()])?;
+                write_cue(&tx, owner, slot, &source, &cue)?;
             }
         }
         tx.commit()?;
@@ -328,21 +370,21 @@ impl Catalog {
         &self,
         id: TrackId,
         source: [u8; 32],
-    ) -> Result<[Option<u32>; 8], CatalogError> {
-        let mut pads = [None; 8];
+    ) -> Result<[Option<SavedHotCue>; 8], CatalogError> {
+        let mut pads = std::array::from_fn(|_| None);
         let tx = self.connection.unchecked_transaction()?;
         let holders = cue_holders(&tx, track_key(id)?, &source)?;
         let Some(owner) = holders.first() else {
             return Ok(pads);
         };
-        let mut stmt = tx.prepare("SELECT c.slot,c.position_ms FROM track_hot_cues c JOIN tracks t ON t.id=c.track_id WHERE c.track_id=?1 AND c.source_sha256=?2 AND t.sha256=?2")?;
+        let mut stmt = tx.prepare("SELECT c.slot,c.position_ms,c.end_ms,c.name,c.red,c.green,c.blue FROM track_hot_cues c JOIN tracks t ON t.id=c.track_id WHERE c.track_id=?1 AND c.source_sha256=?2 AND t.sha256=?2")?;
         let mut rows = stmt.query(rusqlite::params![owner, source.as_slice()])?;
         while let Some(row) = rows.next()? {
             let slot: u8 = row.get(0)?;
             if !(1..=8).contains(&slot) {
                 return Err(CatalogError::InvalidRecord("invalid hot cue slot"));
             }
-            pads[usize::from(slot - 1)] = Some(row.get(1)?);
+            pads[usize::from(slot - 1)] = Some(read_cue(row, 1)?);
         }
         Ok(pads)
     }
@@ -353,11 +395,11 @@ impl Catalog {
         id: TrackId,
         source: [u8; 32],
         slot: u8,
-    ) -> Result<Option<u32>, CatalogError> {
+    ) -> Result<Option<SavedHotCue>, CatalogError> {
         if !(1..=8).contains(&slot) {
             return Err(CatalogError::InvalidRecord("invalid hot cue slot"));
         }
-        Ok(self.hot_cues(id, source)?[usize::from(slot - 1)])
+        Ok(self.hot_cues(id, source)?[usize::from(slot - 1)].clone())
     }
     /// Remove only a cue belonging to the current source identity.
     pub fn remove_hot_cue(
@@ -1450,7 +1492,7 @@ mod tests {
         );
         assert_eq!(
             c.set_hot_cue_if_empty(track.id, [7; 32], 1, 900).unwrap(),
-            Some(0)
+            Some(0.into())
         );
         assert!(c.set_hot_cue_if_empty(track.id, [8; 32], 1, 900).is_err());
         assert!(c.set_hot_cue_if_empty(track.id, [7; 32], 0, 900).is_err());
@@ -1486,13 +1528,16 @@ mod tests {
             1
         );
         assert_eq!(
-            results.iter().find_map(|(_, existing)| *existing),
-            Some(winner)
+            results.iter().find_map(|(_, existing)| existing.clone()),
+            Some(winner.into())
         );
         drop(c);
         let c = Catalog::open(&path).unwrap();
-        assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), Some(0));
-        assert_eq!(c.hot_cue(track.id, [7; 32], 4).unwrap(), Some(winner));
+        assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), Some(0.into()));
+        assert_eq!(
+            c.hot_cue(track.id, [7; 32], 4).unwrap(),
+            Some(winner.into())
+        );
         drop(c);
         let _ = std::fs::remove_file(path);
     }
@@ -1508,17 +1553,17 @@ mod tests {
             .insert_track("op-b", "/mount-b/song", [7; 32], 10)
             .unwrap();
         c.set_hot_cue(a.id, [7; 32], 1, 123).unwrap();
-        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(123));
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(123.into()));
         c.set_hot_cue(b.id, [7; 32], 2, 456).unwrap();
         drop(c);
         let c = Catalog::open(&path).unwrap();
         assert_eq!(
             c.hot_cues(a.id, [7; 32]).unwrap()[..2],
-            [Some(123), Some(456)]
+            [Some(123.into()), Some(456.into())]
         );
         assert_eq!(
             c.hot_cues(b.id, [7; 32]).unwrap()[..2],
-            [Some(123), Some(456)]
+            [Some(123.into()), Some(456.into())]
         );
         drop(c);
         let _ = std::fs::remove_file(path);
@@ -1543,7 +1588,7 @@ mod tests {
             (peer, 100, true),
             (length, 300, false),
         ] {
-            assert_eq!(cues[&id].cues[0], Some(position));
+            assert_eq!(cues[&id].cues[0], Some(position.into()));
             assert_eq!(cues[&id].differing_copies, conflict);
         }
         assert_eq!(cues[&peer].holder, a);
@@ -1570,11 +1615,11 @@ mod tests {
         for (id, value) in [(a.id, 100), (b.id, 200), (other.id, 300)] {
             c.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,?2,?3)", rusqlite::params![track_key(id).unwrap(), value, [7_u8; 32].as_slice()]).unwrap();
         }
-        assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), Some(100));
-        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(200));
+        assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), Some(100.into()));
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(200.into()));
         c.set_hot_cue(b.id, [7; 32], 2, 400).unwrap();
         assert_eq!(c.hot_cue(a.id, [7; 32], 2).unwrap(), None);
-        assert_eq!(c.hot_cue(other.id, [7; 32], 1).unwrap(), Some(300));
+        assert_eq!(c.hot_cue(other.id, [7; 32], 1).unwrap(), Some(300.into()));
         c.connection
             .execute(
                 "DELETE FROM track_hot_cues WHERE track_id=?1 AND slot=2",
@@ -1592,7 +1637,7 @@ mod tests {
         let c = Catalog::open(&path).unwrap();
         assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), None);
         assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), None);
-        assert_eq!(c.hot_cue(other.id, [7; 32], 1).unwrap(), Some(300));
+        assert_eq!(c.hot_cue(other.id, [7; 32], 1).unwrap(), Some(300.into()));
         drop(c);
         let _ = std::fs::remove_file(path);
     }
@@ -1614,7 +1659,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(saved, (100, vec![8_u8; 32]));
-        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(200));
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(200.into()));
         drop(c);
         let _ = std::fs::remove_file(path);
     }
@@ -1649,10 +1694,19 @@ mod tests {
         c.set_hot_cue(track.id, [7; 32], 1, 99).unwrap();
         assert_eq!(
             c.hot_cues(track.id, [7; 32]).unwrap(),
-            [Some(99), None, None, None, None, None, None, Some(456)]
+            [
+                Some(99.into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(456.into())
+            ]
         );
-        assert_eq!(c.hot_cues(track.id, [8; 32]).unwrap(), [None; 8]);
-        assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), Some(99));
+        assert_eq!(c.hot_cues(track.id, [8; 32]).unwrap(), [const { None }; 8]);
+        assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), Some(99.into()));
         assert_eq!(c.hot_cue(track.id, [8; 32], 1).unwrap(), None);
         assert!(c.set_hot_cue(track.id, [8; 32], 1, 5).is_err());
         assert!(c.set_hot_cue(track.id, [7; 32], 0, 5).is_err());
@@ -1663,7 +1717,7 @@ mod tests {
         );
         c.connection.execute_batch("CREATE TRIGGER refuse_cue BEFORE UPDATE ON track_hot_cues BEGIN SELECT RAISE(ABORT,'injected failure'); END;").unwrap();
         assert!(c.set_hot_cue(track.id, [7; 32], 1, 55).is_err());
-        assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), Some(99));
+        assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), Some(99.into()));
         c.connection
             .execute_batch("DROP TRIGGER refuse_cue")
             .unwrap();
@@ -1683,12 +1737,185 @@ mod tests {
             .unwrap();
         drop(c);
         let mut c = Catalog::open(&path).unwrap();
-        assert_eq!(c.hot_cue(track.id, [7; 32], 8).unwrap(), Some(456));
+        assert_eq!(c.hot_cue(track.id, [7; 32], 8).unwrap(), Some(456.into()));
         assert!(!c.remove_hot_cue(track.id, [8; 32], 8).unwrap());
         assert!(c.remove_hot_cue(track.id, [7; 32], 8).unwrap());
-        assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), Some(99));
+        assert_eq!(c.hot_cue(track.id, [7; 32], 1).unwrap(), Some(99.into()));
         drop(c);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn saved_loop_value_is_preserved_in_reads_conditional_writes_and_copy_conflicts() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        c.connection.execute_batch("INSERT INTO tracks VALUES(1,'/a',zeroblob(32),10); INSERT INTO tracks VALUES(2,'/b',zeroblob(32),10);").unwrap();
+        let a = TrackId::new(1).unwrap();
+        let b = TrackId::new(2).unwrap();
+        let cue = SavedHotCue {
+            start_ms: 100,
+            end_ms: Some(900),
+            name: Some("Saved loop".into()),
+            colour: Some([10, 20, 30]),
+        };
+        c.set_hot_cue(a, [0; 32], 1, cue.clone()).unwrap();
+        assert_eq!(c.hot_cue(b, [0; 32], 1).unwrap(), Some(cue.clone()));
+        assert_eq!(
+            c.set_hot_cue_if_empty(b, [0; 32], 1, 200).unwrap(),
+            Some(cue.clone())
+        );
+        let sets = c.effective_hot_cues().unwrap();
+        assert_eq!(sets[&b].cues[0], Some(cue.clone()));
+        assert!(!sets[&b].differing_copies);
+        c.connection.execute_batch("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256,end_ms,name,red,green,blue) SELECT 2,slot,position_ms,source_sha256,1000,name,red,green,blue FROM track_hot_cues WHERE track_id=1").unwrap();
+        assert!(c.effective_hot_cues().unwrap()[&a].differing_copies);
+        assert_eq!(
+            c.preparation_conflicts().unwrap()[&a].cue_holders,
+            vec![a, b]
+        );
+        let replacement = SavedHotCue {
+            end_ms: Some(800),
+            ..cue.clone()
+        };
+        c.set_hot_cue(a, [0; 32], 1, replacement.clone()).unwrap();
+        assert_eq!(c.hot_cue(a, [0; 32], 1).unwrap(), Some(replacement));
+        assert_eq!(
+            c.hot_cue(b, [0; 32], 1).unwrap().unwrap().end_ms,
+            Some(1000)
+        );
+        drop(c);
+        let c = Catalog::open(&path).unwrap();
+        assert_eq!(c.hot_cue(a, [0; 32], 1).unwrap().unwrap().name, cue.name);
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn schema_fifteen_migration_rolls_back_partial_alter_and_keeps_cues() {
+        let path = db();
+        let mut c = rusqlite::Connection::open(&path).unwrap();
+        rusqlite_migration::Migrations::from_slice(&crate::MIGRATION_LIST[..14])
+            .to_latest(&mut c)
+            .unwrap();
+        c.execute_batch("INSERT INTO tracks VALUES(1,'/a',zeroblob(32),10); INSERT INTO track_hot_cues VALUES(1,1,123,zeroblob(32)); ALTER TABLE track_hot_cues ADD COLUMN name TEXT;").unwrap();
+        drop(c);
+        assert!(matches!(
+            Catalog::open(&path),
+            Err(CatalogError::Migration(_))
+        ));
+        let c = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            c.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))
+                .unwrap(),
+            14
+        );
+        assert!(c.prepare("SELECT end_ms FROM track_hot_cues").is_err());
+        assert_eq!(
+            c.query_row::<u32, _, _>("SELECT position_ms FROM track_hot_cues", [], |r| r.get(0))
+                .unwrap(),
+            123
+        );
+        c.execute_batch("ALTER TABLE track_hot_cues DROP COLUMN name;")
+            .unwrap();
+        drop(c);
+        assert_eq!(
+            Catalog::open(&path)
+                .unwrap()
+                .hot_cue(TrackId::new(1).unwrap(), [0; 32], 1)
+                .unwrap(),
+            Some(123.into())
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn schema_fifteen_preflight_and_backup_refuse_missing_loop_columns_without_writes() {
+        let path = db();
+        let mut c = rusqlite::Connection::open(&path).unwrap();
+        rusqlite_migration::Migrations::from_slice(&crate::MIGRATION_LIST[..14])
+            .to_latest(&mut c)
+            .unwrap();
+        c.execute_batch("INSERT INTO tracks VALUES(1,'/a',zeroblob(32),10); INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,1,123,zeroblob(32)); PRAGMA user_version=15; PRAGMA journal_mode=DELETE;").unwrap();
+        drop(c);
+        assert!(Catalog::open(&path).is_err());
+        let backup = path.with_extension("backup");
+        assert!(Catalog::backup_from(&path, &backup).is_err());
+        assert!(!backup.exists());
+        let c = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            c.pragma_query_value::<String, _>(None, "journal_mode", |r| r.get(0))
+                .unwrap(),
+            "delete"
+        );
+        assert_eq!(
+            c.query_row::<u32, _, _>("SELECT position_ms FROM track_hot_cues", [], |r| r.get(0))
+                .unwrap(),
+            123
+        );
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn schema_fifteen_keeps_v14_cues_and_roundtrips_loop_metadata() {
+        let path = db();
+        {
+            let mut c = rusqlite::Connection::open(&path).unwrap();
+            rusqlite_migration::Migrations::from_slice(&crate::MIGRATION_LIST[..14])
+                .to_latest(&mut c)
+                .unwrap();
+            c.execute_batch("INSERT INTO tracks VALUES(1,'/a',zeroblob(32),10); INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,1,123,zeroblob(32)); INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,8,456,zeroblob(32));").unwrap();
+        }
+        let c = Catalog::open(&path).unwrap();
+        let version: i64 = c
+            .connection
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 15);
+        type MigratedCue = (u8, u32, Option<u32>, Option<String>, Option<u8>);
+        let rows: Vec<MigratedCue> = c
+            .connection
+            .prepare("SELECT slot,position_ms,end_ms,name,red FROM track_hot_cues ORDER BY slot")
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![(1, 123, None, None, None), (8, 456, None, None, None)]
+        );
+        c.connection.execute_batch("UPDATE track_hot_cues SET end_ms=789,name='Loop & name',red=0,green=128,blue=255 WHERE slot=8").unwrap();
+        for sql in [
+            "UPDATE track_hot_cues SET end_ms=456 WHERE slot=8",
+            "UPDATE track_hot_cues SET end_ms=1 WHERE slot=8",
+            "UPDATE track_hot_cues SET red=-1 WHERE slot=8",
+            "UPDATE track_hot_cues SET green=256 WHERE slot=8",
+            "UPDATE track_hot_cues SET blue=NULL WHERE slot=8",
+        ] {
+            assert!(c.connection.execute_batch(sql).is_err(), "{sql}");
+        }
+        let backup = path.with_extension("backup");
+        let restored = path.with_extension("restored");
+        c.backup_to(&backup).unwrap();
+        drop(c);
+        Catalog::restore_from(&backup, &restored).unwrap();
+        let restored_catalog = Catalog::open_read_only(&restored).unwrap();
+        let metadata: (u32, String, u8, u8, u8) = restored_catalog
+            .connection
+            .query_row(
+                "SELECT end_ms,name,red,green,blue FROM track_hot_cues WHERE slot=8",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(metadata, (789, "Loop & name".into(), 0, 128, 255));
+        drop(restored_catalog);
+        for p in [path, backup, restored] {
+            let _ = std::fs::remove_file(p);
+        }
     }
 
     #[test]
@@ -1713,11 +1940,11 @@ mod tests {
         assert_eq!(version, crate::SCHEMA_VERSION);
         c.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,1,123,?1)", [[7_u8; 32].as_slice()]).unwrap();
         for sql in [
-            "INSERT INTO track_hot_cues VALUES(1,0,1,zeroblob(32))",
-            "INSERT INTO track_hot_cues VALUES(1,9,1,zeroblob(32))",
-            "INSERT INTO track_hot_cues VALUES(1,2,-1,zeroblob(32))",
-            "INSERT INTO track_hot_cues VALUES(1,2,1,zeroblob(31))",
-            "INSERT INTO track_hot_cues VALUES(1,1,2,zeroblob(32))",
+            "INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,0,1,zeroblob(32))",
+            "INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,9,1,zeroblob(32))",
+            "INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,2,-1,zeroblob(32))",
+            "INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,2,1,zeroblob(31))",
+            "INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(1,1,2,zeroblob(32))",
         ] {
             assert!(c.connection.execute(sql, []).is_err());
         }
@@ -1869,8 +2096,8 @@ mod tests {
         assert_eq!(results.iter().filter(|v| v.is_none()).count(), 1);
         let c = Catalog::open(&path).unwrap();
         let saved = c.hot_cue(a.id, [7; 32], 1).unwrap().unwrap();
-        assert!(saved == 100 || saved == 200);
-        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(saved));
+        assert!(saved.start_ms == 100 || saved.start_ms == 200);
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(saved.clone()));
         assert!(results.contains(&Some(saved)));
         drop(c);
         let _ = std::fs::remove_file(path);
@@ -1887,22 +2114,22 @@ mod tests {
         }
         assert_eq!(
             c.set_hot_cue_if_empty(b.id, [7; 32], 1, 200).unwrap(),
-            Some(100)
+            Some(100.into())
         );
         c.connection.execute_batch(&format!("CREATE TRIGGER fail_second BEFORE UPDATE ON track_hot_cues WHEN NEW.track_id={} BEGIN SELECT RAISE(ABORT,'injected'); END;", track_key(b.id).unwrap())).unwrap();
         assert!(c.set_hot_cue(a.id, [7; 32], 1, 300).is_err());
-        assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), Some(100));
-        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(100));
+        assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), Some(100.into()));
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(100.into()));
         c.connection
             .execute_batch("DROP TRIGGER fail_second")
             .unwrap();
         assert!(c.remove_hot_cue(b.id, [7; 32], 1).unwrap());
         assert_eq!(c.set_hot_cue_if_empty(b.id, [7; 32], 1, 100).unwrap(), None);
-        assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), Some(100));
+        assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), Some(100.into()));
         c.set_hot_cue(a.id, [7; 32], 1, 400).unwrap();
         assert_eq!(
             c.set_hot_cue_if_empty(b.id, [7; 32], 1, 100).unwrap(),
-            Some(400)
+            Some(400.into())
         );
         drop(c);
         let _ = std::fs::remove_file(path);
@@ -2179,7 +2406,7 @@ mod tests {
             (version, journal.to_ascii_lowercase().as_str()),
             (crate::SCHEMA_VERSION, "wal")
         );
-        assert_eq!(crate::SCHEMA_VERSION, 14);
+        assert_eq!(crate::SCHEMA_VERSION, 15);
         let id = catalog.list_tracks().unwrap()[0].id;
         let kept: Vec<u8> = catalog
             .connection

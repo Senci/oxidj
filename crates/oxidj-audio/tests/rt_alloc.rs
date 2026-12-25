@@ -170,8 +170,19 @@ fn render_never_allocates_with_key_lock_sync_transport_and_mixer() {
                 deck: 0,
                 on: step % 80 == 15,
             }),
+            18 => Some(Command::RecallLoop {
+                deck: 1,
+                start: 2000.0,
+                end: 10000.0,
+            }),
+            20 => Some(Command::RecallLoop {
+                deck: 0,
+                start: 2000.0,
+                end: 10000.0,
+            }),
             19 => Some(Command::LoopIn { deck: 1 }),
             23 => Some(Command::LoopOut { deck: 1 }),
+            24 => Some(Command::LeaveLoop { deck: 1 }),
             25 => Some(Command::LoopScale {
                 deck: 1,
                 factor: 0.5,

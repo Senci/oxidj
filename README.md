@@ -93,6 +93,20 @@ A deleted Rekordbox playlist is offered again as **new** by the next
 **Update from Rekordbox** if it is still in that source; deletion does not
 record a permanent ignore rule. [Rules and evidence](docs/milestones/v37-tidy-playlists/README.md).
 
+## Saved loops on pads (v38 candidate)
+
+While a loop runs, press an empty pad to save it. Press its pad to loop from
+its start; press again to leave without pausing. A cue pad leaves the loop and
+jumps. Imported loop pads now loop too and stay read-only. Halve/double/OUT
+never alter the saved range; Shift-clear and Ctrl+Z preserve the whole value.
+Saved loops survive restart and are exported to Rekordbox XML, with separate
+loop counts. Loop marks, lengths and waveform regions identify them.
+
+**Library format 15: older versions cannot open the library after upgrade.**
+Back up before upgrading. Names and colours are preserved; their editor is v39.
+[Behavior, tests and limits](docs/milestones/v38-saved-loops/README.md).
+Independent review and the real Rekordbox check are still pending; not installed.
+
 ## Keys (library UI)
 
 `Ctrl+,` Settings · `Ctrl+B` / `Ctrl+I` / `Ctrl+D` navigation / details / deck area · `A` / `B` load the selected track to deck A / B · `Space` play/pause (active deck) · `Q` / `P` cue deck A / B · `1`–`8` hot cues · `Tab` switch active deck. Every deck-area section (detail waveform, overviews, control strip, mixer) collapses with its small icon; the mixer is hidden by default and bypassed bit-exactly while hidden. The Omarchy launcher entry is a user-side setup: `~/.config/omarchy/extensions/omarchy-menu.jsonc`, key `oxidj`, action `uwsm-app -- oxidj-library`.
@@ -106,7 +120,7 @@ oxidj-cli catalog export-library-xml --catalog lib.sqlite --output rekordbox.xml
 
 `--drive D` writes device-relative locations as `file://localhost/D:/Contents/…` (one letter A–Z, case-insensitive; other locations are unchanged; without it the export is unchanged). Opt-in `--computed-grids` gives tracks without a Rekordbox beat grid one constant `TEMPO` from OxiDJ's computed grid (run `catalog import --dir <copy of the stick> --db lib.sqlite` and `catalog analyze-tempo --db lib.sqlite` first; the local file must uniquely match the track's `/Contents/…` path and the analyser confidence must be at least 0.5); Rekordbox grids are never replaced, and the report prints counts only. Owner-verified in real Rekordbox on Windows (2026-11-04): the export loads all tracks with BPM, key and CUE markers.
 
-Saved hot cues are always included for exported imported and own folder tracks. Imported hot-cue/loop slots win unchanged; saved cues fill free slots in slot order. Copy selection uses current catalog digest and length, without reading audio or changing the catalog. CLI/app report written cues, held-back slots and differing-copy songs. [v34 rules and synthetic evidence](docs/milestones/v34-export-hot-cues/README.md); real Rekordbox acceptance of this addition is not yet demonstrated.
+Saved hot cues and loops are always included for exported imported and own folder tracks. Imported hot-cue/loop slots win unchanged; saved marks fill free slots in slot order. Copy selection uses current catalog digest and length, without reading audio or changing the catalog. CLI/app report cues and loops separately, held-back slots and differing-copy songs. [v34 cue evidence](docs/milestones/v34-export-hot-cues/README.md) includes a real Rekordbox check; the new [v38 saved-loop check](docs/milestones/v38-saved-loops/README.md) is pending.
 
 Computed-grid export anchors one constant tempo at the first detected beat, rather than exporting every detected beat. Alignment can drift; check near the start and end of each track. The XML preview verifies structure, not musical phase.
 
