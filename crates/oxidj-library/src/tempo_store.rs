@@ -319,7 +319,7 @@ impl Catalog {
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let row: Option<(i64, f64, String, Vec<u8>)> = tx.query_row(
-            "SELECT g.bpm_hundredths,g.confidence,g.algorithm,g.beats FROM track_tempo_grids g JOIN tracks t ON t.id=g.track_id WHERE g.track_id=?1 AND g.source_sha256=?2 AND t.sha256=?2",
+            "SELECT g.bpm_hundredths,g.confidence,g.algorithm,g.beats FROM tracks requested JOIN tracks t ON t.sha256=requested.sha256 AND t.byte_length=requested.byte_length JOIN track_tempo_grids g ON g.track_id=t.id AND g.source_sha256=requested.sha256 WHERE requested.id=?1 AND requested.sha256=?2 ORDER BY (t.id=?1) DESC,t.id LIMIT 1",
             rusqlite::params![key, source.as_slice()],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         ).optional()?;
@@ -363,7 +363,7 @@ impl Catalog {
         else {
             return Ok(None);
         };
-        Ok(tx.query_row("SELECT c.beat_one_ms FROM track_grid_corrections c JOIN tracks t ON t.id=?1 JOIN track_tempo_grids g ON g.track_id=t.id WHERE c.track_id=?2 AND c.source_sha256=?3 AND t.sha256=?3 AND g.source_sha256=?3", rusqlite::params![key, owner, source.as_slice()], |r| r.get(0)).optional()?)
+        Ok(tx.query_row("SELECT c.beat_one_ms FROM track_grid_corrections c JOIN tracks t ON t.id=?1 WHERE c.track_id=?2 AND c.source_sha256=?3 AND t.sha256=?3 AND EXISTS(SELECT 1 FROM tracks peer JOIN track_tempo_grids g ON g.track_id=peer.id AND g.source_sha256=t.sha256 WHERE peer.sha256=t.sha256 AND peer.byte_length=t.byte_length)", rusqlite::params![key, owner, source.as_slice()], |r| r.get(0)).optional()?)
     }
 
     /// Delete the correction for a source identity.
@@ -1611,6 +1611,31 @@ mod tests {
             .unwrap();
         assert!(c.reset_grid_correction(d.id, [7; 32]).unwrap());
         assert_eq!(c.grid_correction(b.id, [7; 32]).unwrap(), None);
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn unanalyzed_identical_copy_uses_and_changes_grid_correction() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("fa", "/fa", [7; 32], 10).unwrap();
+        let b = c.insert_track("fb", "/fb", [7; 32], 10).unwrap();
+        let steady = TempoGrid::new(
+            120.0,
+            (0..140).map(|i| 225 + i * 500).collect(),
+            0.9,
+            "test",
+        )
+        .unwrap();
+        c.store_computed_beat_grid(a.id, [7; 32], BASIS, &steady)
+            .unwrap();
+        c.set_grid_correction(a.id, [7; 32], 100.0).unwrap();
+        assert_eq!(c.grid_correction(b.id, [7; 32]).unwrap(), Some(100.0));
+        c.set_grid_correction(b.id, [7; 32], 200.0).unwrap();
+        drop(c);
+        let c = Catalog::open(&path).unwrap();
+        assert_eq!(c.grid_correction(a.id, [7; 32]).unwrap(), Some(200.0));
         drop(c);
         let _ = std::fs::remove_file(path);
     }
