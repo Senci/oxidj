@@ -159,9 +159,11 @@ impl Catalog {
             let peer = stored.as_ref().unwrap().6;
             if peer != id {
                 tx.execute("INSERT INTO track_waveforms(track_id,format_version,sample_rate,samples_per_peak,sample_count,source_sha256,peaks) SELECT ?1,format_version,sample_rate,samples_per_peak,sample_count,source_sha256,peaks FROM track_waveforms WHERE track_id=?2 ON CONFLICT(track_id) DO UPDATE SET format_version=excluded.format_version,sample_rate=excluded.sample_rate,samples_per_peak=excluded.samples_per_peak,sample_count=excluded.sample_count,source_sha256=excluded.source_sha256,peaks=excluded.peaks WHERE track_waveforms.source_sha256<>?3", params![id, peer, digest.as_slice()])?;
-                tx.execute("INSERT INTO track_tempo_grids(track_id,format_version,algorithm,bpm_hundredths,confidence,sample_rate,duration_ms,range_min_bpm,range_max_bpm,source_sha256,beats) SELECT ?1,format_version,algorithm,bpm_hundredths,confidence,sample_rate,duration_ms,range_min_bpm,range_max_bpm,source_sha256,beats FROM track_tempo_grids WHERE track_id=?2 AND source_sha256=?4 ON CONFLICT(track_id) DO UPDATE SET format_version=excluded.format_version,algorithm=excluded.algorithm,bpm_hundredths=excluded.bpm_hundredths,confidence=excluded.confidence,sample_rate=excluded.sample_rate,duration_ms=excluded.duration_ms,range_min_bpm=excluded.range_min_bpm,range_max_bpm=excluded.range_max_bpm,source_sha256=excluded.source_sha256,beats=excluded.beats WHERE track_tempo_grids.source_sha256<>?3 AND track_tempo_grids.source_sha256<>?4", params![id, peer, digest.as_slice(), expected.sha256.as_slice()])?;
-                tx.execute("INSERT INTO track_keys(track_id,source_sha256,algorithm,key_code) SELECT ?1,source_sha256,algorithm,key_code FROM track_keys WHERE track_id=?2 AND source_sha256=?4 ON CONFLICT(track_id) DO UPDATE SET source_sha256=excluded.source_sha256,algorithm=excluded.algorithm,key_code=excluded.key_code WHERE track_keys.source_sha256<>?3 AND track_keys.source_sha256<>?4", params![id, peer, digest.as_slice(), expected.sha256.as_slice()])?;
             }
+            // Grid and key may have different owners from the waveform proof.
+            // Resolve each independently, preserving own current and new rows.
+            tx.execute("INSERT INTO track_tempo_grids(track_id,format_version,algorithm,bpm_hundredths,confidence,sample_rate,duration_ms,range_min_bpm,range_max_bpm,source_sha256,beats) SELECT ?1,format_version,algorithm,bpm_hundredths,confidence,sample_rate,duration_ms,range_min_bpm,range_max_bpm,source_sha256,beats FROM track_tempo_grids WHERE track_id=(SELECT d.track_id FROM track_tempo_grids d JOIN tracks t ON t.id=d.track_id WHERE t.sha256=?4 AND t.byte_length=?2 AND d.source_sha256=?4 ORDER BY (d.track_id=?1) DESC,d.track_id LIMIT 1) AND source_sha256=?4 ON CONFLICT(track_id) DO UPDATE SET format_version=excluded.format_version,algorithm=excluded.algorithm,bpm_hundredths=excluded.bpm_hundredths,confidence=excluded.confidence,sample_rate=excluded.sample_rate,duration_ms=excluded.duration_ms,range_min_bpm=excluded.range_min_bpm,range_max_bpm=excluded.range_max_bpm,source_sha256=excluded.source_sha256,beats=excluded.beats WHERE track_tempo_grids.source_sha256<>?3 AND track_tempo_grids.source_sha256<>?4", params![id, i64::try_from(expected.byte_length).map_err(|_| CatalogError::InvalidRecord("file length exceeds SQLite range"))?, digest.as_slice(), expected.sha256.as_slice()])?;
+            tx.execute("INSERT INTO track_keys(track_id,source_sha256,algorithm,key_code) SELECT ?1,source_sha256,algorithm,key_code FROM track_keys WHERE track_id=(SELECT d.track_id FROM track_keys d JOIN tracks t ON t.id=d.track_id WHERE t.sha256=?4 AND t.byte_length=?2 AND d.source_sha256=?4 ORDER BY (d.track_id=?1) DESC,d.track_id LIMIT 1) AND source_sha256=?4 ON CONFLICT(track_id) DO UPDATE SET source_sha256=excluded.source_sha256,algorithm=excluded.algorithm,key_code=excluded.key_code WHERE track_keys.source_sha256<>?3 AND track_keys.source_sha256<>?4", params![id, i64::try_from(expected.byte_length).map_err(|_| CatalogError::InvalidRecord("file length exceeds SQLite range"))?, digest.as_slice(), expected.sha256.as_slice()])?;
             let owners = crate::tempo_store::cue_holders(&tx, id, &expected.sha256)?;
             let local: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM track_hot_cues WHERE track_id=?1 AND source_sha256=?2)", params![id, expected.sha256.as_slice()], |r| r.get(0))?;
             if !local && let Some(&owner) = owners.first() {
@@ -322,6 +324,164 @@ mod tests {
             db.read_waveform(track.id).unwrap().unwrap().source_sha256,
             track.sha256
         );
+    }
+
+    #[test]
+    fn retag_with_own_waveform_keeps_peer_grid_key_and_correction_after_restart() {
+        let (root, mut db, track, _, _) = setup();
+        let grid = oxidj_core::tempo::TempoGrid::new(
+            120.0,
+            (0..140).map(|i| 225 + i * 500).collect(),
+            0.9,
+            "test",
+        )
+        .unwrap();
+        db.store_computed_beat_grid(
+            track.id,
+            track.sha256,
+            crate::TempoBasis {
+                sample_rate: 44_100,
+                duration_ms: 70_000,
+                range_min_bpm: 70,
+                range_max_bpm: 180,
+            },
+            &grid,
+        )
+        .unwrap();
+        db.store_track_key(
+            track.id,
+            track.sha256,
+            "test",
+            Some(oxidj_core::key::Key::Major(2)),
+        )
+        .unwrap();
+        db.set_grid_correction(track.id, track.sha256, 125.5)
+            .unwrap();
+        let path = root.path().join("duplicate-own-waveform.wav");
+        std::fs::write(&path, b"old").unwrap();
+        let copy = db
+            .insert_track(
+                "copy",
+                path.to_str().unwrap(),
+                track.sha256,
+                track.byte_length,
+            )
+            .unwrap();
+        db.store_waveform(copy.id, copy.sha256, &peaks()).unwrap();
+        std::fs::write(&path, b"new duplicate tags").unwrap();
+        let (new, length) = crate::file_sha256(&path).unwrap();
+        assert!(
+            db.reconcile_source(&copy, new, length, Some(&peaks()), false)
+                .unwrap()
+        );
+        drop(db);
+        let db = Catalog::open(root.path().join("catalog.sqlite")).unwrap();
+        assert_eq!(db.computed_beat_grid(copy.id).unwrap().unwrap().grid, grid);
+        assert_eq!(
+            db.track_key(copy.id).unwrap().unwrap().key,
+            Some(oxidj_core::key::Key::Major(2))
+        );
+        assert_eq!(db.grid_correction(copy.id, new).unwrap(), Some(125.5));
+        assert_eq!(db.computed_beat_grid(track.id).unwrap().unwrap().grid, grid);
+    }
+
+    #[test]
+    fn retag_uses_independent_donors_and_prefers_own_results() {
+        for own in [false, true] {
+            let (root, mut db, waveform_donor, _, _) = setup();
+            let make_copy = |db: &mut Catalog, name: &str| {
+                let path = root.path().join(name);
+                std::fs::write(&path, b"old").unwrap();
+                db.insert_track(
+                    name,
+                    path.to_str().unwrap(),
+                    waveform_donor.sha256,
+                    waveform_donor.byte_length,
+                )
+                .unwrap()
+            };
+            let grid_donor = make_copy(&mut db, "grid.wav");
+            let key_donor = make_copy(&mut db, "key.wav");
+            let target = make_copy(&mut db, "target.wav");
+            let grid = oxidj_core::tempo::TempoGrid::new(
+                120.0,
+                (0..140).map(|i| 225 + i * 500).collect(),
+                0.9,
+                "test",
+            )
+            .unwrap();
+            let basis = crate::TempoBasis {
+                sample_rate: 44_100,
+                duration_ms: 70_000,
+                range_min_bpm: 70,
+                range_max_bpm: 180,
+            };
+            db.store_computed_beat_grid(grid_donor.id, grid_donor.sha256, basis, &grid)
+                .unwrap();
+            db.store_track_key(
+                key_donor.id,
+                key_donor.sha256,
+                "peer",
+                Some(oxidj_core::key::Key::Major(2)),
+            )
+            .unwrap();
+            if own {
+                let own_grid = oxidj_core::tempo::TempoGrid::new(
+                    125.0,
+                    (0..140).map(|i| 100 + i * 480).collect(),
+                    0.9,
+                    "own",
+                )
+                .unwrap();
+                db.store_computed_beat_grid(target.id, target.sha256, basis, &own_grid)
+                    .unwrap();
+                db.store_track_key(
+                    target.id,
+                    target.sha256,
+                    "own",
+                    Some(oxidj_core::key::Key::Minor(5)),
+                )
+                .unwrap();
+            }
+            std::fs::write(&target.path, b"new duplicate tags").unwrap();
+            let (new, length) = crate::file_sha256(std::path::Path::new(&target.path)).unwrap();
+            assert!(
+                db.reconcile_source(&target, new, length, Some(&peaks()), false)
+                    .unwrap()
+            );
+            assert_eq!(
+                db.computed_beat_grid(target.id)
+                    .unwrap()
+                    .unwrap()
+                    .grid
+                    .bpm(),
+                if own { 125.0 } else { 120.0 }
+            );
+            assert_eq!(
+                db.track_key(target.id).unwrap().unwrap().key,
+                Some(if own {
+                    oxidj_core::key::Key::Minor(5)
+                } else {
+                    oxidj_core::key::Key::Major(2)
+                })
+            );
+            assert_eq!(
+                db.read_waveform(target.id).unwrap().unwrap().source_sha256,
+                new
+            );
+            assert_eq!(
+                db.read_track(waveform_donor.id).unwrap().unwrap(),
+                waveform_donor
+            );
+            assert_eq!(
+                db.computed_beat_grid(grid_donor.id).unwrap().unwrap().grid,
+                grid
+            );
+            assert_eq!(
+                db.track_key(key_donor.id).unwrap().unwrap().key,
+                Some(oxidj_core::key::Key::Major(2))
+            );
+        }
     }
 
     #[test]
