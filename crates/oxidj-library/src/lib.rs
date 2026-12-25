@@ -1044,12 +1044,18 @@ impl Catalog {
     }
     /// Results are ordered by stable local ID; presentation sorting belongs to callers.
     pub fn list_track_details(&self) -> Result<Vec<TrackDetails>, CatalogError> {
+        self.track_details_matching(None)
+    }
+
+    fn track_details_matching(&self, id: Option<i64>) -> Result<Vec<TrackDetails>, CatalogError> {
         let mut statement = self.connection.prepare(
             "SELECT t.id,t.path,t.sha256,t.byte_length,f.duration_seconds,f.sample_rate,\
              f.channels,f.bit_depth FROM tracks t \
-             LEFT JOIN audio_facts f ON f.track_id=t.id ORDER BY t.id",
+             LEFT JOIN audio_facts f ON f.track_id=t.id \
+             WHERE ?1 IS NULL OR (t.sha256=(SELECT sha256 FROM tracks WHERE id=?1) \
+             AND t.byte_length=(SELECT byte_length FROM tracks WHERE id=?1)) ORDER BY t.id",
         )?;
-        let rows = statement.query_map([], |row| {
+        let rows = statement.query_map([id], |row| {
             let id: i64 = row.get(0)?;
             let digest: Vec<u8> = row.get(2)?;
             let byte_length: i64 = row.get(3)?;
@@ -1095,6 +1101,14 @@ impl Catalog {
             });
         }
         Ok(tracks)
+    }
+
+    /// Retrieve a single identical-content group for a catalog reference.
+    pub fn track_group(&self, id: oxidj_core::TrackId) -> Result<Option<TrackGroup>, CatalogError> {
+        let key = i64::try_from(id.as_u64())
+            .map_err(|_| CatalogError::InvalidRecord("track ID exceeds SQLite range"))?;
+        let copies = self.track_details_matching(Some(key))?;
+        Ok((!copies.is_empty()).then_some(TrackGroup { copies }))
     }
 
     /// Build a non-destructive snapshot of identical catalog copies. Callers
@@ -2121,6 +2135,16 @@ mod tests {
                 .unwrap();
         }
         let groups = db.list_track_groups().unwrap();
+        assert_eq!(
+            db.track_group(oxidj_core::TrackId::new(3).unwrap())
+                .unwrap(),
+            Some(groups[0].clone())
+        );
+        assert_eq!(
+            db.track_group(oxidj_core::TrackId::new(99).unwrap())
+                .unwrap(),
+            None
+        );
         assert_eq!(groups.len(), 3);
         assert_eq!(
             groups[0]
