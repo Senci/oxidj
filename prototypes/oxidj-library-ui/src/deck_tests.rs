@@ -2189,6 +2189,17 @@ fn saved_cues_conflicting_copies_remain_distinct_after_peer_write_and_restart() 
     assert_eq!(h.deck(1).pads[3], Some(7000.0));
     assert_eq!(h.deck(1).pads[4], None);
     assert!(h.app.preparation_conflicts.contains_key(&original.id));
+    drop(h);
+    let mut h = Harness::new(db.clone());
+    h.app.show_decks = true;
+    h.app.load_deck(0, original.id.as_u64());
+    h.app.load_deck(1, peer.id.as_u64());
+    h.wait_audio();
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5000.0));
+    assert_eq!(h.deck(0).pads[4], Some(9000.0));
+    assert_eq!(h.deck(1).pads[3], Some(7000.0));
+    assert_eq!(h.deck(1).pads[4], None);
     h.clear_pad_menu(0, 3);
     h.wait_cues();
     h.clear_pad_menu(0, 4);
