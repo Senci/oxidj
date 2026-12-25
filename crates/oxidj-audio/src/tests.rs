@@ -639,6 +639,46 @@ fn leave_loop_is_idempotent_after_out_and_keeps_transport() {
 }
 
 #[test]
+fn saved_loop_recall_accepts_exact_minimum_at_44100_hz() {
+    let rate = 44_100;
+    for keylock in [false, true] {
+        let (mut e, mut r) = Engine::manual(rate);
+        e.send(Command::Load {
+            deck: 0,
+            id: 1,
+            track: Arc::new(TrackPcm::new(rate, vec![0.0; rate as usize * 2]).unwrap()),
+        });
+        e.send(Command::KeyLock {
+            deck: 0,
+            on: keylock,
+        });
+        let frame = |ms: f64| ms * f64::from(rate) / 1000.0;
+        let (start, end) = (frame(3.0), frame(13.0));
+        e.send(Command::RecallLoop {
+            deck: 0,
+            start,
+            end,
+        });
+        render(&mut r, 1);
+        assert_eq!(e.deck(0).loop_range, Some((start, end)));
+        assert_eq!((e.deck(0).frame, e.deck(0).playing), (start, false));
+        for short_end in [frame(12.0), end - 0.0001] {
+            e.send(Command::RecallLoop {
+                deck: 0,
+                start,
+                end: short_end,
+            });
+            render(&mut r, 1);
+            assert_eq!(e.deck(0).loop_range, Some((start, end)));
+        }
+        e.send(Command::TogglePlay { deck: 0 });
+        render(&mut r, 1000);
+        assert!(e.deck(0).playing);
+        assert!((start..end).contains(&e.deck(0).frame));
+    }
+}
+
+#[test]
 fn saved_loop_recall_refuses_invalid_ranges_without_changing_transport() {
     let (mut e, mut r) = setup(100_000);
     e.send(Command::RecallLoop {

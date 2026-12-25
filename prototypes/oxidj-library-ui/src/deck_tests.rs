@@ -1949,6 +1949,44 @@ fn edited_tags_f5_keeps_real_pad_and_source_identity() {
 }
 
 #[test]
+fn saved_loops_minimum_44100_hz_pad_reaches_audio_engine() {
+    let (root, mut h) = fresh("saved-loop-minimum", 20.0);
+    let catalog = h.app.catalog.as_mut().unwrap();
+    let track = track_of(catalog, "a-120.wav").track;
+    catalog
+        .set_hot_cue(
+            track.id,
+            track.sha256,
+            4,
+            oxidj_library::SavedHotCue {
+                start_ms: 3,
+                end_ms: Some(13),
+                name: None,
+                colour: None,
+            },
+        )
+        .unwrap();
+    h.app.reload();
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    assert!(matches!(h.deck(0).audio, DeckAudio::Ready { rate: 44_100 }));
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.settle();
+    let state = h.app.decks.engine.deck(0);
+    assert_eq!(state.loop_range, Some((132.3, 573.3)));
+    assert_eq!((state.frame, state.playing), (132.3, false));
+    h.click(h.layout().play[0].unwrap().center());
+    for _ in 0..3 {
+        h.settle();
+        let state = h.app.decks.engine.deck(0);
+        assert_eq!(state.loop_range, Some((132.3, 573.3)));
+        assert!(state.playing && (132.3..573.3).contains(&state.frame));
+    }
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn saved_loops_real_pad_saves_active_range_and_restarts_it_with_one_press() {
     let (root, mut h) = fresh("saved-loop-recall", 20.0);
     h.select_and_load("a-120.wav", egui::Key::A);

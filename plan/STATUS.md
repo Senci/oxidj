@@ -1,6 +1,6 @@
 # Project Status
 
-## Saved loops (v38) — all stages implemented, final gate/review pending
+## Saved loops (v38) — review boundary rework, final gate/re-review pending
 
 Task `t_538a6343`, branch `feature/saved-loops-v38`, based on `d9601b7`.
 Format 15 preserves v14 cue rows and adds optional end/name/colour, with range
@@ -27,7 +27,13 @@ loop counts, exact CLI Type 4/range/name/RGB verification and app export notice.
 CLI export suite: 32 passed, one ignored. Update/backup retains complete loops;
 RT probe including LeaveLoop: 1,500 renders, zero alloc/free/heap changes.
 CLI counts and app loop notice each failed before implementation, then passed.
-Final full gate and independent review remain. This feature is not installed;
+Final full gate and independent review remain. Review found floating-point
+rejection of exactly-minimum 3–13 ms loops at 44.1 kHz. A bounded rounding
+allowance fixes recall without rounding the endpoints; regression reproduced
+failure before the fix. Final focused checks: audio 86 unit + 5 cue + 1 RT tests
+passed; saved-loop production widgets 9 passed, including actual engine boundary
+state. The previous full gate passed on `9b9abd0`; the rework gate/re-review
+remain pending. This feature is not installed;
 older OxiDJ versions cannot open format 15 after upgrade.
 [Rules and evidence](../docs/milestones/v38-saved-loops/README.md). Screenshots
 and real Rekordbox validation follow separately.

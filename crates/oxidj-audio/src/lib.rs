@@ -539,14 +539,21 @@ impl DeckState {
     }
 
     fn apply_command(&mut self, command: Command) {
-        if let Command::RecallLoop { start, end, .. } = command
-            && (!start.is_finite()
+        if let Command::RecallLoop { start, end, .. } = command {
+            let minimum = self.min_loop();
+            // Independently converted millisecond endpoints can lose a few
+            // ULPs on subtraction. Allow only rounding noise, capped well below
+            // one sample even for large positions; keep the exact endpoints.
+            let rounding = (4.0 * f64::EPSILON * end.abs().max(minimum)).min(1e-6);
+            if !start.is_finite()
                 || !end.is_finite()
                 || start < 0.0
+                || end <= start
                 || end > self.frames()
-                || end - start < self.min_loop())
-        {
-            return;
+                || end - start < minimum - rounding
+            {
+                return;
+            }
         }
         // Every jump or start restarts the stretch history; tempo, gain and
         // loop edges at the current position do not.
