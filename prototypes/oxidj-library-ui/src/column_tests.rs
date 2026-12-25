@@ -146,10 +146,17 @@ fn fits_deck_filters_the_production_playlist() {
                     location: "file://localhost/missing-two".into(),
                     ..Default::default()
                 },
+                LibraryTrack {
+                    title: "Alpha match".into(),
+                    location: "file://localhost/alpha-match".into(),
+                    tempo_hundredths_bpm: 12000,
+                    key: Some("12A".into()),
+                    ..Default::default()
+                },
             ],
             roots: vec![oxidj_library::LibraryNode::Playlist {
                 name: "Matches".into(),
-                members: vec![0, 1, 2, 3],
+                members: vec![0, 1, 2, 3, 4],
             }],
         })
         .unwrap();
@@ -190,6 +197,15 @@ fn fits_deck_filters_the_production_playlist() {
     assert!(labels.iter().any(|(s, _)| s == "2 · Fits"));
     assert!(!labels.iter().any(|(s, _)| s == "1 · Deck song"));
     assert!(!labels.iter().any(|(s, _)| s == "3 · Wrong key"));
+    let alpha = text_rect(&mut shell, "5 · Alpha match");
+    let fits = text_rect(&mut shell, "2 · Fits");
+    assert!(alpha.top() < fits.top(), "same key ranks first");
+    let title = header(&mut shell, "Title");
+    shell.click(title.center());
+    shell.click(title.center());
+    let alpha = text_rect(&mut shell, "5 · Alpha match");
+    let fits = text_rect(&mut shell, "2 · Fits");
+    assert!(fits.top() < alpha.top(), "header overrides match ranking");
     shell.app.decks.active = 1;
     let out = shell.settle();
     assert_eq!(

@@ -104,6 +104,7 @@ fn fit_score(row: &Row, fit: Fit) -> Option<(u8, f64)> {
 
 #[derive(Default)]
 pub(crate) struct TableState {
+    fit_sort: Option<(usize, bool)>,
     deck_bpm: Option<(u64, u64, Option<f64>)>,
     fit_timing: Option<(usize, u64, f64, std::time::Instant, f64)>,
     fit_missing: (usize, usize),
@@ -148,6 +149,7 @@ fn row_id(playlist: bool, key: u64) -> egui::Id {
 
 impl LibraryApp {
     pub(crate) fn toggle_fit_deck(&mut self) {
+        self.table.fit_sort = None;
         self.fits_deck = if self.fits_deck.is_some() {
             None
         } else {
@@ -391,6 +393,7 @@ impl LibraryApp {
 
     pub(crate) fn clear_filters(&mut self) {
         self.fits_deck = None;
+        self.table.fit_sort = None;
         self.filter_min_bpm.clear();
         self.filter_max_bpm.clear();
         self.filter_key.clear();
@@ -432,9 +435,13 @@ impl LibraryApp {
             ],
             filter_availability: self.filter_availability,
             availability: self.availability_filter.filter(|_| members.is_none()),
-            sort: match members {
-                Some(_) => self.imported_sort,
-                None => Some((self.sort as usize, self.descending)),
+            sort: if fit.is_some() {
+                self.table.fit_sort
+            } else {
+                match members {
+                    Some(_) => self.imported_sort,
+                    None => Some((self.sort as usize, self.descending)),
+                }
             },
             fit,
         };
@@ -489,15 +496,15 @@ impl LibraryApp {
                 Some((index, row, score))
             })
             .collect();
-        if let Some(fit) = key.fit {
+        if let Some((column, descending)) = key.sort {
+            rows.sort_by(|a, b| a.1.compare(b.1, column, descending));
+        } else if let Some(fit) = key.fit {
             let _ = fit;
             rows.sort_by(|a, b| {
                 let a = a.2.unwrap();
                 let b = b.2.unwrap();
                 a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))
             });
-        } else if let Some((column, descending)) = key.sort {
-            rows.sort_by(|a, b| a.1.compare(b.1, column, descending));
         }
         let rows: Vec<usize> = rows.into_iter().map(|(index, _, _)| index).collect();
         self.table.fit_missing = missing;
@@ -646,13 +653,16 @@ impl LibraryApp {
         let table = ui.available_rect_before_wrap();
         self.shell.table = Some(table);
         let is_playlist = members.is_some();
-        let (mut columns, rows, sort) = if is_playlist {
+        let (mut columns, rows, mut sort) = if is_playlist {
             let s = &self.settings;
             (s.playlist_columns, &self.rows.imported, self.imported_sort)
         } else {
             let sort = Some((self.sort as usize, self.descending));
             (self.settings.catalog_columns, &self.rows.catalog, sort)
         };
+        if self.fits_deck.is_some() {
+            sort = self.table.fit_sort;
+        }
         // Column fitting measures every row; it only runs when asked for.
         let fit = |ui: &egui::Ui| fit_column_values(ui, rows);
         let reserve = columns_reserve(table.width());
@@ -778,9 +788,21 @@ impl LibraryApp {
             };
             ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
         }
+        if self.fits_deck.is_some()
+            && let Some(index) = sort_by
+        {
+            self.table.fit_sort = match self.table.fit_sort {
+                _ if index == POSITION => None,
+                Some((old, false)) if old == index => Some((index, true)),
+                Some((old, true)) if old == index && is_playlist => None,
+                _ => Some((index, false)),
+            };
+        }
         if is_playlist {
             self.settings.playlist_columns = columns;
-            if let Some(index) = sort_by {
+            if self.fits_deck.is_none()
+                && let Some(index) = sort_by
+            {
                 // Third click: back to the playlist's own order.
                 self.imported_sort = match self.imported_sort {
                     _ if index == POSITION => None,
@@ -791,7 +813,9 @@ impl LibraryApp {
             }
         } else {
             self.settings.catalog_columns = columns;
-            if let Some(index) = sort_by {
+            if self.fits_deck.is_none()
+                && let Some(index) = sort_by
+            {
                 let sort = Sort::ALL[index];
                 self.descending = self.sort == sort && !self.descending;
                 self.sort = sort;
