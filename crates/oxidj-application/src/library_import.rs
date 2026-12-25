@@ -1678,32 +1678,41 @@ pub fn export_library_xml(
         }
         let mut linked: HashMap<usize, Vec<_>> = HashMap::new();
         for (id, position) in &links {
-            if let Some(key) = group_by_id.get(id)
-                && let Some(values) = holders.get(key)
-            {
-                linked
-                    .entry(*position)
-                    .or_default()
-                    .extend(values.iter().copied());
-            }
+            linked.entry(*position).or_default().push(*id);
         }
+        let mut conflicting_groups = HashSet::new();
         for (position, track) in snapshot.tracks.iter_mut().enumerate() {
             if omitted.contains(&position) {
                 continue;
             }
-            let selected = if let Some(id) = own.get(&order[position]) {
-                saved.get(id).copied()
+            let mut ids = if let Some(id) = own.get(&order[position]) {
+                vec![*id]
             } else {
-                linked.get_mut(&order[position]).and_then(|values| {
-                    values.sort_by_key(|(id, _)| id.as_u64());
-                    if let Some((_, first)) = values.first()
-                        && values.iter().any(|(_, cues)| cues != first)
-                    {
-                        saved_cue_conflicts += 1;
-                    }
-                    values.first().map(|(_, cues)| *cues)
-                })
+                linked.get(&order[position]).cloned().unwrap_or_default()
             };
+            ids.sort_by_key(|id| id.as_u64());
+            let keys: Vec<_> = ids
+                .iter()
+                .filter_map(|id| group_by_id.get(id).copied())
+                .collect();
+            for key in &keys {
+                if let Some(values) = holders.get(key)
+                    && let Some((_, first)) = values.first()
+                    && values.iter().any(|(_, cues)| cues != first)
+                {
+                    conflicting_groups.insert(*key);
+                }
+            }
+            let selected = ids
+                .iter()
+                .find_map(|id| saved.get(id).copied())
+                .or_else(|| {
+                    keys.iter()
+                        .filter_map(|key| holders.get(key))
+                        .flat_map(|values| values.iter())
+                        .min_by_key(|(id, _)| id.as_u64())
+                        .map(|(_, cues)| *cues)
+                });
             if let Some(cues) = selected {
                 let mut written = false;
                 for (slot, ms) in cues.into_iter().enumerate() {
@@ -1730,6 +1739,7 @@ pub fn export_library_xml(
                 saved_cue_tracks += usize::from(written);
             }
         }
+        saved_cue_conflicts = conflicting_groups.len();
     }
     let decisions = add_selected_computed_grids(&opened, &mut snapshot, |p| {
         !omitted.contains(&p) && (computed_grids || own_positions.contains(&p))
@@ -1822,6 +1832,56 @@ mod tests {
                 sort_order: 1,
             }],
         }
+    }
+
+    #[test]
+    fn imported_track_prefers_its_linked_copy_over_lower_identical_holder() {
+        let dir = std::env::temp_dir().join(format!(
+            "oxidj-export-priority-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("catalog.sqlite");
+        let mut catalog = Catalog::open(&path).unwrap();
+        let other = catalog
+            .insert_track("fixture", "/other/b.wav", [7; 32], 8)
+            .unwrap()
+            .id;
+        let linked = catalog
+            .insert_track("fixture-linked", "/m/Contents/a.wav", [7; 32], 8)
+            .unwrap()
+            .id;
+        catalog.set_hot_cue(other, [7; 32], 1, 1000).unwrap();
+        // Construct a pre-v33 divergent-copy fixture; normal cue writes synchronize holders.
+        assert!(std::process::Command::new("sqlite3")
+            .arg(&path)
+            .arg(format!("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) SELECT {},1,2000,sha256 FROM tracks WHERE id={}", linked.as_u64(), linked.as_u64()))
+            .status().unwrap().success());
+        catalog
+            .import_library(&LibrarySnapshot {
+                tracks: vec![LibraryTrack {
+                    title: "A".into(),
+                    duration_seconds: 30,
+                    location: "file://localhost/Contents/a.wav".into(),
+                    ..LibraryTrack::default()
+                }],
+                roots: vec![LibraryNode::Playlist {
+                    name: "P".into(),
+                    members: vec![0],
+                }],
+            })
+            .unwrap();
+        drop(catalog);
+        let output = dir.join("export.xml");
+        let report = export_library_xml(&path, &output, None, false).unwrap();
+        let xml = std::fs::read_to_string(output).unwrap();
+        assert!(xml.contains("Start=\"2.000\" Num=\"0\""), "{xml}");
+        assert_eq!(report.saved_cue_conflicts, 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
