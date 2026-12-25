@@ -88,7 +88,7 @@ fn fits_deck_refuses_a_loaded_song_without_bpm_or_key() {
     shell.app.load_deck(0, tracks[0].id.as_u64());
     let out = shell.settle();
     shell.click(find(&nodes(&out), "Fits deck A").2.center());
-    assert!(!shell.app.fits_deck);
+    assert!(shell.app.fits_deck.is_none());
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -174,7 +174,7 @@ fn fits_deck_filters_the_production_playlist() {
         }],
         modifiers,
     );
-    assert!(shell.app.fits_deck, "Ctrl+M enables matching");
+    assert_eq!(shell.app.fits_deck, Some(0), "Ctrl+M enables matching");
     shell.frame(
         vec![egui::Event::Key {
             key: egui::Key::M,
@@ -190,13 +190,21 @@ fn fits_deck_filters_the_production_playlist() {
     assert!(labels.iter().any(|(s, _)| s == "2 · Fits"));
     assert!(!labels.iter().any(|(s, _)| s == "1 · Deck song"));
     assert!(!labels.iter().any(|(s, _)| s == "3 · Wrong key"));
+    shell.app.decks.active = 1;
+    let out = shell.settle();
+    assert_eq!(
+        shell.app.fits_deck,
+        Some(0),
+        "switching decks keeps matching enabled"
+    );
+    assert!(texts(&out).iter().any(|(s, _)| s == "2 · Fits"));
     shell.app.search = "Missing metadata".into();
     let out = shell.settle();
     assert!(texts(&out).iter().any(|(s, _)| s.contains("1 missing BPM")
         && s.contains("1 missing key")
         && s.contains("Analyze")));
     shell.app.clear_filters();
-    assert!(!shell.app.fits_deck, "clear filters ends matching");
+    assert!(shell.app.fits_deck.is_none(), "clear filters ends matching");
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }

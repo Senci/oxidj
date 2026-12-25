@@ -38,19 +38,19 @@ impl LibraryApp {
                 ui.allocate_ui_with_layout(row, layout, |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     self.filter_button(ui, tokens);
-                    let deck = self.decks.active;
+                    let deck = self.fits_deck.unwrap_or(self.decks.active);
                     let label = if deck == 0 {
                         "Fits deck A"
                     } else {
                         "Fits deck B"
                     };
                     let reason = self.fit_deck_reason();
-                    let enabled = reason.is_none();
+                    let enabled = self.fits_deck.is_some() || reason.is_none();
                     if tool_button(ui, tokens, Icon::Activity, word(label), label, enabled)
                         .on_hover_text(reason.unwrap_or(label))
                         .clicked()
                     {
-                        self.fits_deck = !self.fits_deck;
+                        self.toggle_fit_deck();
                     }
                     ui.separator();
                     let mut button = |ui: &mut egui::Ui, icon, label, name: &str, on, does| {
@@ -302,8 +302,8 @@ impl LibraryApp {
                 i.consume_key(Modifiers::COMMAND, Key::M),
             )
         });
-        if matching && (self.fits_deck || self.fit_deck_reason().is_none()) {
-            self.fits_deck = !self.fits_deck;
+        if matching && (self.fits_deck.is_some() || self.fit_deck_reason().is_none()) {
+            self.toggle_fit_deck();
         }
         if add && !self.busy() {
             self.open_import_dialog();

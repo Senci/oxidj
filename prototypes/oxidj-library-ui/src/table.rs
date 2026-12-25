@@ -147,11 +147,20 @@ fn row_id(playlist: bool, key: u64) -> egui::Id {
 }
 
 impl LibraryApp {
+    pub(crate) fn toggle_fit_deck(&mut self) {
+        self.fits_deck = if self.fits_deck.is_some() {
+            None
+        } else {
+            Some(self.decks.active)
+        };
+    }
+
     fn update_fit_timing(&mut self, ctx: &egui::Context) {
         let bpm = self.fit_deck_bpm();
-        let deck = &self.decks.decks[self.decks.active];
+        let deck_index = self.fits_deck.unwrap_or(self.decks.active);
+        let deck = &self.decks.decks[deck_index];
         let Some(track) = deck.track.as_ref() else {
-            self.fits_deck = false;
+            self.fits_deck = None;
             self.table.fit_timing = None;
             return;
         };
@@ -161,9 +170,7 @@ impl LibraryApp {
         };
         let now = std::time::Instant::now();
         match &mut self.table.fit_timing {
-            Some((d, id, candidate, changed, stable))
-                if *d == self.decks.active && *id == track.id =>
-            {
+            Some((d, id, candidate, changed, stable)) if *d == deck_index && *id == track.id => {
                 if *candidate != next {
                     *candidate = next;
                     *changed = now;
@@ -177,13 +184,13 @@ impl LibraryApp {
                     ctx.request_repaint_after(std::time::Duration::from_millis(250));
                 }
             }
-            _ => self.table.fit_timing = Some((self.decks.active, track.id, next, now, next)),
+            _ => self.table.fit_timing = Some((deck_index, track.id, next, now, next)),
         }
     }
 
     /// Cache a loaded song's library BPM across frames and catalog generations.
     pub(crate) fn fit_deck_bpm(&mut self) -> Option<f64> {
-        let deck = &self.decks.decks[self.decks.active];
+        let deck = &self.decks.decks[self.fits_deck.unwrap_or(self.decks.active)];
         let track = deck.track.as_ref()?;
         let id = track.id;
         let generation = self.rows.generation;
@@ -206,7 +213,8 @@ impl LibraryApp {
 
     pub(crate) fn fit_deck_reason(&mut self) -> Option<&'static str> {
         let bpm = self.fit_deck_bpm();
-        let Some(track) = &self.decks.decks[self.decks.active].track else {
+        let Some(track) = &self.decks.decks[self.fits_deck.unwrap_or(self.decks.active)].track
+        else {
             return Some("Load a song on this deck first.");
         };
         let key = track
@@ -368,7 +376,7 @@ impl LibraryApp {
 
     /// Filters are set (the availability filter of the side bar included).
     pub(crate) fn filtered(&self) -> bool {
-        self.fits_deck
+        self.fits_deck.is_some()
             || self.filter_availability != 0
             || self.availability_filter.is_some()
             || [
@@ -382,7 +390,7 @@ impl LibraryApp {
     }
 
     pub(crate) fn clear_filters(&mut self) {
-        self.fits_deck = false;
+        self.fits_deck = None;
         self.filter_min_bpm.clear();
         self.filter_max_bpm.clear();
         self.filter_key.clear();
@@ -394,7 +402,7 @@ impl LibraryApp {
     /// Indices (into the library or the playlist) of the rows to show.
     fn visible_rows(&mut self, members: Option<&[usize]>) -> Vec<usize> {
         let bpm = self.fit_deck_bpm();
-        let deck = &self.decks.decks[self.decks.active];
+        let deck = &self.decks.decks[self.fits_deck.unwrap_or(self.decks.active)];
         let fit = deck
             .track
             .as_ref()
@@ -410,7 +418,7 @@ impl LibraryApp {
                 tempo_on: self.fit_tempo,
                 key_on: self.fit_key,
             })
-            .filter(|_| self.fits_deck);
+            .filter(|_| self.fits_deck.is_some());
         let key = ViewKey {
             generation: self.rows.generation,
             tracks: members.map_or(self.rows.catalog.len(), <[usize]>::len),
@@ -882,7 +890,7 @@ impl LibraryApp {
                 if total > 0 {
                     ui.label(egui::RichText::new("No tracks match").strong());
                     ui.label(muted("Nothing here fits the search and filters."));
-                    if self.fits_deck {
+                    if self.fits_deck.is_some() {
                         let (bpm, key) = self.table.fit_missing;
                         ui.label(muted(&format!(
                             "{bpm} missing BPM; {key} missing key. Analyze can fill them."
