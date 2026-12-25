@@ -255,6 +255,7 @@ pub(crate) struct SavedCues {
     #[cfg(test)]
     reply_before_reload: Option<Reply>,
     sessions: HashMap<Key, Session>,
+    peer_refreshes: std::collections::HashSet<u64>,
     pending: usize,
     pub(crate) source_progress: Option<std::sync::Arc<crate::imports::Progress>>,
     pub(crate) source_import_summary: Option<String>,
@@ -1150,6 +1151,11 @@ impl LibraryApp {
                 _ => {}
             }
             self.saved_cues.pending -= 1;
+            let refresh_peers = matches!(
+                &reply,
+                Reply::Changed(_, _, _, Ok(()))
+                    | Reply::Conditional(_, _, _, Ok(ConditionalResult::Accepted(_)))
+            );
             let key = match reply {
                 Reply::Rebound(..)
                 | Reply::Replaced(..)
@@ -1158,6 +1164,7 @@ impl LibraryApp {
                 | Reply::Skipped
                 | Reply::BatchDone(_) => unreachable!(),
                 Reply::Loaded(key, order, result) => {
+                    let peer_refresh = self.saved_cues.peer_refreshes.remove(&order);
                     for deck in &mut self.decks.decks {
                         if deck.saved_cues.key.as_ref() == Some(&key)
                             && deck.saved_cues.awaiting == Some(order)
@@ -1169,6 +1176,15 @@ impl LibraryApp {
                     match result {
                         Ok(pads) => {
                             session.saved = pads;
+                            if peer_refresh {
+                                for slot in 0..PADS {
+                                    if session.write_errors[slot].is_none()
+                                        && session.edits[slot].is_some_and(|(edit, _)| edit < order)
+                                    {
+                                        session.edits[slot] = None;
+                                    }
+                                }
+                            }
                             session.error = None;
                             session.rejected_before = None;
                         }
@@ -1248,6 +1264,40 @@ impl LibraryApp {
                 }
             };
             self.saved_cues.apply(&key, &mut self.decks.decks);
+            if refresh_peers {
+                let length = self
+                    .tracks
+                    .iter()
+                    .find(|t| t.track.id.as_u64() == key.id)
+                    .map(|t| t.track.byte_length);
+                let peers: std::collections::HashSet<_> = self
+                    .decks
+                    .decks
+                    .iter()
+                    .filter_map(|deck| deck.saved_cues.key.as_ref())
+                    .filter(|peer| {
+                        peer.db == key.db && peer.source == key.source && peer.id != key.id
+                    })
+                    .filter(|peer| {
+                        length.is_some()
+                            && self.tracks.iter().any(|t| {
+                                t.track.id.as_u64() == peer.id
+                                    && Some(t.track.byte_length) == length
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                for peer in peers {
+                    let order = NEXT_EDIT.fetch_add(1, Ordering::Relaxed);
+                    if self
+                        .saved_cues
+                        .send(Request::Load(peer, order, false))
+                        .is_ok()
+                    {
+                        self.saved_cues.peer_refreshes.insert(order);
+                    }
+                }
+            }
         }
         if source_rebound || source_replaced {
             #[cfg(test)]

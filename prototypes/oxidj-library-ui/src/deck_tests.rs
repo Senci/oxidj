@@ -2109,6 +2109,13 @@ fn saved_cues_identical_copies_sync_both_decks() {
     h.click(h.layout().pads[0].unwrap()[3].center());
     h.wait_cues();
     assert_eq!(h.deck(1).pads[3], Some(5_000.0));
+    h.clear_pad_menu(0, 3);
+    h.wait_cues();
+    assert_eq!(h.deck(1).pads[3], None);
+    h.key(egui::Key::Z, egui::Modifiers::COMMAND);
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(h.deck(1).pads[3], Some(5_000.0));
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
