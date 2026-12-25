@@ -53,6 +53,10 @@ impl LibraryApp {
     pub(crate) fn ui(&mut self, root_ui: &mut egui::Ui) {
         let ctx = &root_ui.ctx().clone();
         self.keys_free = self.keyboard_owner(ctx).is_none();
+        self.row_drag.begin(
+            ctx,
+            !self.dialog_open() && !self.settings_ui.open && self.capture_preset.is_none(),
+        );
         if self.capture_preset.is_none() {
             self.handle_settings_shortcuts(ctx);
             self.handle_theme_shortcuts(ctx);
@@ -1160,7 +1164,27 @@ impl LibraryApp {
             }
         }
         ui.add_space(8.0);
-        SectionHeading { title: "Playlists" }.show(ui, tokens);
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 36.0).max(0.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, 24.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| SectionHeading { title: "Playlists" }.show(ui, tokens),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let add = crate::components::tool_button(
+                    ui,
+                    tokens,
+                    Icon::Plus,
+                    None,
+                    "New playlist folder",
+                    true,
+                );
+                if add.clicked() {
+                    self.new_playlist_folder();
+                }
+            });
+        });
         ui.add_space(4.0);
         self.playlist_tree(ui, tokens);
     }

@@ -305,6 +305,13 @@ impl LibraryApp {
     }
 
     /// Selected row keys, always including the primary one.
+    pub(crate) fn tree_selection_context(&mut self, preserve: bool) {
+        if !preserve {
+            self.table.marked.clear();
+        }
+        self.table.marked_in = self.imported_playlist.clone();
+    }
+
     pub(crate) fn selection(&self) -> BTreeSet<u64> {
         let Some(primary) = self.primary() else {
             return BTreeSet::new();
@@ -756,6 +763,9 @@ impl LibraryApp {
         let palette = self.settings.deck_palette;
         let badges = [0, 1].map(|d| crate::decks::deck_colours(palette, d, tokens));
         let empty = visible.is_empty();
+        let drag_started = self.row_drag.started;
+        let drag_gesture = self.row_drag.gesture;
+        let mut drag_rows = Vec::new();
         egui::ScrollArea::horizontal()
             .id_salt(("track-columns", is_playlist))
             .auto_shrink([false, false])
@@ -823,8 +833,9 @@ impl LibraryApp {
                         if response.has_focus() {
                             focused = Some((id, key));
                         }
-                        if response.clicked()
-                            || response.drag_started()
+                        drag_rows.push((response.id, response.rect.intersect(ui.clip_rect())));
+                        if (response.clicked() && !drag_gesture)
+                            || drag_started == Some(response.id)
                             || response.secondary_clicked()
                         {
                             clicked = Some((key, response.clone()));
@@ -844,6 +855,9 @@ impl LibraryApp {
                 rows_view = (out.state.clamped_offset().y, out.inner_rect.height());
             });
         column_dropdown(ui, &mut columns, &fit, table, hidden);
+        for (id, rect) in drag_rows {
+            self.row_drag.row(id, rect, ui);
+        }
         self.table.scroll_to = None;
         (self.table.offset, self.table.height) = rows_view;
         self.table.focused = focused;
@@ -892,7 +906,7 @@ impl LibraryApp {
         if let Some((key, response)) = clicked {
             // The selection changes after the key was handled: drop the key.
             key_action = None;
-            if response.clicked() {
+            if response.clicked() && !self.row_drag.gesture {
                 let modifiers = ui.input(|i| i.modifiers);
                 let how = if modifiers.shift {
                     Pick::Range
@@ -910,7 +924,7 @@ impl LibraryApp {
             } else {
                 self.pick(key, Pick::Only, &order, members);
             }
-            if response.drag_started() {
+            if self.row_drag.started == Some(response.id) {
                 self.load_request = None;
                 self.dragging_track = Some(match members {
                     Some(members) => TrackSource::Imported(members[key as usize]),

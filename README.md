@@ -73,6 +73,26 @@ runs this in the background and refreshes like F5 without stopping decks.
 Same local non-removable destination admission as import applies.
 [Rules, synthetic evidence and restore instructions](docs/milestones/v35-update-from-rekordbox/README.md).
 
+## Tidy playlists and folders
+
+Right-click a playlist to open, rename, duplicate, move or delete it; folders
+also offer a new playlist folder inside. The small **+** beside **Playlists**
+creates a folder even in an empty tree. Drag sidebar rows onto folders or onto
+a row's top/bottom insertion line to reorder them; **Move to…** includes
+**No folder**. Same-name destinations and folder cycles are refused.
+
+**Delete** / **F2** act on a focused sidebar row; the context-menu key or
+**Shift+F10** opens its menu. Deleting a playlist is immediate; deleting a
+non-empty folder confirms its playlist count. Songs, files, cues, grids and own
+tracks stay in your library. The existing **Undo** / **Ctrl+Z** restores the
+exact prior tree unless it changed elsewhere; there is one session-only slot.
+The open playlist follows moves, otherwise falls back to All tracks if deleted.
+XML export uses the saved tree. Edits pause while a Rekordbox update saves.
+
+A deleted Rekordbox playlist is offered again as **new** by the next
+**Update from Rekordbox** if it is still in that source; deletion does not
+record a permanent ignore rule. [Rules and evidence](docs/milestones/v37-tidy-playlists/README.md).
+
 ## Keys (library UI)
 
 `Ctrl+,` Settings · `Ctrl+B` / `Ctrl+I` / `Ctrl+D` navigation / details / deck area · `A` / `B` load the selected track to deck A / B · `Space` play/pause (active deck) · `Q` / `P` cue deck A / B · `1`–`8` hot cues · `Tab` switch active deck. Every deck-area section (detail waveform, overviews, control strip, mixer) collapses with its small icon; the mixer is hidden by default and bypassed bit-exactly while hidden. The Omarchy launcher entry is a user-side setup: `~/.config/omarchy/extensions/omarchy-menu.jsonc`, key `oxidj`, action `uwsm-app -- oxidj-library`.

@@ -321,6 +321,14 @@ fn folder_children(
 impl Catalog {
     /// Capture navigation and all playlist identity chains in the same read transaction.
     pub fn guarded_library_navigation(&self) -> Result<GuardedLibraryNavigation, CatalogError> {
+        self.guarded_playlist_tree_navigation()
+            .map(|(navigation, _)| navigation)
+    }
+
+    /// Displayed navigation, guards and exact editable tree from one read transaction.
+    pub fn guarded_playlist_tree_navigation(
+        &self,
+    ) -> Result<(GuardedLibraryNavigation, crate::TreeSnapshot), CatalogError> {
         fn collect(
             tx: &rusqlite::Transaction<'_>,
             nodes: &[LibraryNode],
@@ -368,8 +376,9 @@ impl Catalog {
             &mut Vec::new(),
             &mut guards,
         )?;
+        let tree = crate::playlist_tree::snapshot(&tx)?;
         tx.commit()?;
-        Ok((navigation, guards))
+        Ok(((navigation, guards), tree))
     }
 
     /// Append a selected track to a root or nested playlist after transactional revalidation.

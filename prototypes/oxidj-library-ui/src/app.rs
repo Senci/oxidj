@@ -206,6 +206,7 @@ pub(crate) struct LibraryApp {
     /// Further selected tracks of the add or create dialog.
     pub(crate) playlist_extra: Vec<oxidj_library::PlaylistTrack>,
     pub(crate) undo: Option<crate::playlists::Undo>,
+    pub(crate) tree_ui: crate::playlist_tree_ui::TreeUi,
     /// The open dialog has not been painted yet.
     pub(crate) dialog_fresh: bool,
     pub(crate) dialog_error: Option<String>,
@@ -234,6 +235,8 @@ pub(crate) struct LibraryApp {
     pub(crate) imported_member: Option<usize>,
     pub(crate) selected_imported: Option<usize>,
     pub(crate) dragging_track: Option<TrackSource>,
+    pub(crate) row_drag: crate::row_drag::RowDrag,
+    pub(crate) rename_target: Option<crate::playlists::RenameTarget>,
     /// Deck asked for with A or B in this frame, see [`LibraryApp::finish_load_request`].
     pub(crate) load_request: Option<usize>,
     /// Nothing owned the keyboard when this frame began. A field or dialog that
@@ -492,6 +495,7 @@ impl LibraryApp {
             catalog_remove_pending: None,
             playlist_extra: vec![],
             undo: None,
+            tree_ui: Default::default(),
             dialog_fresh: false,
             dialog_error: None,
             show_shortcuts: false,
@@ -510,6 +514,8 @@ impl LibraryApp {
             imported_member: None,
             selected_imported: None,
             dragging_track: None,
+            row_drag: Default::default(),
+            rename_target: None,
             load_request: None,
             keys_free: true,
             imported_navigation: Err("Imported playlists have not been loaded".into()),
@@ -748,6 +754,7 @@ impl LibraryApp {
         self.group_index.clear();
         self.preparation_conflicts.clear();
         self.navigation_playlist_guards.clear();
+        self.tree_ui.snapshot = None;
         self.load_error = None;
         self.track_waveform.invalidate();
         match &self.catalog {
@@ -757,8 +764,9 @@ impl LibraryApp {
                     Err(e) => self.load_error = Some(e.to_string()),
                 }
                 self.imported_navigation = db
-                    .guarded_library_navigation()
-                    .map(|(nav, guards)| {
+                    .guarded_playlist_tree_navigation()
+                    .map(|((nav, guards), tree)| {
+                        self.tree_ui.snapshot = Some(tree);
                         self.navigation_playlist_guards = guards;
                         std::sync::Arc::new(nav)
                     })
