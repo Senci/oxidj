@@ -248,7 +248,9 @@ fn edited_tags_f5_unchanged_files_never_dispatch_a_hash_check() {
 fn edited_tags_deck_load_and_cue_preempt_batch_and_stop_never_drops_deck_load() {
     let (root, db, old) = fixture("priority-batch", "flac");
     for i in 0..6 {
-        std::fs::write(root.join(format!("audio/peer-{i}.flac")), FLAC).unwrap();
+        let path = root.join(format!("audio/peer-{i}.flac"));
+        std::fs::write(&path, FLAC).unwrap();
+        retag(&path, &format!("Unique peer {i}"), false);
     }
     let mut c = Catalog::open(&db).unwrap();
     c.import_audio_directory(root.join("audio")).unwrap();
@@ -324,6 +326,8 @@ fn edited_tags_add_folder_reports_all_three_outcomes() {
     let unknown = root.join("audio/unknown.flac");
     std::fs::write(&different, FLAC).unwrap();
     std::fs::write(&unknown, FLAC).unwrap();
+    retag(&different, "Distinct different", false);
+    retag(&unknown, "Distinct unknown", false);
     let mut c = Catalog::open(&db).unwrap();
     c.import_audio_directory(root.join("audio")).unwrap();
     let peaks = c.read_waveform(old.id).unwrap().unwrap().peaks;
