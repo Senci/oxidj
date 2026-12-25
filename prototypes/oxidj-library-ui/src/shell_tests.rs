@@ -90,6 +90,34 @@ fn reload_retains_copy_groups_and_all_playlist_identities() {
 }
 
 #[test]
+fn load_missing_catalog_copy_uses_available_identical_copy() {
+    let (root, db) = catalog_root("load-identical");
+    let original = root.join("audio/tone-a.wav");
+    let copy = root.join("audio/copy.wav");
+    std::fs::copy(&original, &copy).unwrap();
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    let original_id = shell
+        .app
+        .tracks
+        .iter()
+        .find(|t| t.track.path == original.to_string_lossy())
+        .unwrap()
+        .track
+        .id
+        .as_u64();
+    std::fs::remove_file(original).unwrap();
+    shell.app.reload();
+    shell.app.load_deck(0, original_id);
+    assert_eq!(shell.app.decks.decks[0].track.as_ref().unwrap().path, copy);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn imported_playlist_row_resolves_identical_mount_copies() {
     let (root, db) = catalog_root("identical-playlist");
     let source = root.join("audio/tone-a.wav");

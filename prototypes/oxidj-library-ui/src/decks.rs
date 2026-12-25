@@ -2038,9 +2038,24 @@ impl LibraryApp {
     /// Load catalog track `id` onto `deck` (0 = A).
     pub(crate) fn load_deck(&mut self, deck: usize, id: u64) {
         self.pump_saved_cues(None);
-        let Some(item) = self.tracks.iter().find(|t| t.track.id.as_u64() == id) else {
+        let Some(requested) = self.tracks.iter().find(|t| t.track.id.as_u64() == id) else {
             return;
         };
+        let item = if std::path::Path::new(&requested.track.path).is_file() {
+            requested
+        } else {
+            self.track_groups
+                .iter()
+                .find(|group| group.copies.iter().any(|copy| copy.track.id.as_u64() == id))
+                .and_then(|group| {
+                    group
+                        .copies
+                        .iter()
+                        .find(|copy| std::path::Path::new(&copy.track.path).is_file())
+                })
+                .unwrap_or(requested)
+        };
+        let id = item.track.id.as_u64();
         let mut track = DeckTrack::read(self.catalog.as_ref().ok(), item);
         track.name_from(self.row_of(id));
         self.sync_artwork_settings();
