@@ -142,12 +142,32 @@ fn missing_requested_copy_load_prefers_conflicting_holder() {
     for (name, value) in [("copy-b.wav", 100), ("copy-c.wav", 200)] {
         let copy = copies.iter().find(|t| t.path.ends_with(name)).unwrap();
         sql.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,?2,?3)", rusqlite::params![copy.id.as_u64() as i64, value, copy.sha256.as_slice()]).unwrap();
+        sql.execute("INSERT INTO track_grid_corrections(track_id,beat_one_ms,source_sha256) VALUES(?1,?2,?3)", rusqlite::params![copy.id.as_u64() as i64, f64::from(value), copy.sha256.as_slice()]).unwrap();
     }
     drop(sql);
     drop(catalog);
     std::fs::remove_file(&original).unwrap();
     let mut shell = Shell::new(&db, 1440.0);
     shell.app.load_deck(0, requested.id.as_u64());
+    shell.app.selected = Some(requested.id.as_u64());
+    let output = shell.settle();
+    let painted: Vec<_> = texts(&output).into_iter().map(|(text, _)| text).collect();
+    assert!(
+        painted
+            .iter()
+            .any(|text| text == "Another copy of this song has different saved cues"),
+        "{painted:?}"
+    );
+    assert!(
+        painted
+            .iter()
+            .any(|text| text == "Another copy of this song has a different grid correction"),
+        "{painted:?}"
+    );
+    assert!(
+        painted.iter().any(|text| text.contains("copy-a.wav")),
+        "{painted:?}"
+    );
     assert_eq!(
         shell.app.decks.decks[0].track.as_ref().unwrap().path,
         root.join("audio/copy-b.wav")

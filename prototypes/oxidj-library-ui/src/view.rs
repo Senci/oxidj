@@ -1268,6 +1268,33 @@ impl LibraryApp {
             );
             return;
         };
+        if let Some(conflict) = self.preparation_conflicts.get(&item.track.id) {
+            if !conflict.cue_holders.is_empty() {
+                ui.label(
+                    egui::RichText::new("Another copy of this song has different saved cues")
+                        .color(tokens.muted_text),
+                );
+            }
+            if !conflict.correction_holders.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "Another copy of this song has a different grid correction",
+                    )
+                    .color(tokens.muted_text),
+                );
+            }
+        }
+        if let Some(group) = self
+            .track_groups
+            .iter()
+            .find(|g| g.copies.iter().any(|c| c.track.id == item.track.id))
+        {
+            SectionHeading { title: "Locations" }.show(ui, tokens);
+            for copy in &group.copies {
+                let (state, _) = availability_status(copy.availability);
+                ui.label(format!("{state} — {}", copy.track.path));
+            }
+        }
         self.show_imported_cues(ui, &item, tokens);
         ui.add_space(8.0);
         self.track_waveform
