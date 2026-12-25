@@ -89,6 +89,19 @@ fn row_id(playlist: bool, key: u64) -> egui::Id {
 }
 
 impl LibraryApp {
+    pub(crate) fn remap_catalog_selection(&mut self) {
+        if self.imported_playlist.is_some() {
+            return;
+        }
+        let remap = |id| self.row_of(id).and_then(|row| row.id).unwrap_or(id);
+        let selected = self.selected.map(remap);
+        let marked = self.table.marked.iter().copied().map(remap).collect();
+        let anchor = self.table.anchor.map(remap);
+        self.selected = selected;
+        self.table.marked = marked;
+        self.table.anchor = anchor;
+    }
+
     fn row_key(&self, index: usize, members: Option<&[usize]>) -> u64 {
         match members {
             Some(_) => index as u64,

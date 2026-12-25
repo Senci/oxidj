@@ -786,6 +786,7 @@ impl LibraryApp {
         self.check_undo();
         self.reload_keys();
         self.rebuild_rows();
+        self.remap_catalog_selection();
         self.refresh_decks();
     }
 

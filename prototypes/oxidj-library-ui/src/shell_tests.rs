@@ -192,6 +192,40 @@ fn missing_requested_copy_load_prefers_conflicting_holder() {
 }
 
 #[test]
+fn selected_song_survives_available_copy_change_on_reload() {
+    let (root, db) = catalog_root("selected-copy-remount");
+    let original = root.join("audio/tone-a.wav");
+    let copy = root.join("audio/zz-copy.wav");
+    std::fs::copy(&original, &copy).unwrap();
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    let id = shell
+        .app
+        .rows
+        .catalog
+        .iter()
+        .find(|r| r.path == original.to_string_lossy())
+        .unwrap()
+        .id
+        .unwrap();
+    shell.app.selected = Some(id);
+    std::fs::remove_file(&original).unwrap();
+    shell.app.reload();
+    let selected = shell.app.selected.expect("song remains selected");
+    let row = shell
+        .app
+        .row_of(selected)
+        .expect("selected row remains visible");
+    assert_eq!(row.path, copy.to_string_lossy());
+    assert_eq!(Some(selected), row.id);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn playlist_analyze_selection_groups_identical_copies() {
     let (root, db) = catalog_root("playlist-selection-copies");
     let source = root.join("audio/tone-a.wav");
