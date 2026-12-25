@@ -2,7 +2,7 @@
 //! main menus, undo and the shortcut overview.
 
 use super::*;
-use crate::components::{dialog, tool_button};
+use crate::components::{dialog, tool_button, tool_button_with_tooltip};
 use crate::icons::Icon;
 use crate::imports::{PickFor, Picker};
 use crate::table::Action;
@@ -46,9 +46,16 @@ impl LibraryApp {
                     };
                     let reason = self.fit_deck_reason();
                     let enabled = self.fits_deck.is_some() || reason.is_none();
-                    if tool_button(ui, tokens, Icon::Activity, word(label), label, enabled)
-                        .on_hover_text(reason.unwrap_or(label))
-                        .clicked()
+                    if tool_button_with_tooltip(
+                        ui,
+                        tokens,
+                        Icon::Activity,
+                        word(label),
+                        label,
+                        reason.unwrap_or(label),
+                        enabled,
+                    )
+                    .clicked()
                     {
                         self.toggle_fit_deck();
                     }

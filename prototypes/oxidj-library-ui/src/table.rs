@@ -73,17 +73,13 @@ fn settled(old: f64, next: f64, quiet_ms: u64) -> f64 {
     if quiet_ms >= 250 { next } else { old }
 }
 
-fn fit_score(row: &Row, fit: Fit) -> Option<(u8, f64)> {
+fn fit_score(row: &Row, row_key: Option<oxidj_core::key::Key>, fit: Fit) -> Option<(u8, f64)> {
     if row.id == Some(fit.id) || row.imported.is_some_and(|p| Some(p) == fit.imported) {
         return None;
     }
     let rank = if fit.key_on {
         if let Some(target) = fit.key {
-            let row_key = row
-                .key
-                .as_deref()
-                .and_then(oxidj_application::imported_key)?;
-            oxidj_application::matching_key_rank(target, row_key)?
+            oxidj_application::matching_key_rank(target, row_key?)?
         } else {
             0
         }
@@ -482,17 +478,11 @@ impl LibraryApp {
                     if fit.tempo_on && fit.bpm.is_some() && row.bpm.is_none() {
                         missing.0 += 1;
                     }
-                    if fit.key_on
-                        && fit.key.is_some()
-                        && row
-                            .key
-                            .as_deref()
-                            .and_then(oxidj_application::imported_key)
-                            .is_none()
-                    {
+                    let row_key = row.key.as_deref().and_then(oxidj_application::imported_key);
+                    if fit.key_on && fit.key.is_some() && row_key.is_none() {
                         missing.1 += 1;
                     }
-                    Some(fit_score(row, fit)?)
+                    Some(fit_score(row, row_key, fit)?)
                 } else {
                     None
                 };
@@ -501,12 +491,10 @@ impl LibraryApp {
             .collect();
         if let Some((column, descending)) = key.sort {
             rows.sort_by(|a, b| a.1.compare(b.1, column, descending));
-        } else if let Some(fit) = key.fit {
-            let _ = fit;
-            rows.sort_by(|a, b| {
-                let a = a.2.unwrap();
-                let b = b.2.unwrap();
-                a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))
+        } else if key.fit.is_some() {
+            rows.sort_by(|a, b| match (a.2, b.2) {
+                (Some(a), Some(b)) => a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)),
+                _ => std::cmp::Ordering::Equal,
             });
         }
         let rows: Vec<usize> = rows.into_iter().map(|(index, _, _)| index).collect();
