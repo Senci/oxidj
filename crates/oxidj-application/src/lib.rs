@@ -12,7 +12,7 @@ mod import_destination;
 mod library_import;
 pub mod step_tempo;
 mod tempo;
-pub use compare_keys::{KeyComparison, compare_catalog_keys};
+pub use compare_keys::{KeyComparison, compare_catalog_keys, imported_key, matching_key_rank};
 mod waveform;
 pub use library_import::{
     COMPUTED_GRID_MIN_CONFIDENCE, ComputedGridDecision, DriveLetter, LibraryExportReport,

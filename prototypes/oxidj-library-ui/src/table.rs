@@ -45,16 +45,79 @@ struct ViewKey {
     filter_availability: u8,
     availability: Option<TrackAvailability>,
     sort: Option<(usize, bool)>,
+    fit: Option<Fit>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Fit {
+    id: u64,
+    imported: Option<usize>,
+    bpm: Option<f64>,
+    key: Option<oxidj_core::key::Key>,
+    range: f64,
+    tempo_on: bool,
+    key_on: bool,
+}
+
+#[cfg(test)]
+mod fit_tempo_tests {
+    use super::settled;
+    #[test]
+    fn tempo_waits_until_motion_has_settled() {
+        assert_eq!(settled(120.0, 126.0, 100), 120.0);
+        assert_eq!(settled(120.0, 126.0, 250), 126.0);
+    }
+}
+
+fn settled(old: f64, next: f64, quiet_ms: u64) -> f64 {
+    if quiet_ms >= 250 { next } else { old }
+}
+
+fn fit_score(row: &Row, row_key: Option<oxidj_core::key::Key>, fit: Fit) -> Option<(u8, f64)> {
+    if row.id == Some(fit.id) || row.imported.is_some_and(|p| Some(p) == fit.imported) {
+        return None;
+    }
+    let rank = if fit.key_on {
+        if let Some(target) = fit.key {
+            oxidj_application::matching_key_rank(target, row_key?)?
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    let change = if fit.tempo_on {
+        if let Some(target) = fit.bpm {
+            oxidj_core::tempo::matching_tempo_change(row.bpm?, target, fit.range)?
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    Some((rank, change))
 }
 
 #[derive(Default)]
 pub(crate) struct TableState {
+    #[cfg(test)]
+    pub(crate) builds: usize,
+    #[cfg(test)]
+    pub(crate) row_key_calls: std::cell::Cell<usize>,
+    fit_sort: Option<(usize, bool)>,
+    deck_bpm: Option<(u64, Option<usize>, u64, Option<f64>)>,
+    fit_timing: Option<(usize, u64, Option<usize>, f64, std::time::Instant, f64)>,
+    fit_missing: (usize, usize),
     /// Selected rows by key: file ID in the library, position in a playlist.
     marked: BTreeSet<u64>,
     marked_in: Option<Vec<usize>>,
     /// Start of a Shift selection.
     anchor: Option<u64>,
-    cache: Option<(ViewKey, Vec<usize>)>,
+    cache: Option<(
+        ViewKey,
+        std::sync::Arc<Vec<usize>>,
+        std::sync::Arc<Vec<u64>>,
+    )>,
     /// Rows area of the last frame: scroll offset and height.
     offset: f32,
     height: f32,
@@ -89,6 +152,118 @@ fn row_id(playlist: bool, key: u64) -> egui::Id {
 }
 
 impl LibraryApp {
+    pub(crate) fn toggle_fit_deck(&mut self) {
+        self.table.fit_sort = None;
+        self.fits_deck = if self.fits_deck.is_some() {
+            None
+        } else {
+            self.search.clear();
+            Some(self.decks.active)
+        };
+    }
+
+    fn update_fit_timing(&mut self, ctx: &egui::Context) {
+        if self.fits_deck.is_some()
+            && let Some(reason) = self.fit_deck_reason()
+        {
+            if self.decks.decks[self.fits_deck.unwrap_or(self.decks.active)]
+                .track
+                .is_some()
+            {
+                self.notice = reason.into();
+            }
+            self.fits_deck = None;
+            self.table.fit_sort = None;
+            self.table.fit_timing = None;
+            return;
+        }
+        let bpm = self.fit_deck_bpm();
+        let deck_index = self.fits_deck.unwrap_or(self.decks.active);
+        let deck = &self.decks.decks[deck_index];
+        let Some(track) = deck.track.as_ref() else {
+            self.fits_deck = None;
+            self.table.fit_timing = None;
+            return;
+        };
+        let Some(next) = bpm.map(|b| b * deck.speed()) else {
+            self.table.fit_timing = None;
+            return;
+        };
+        let now = std::time::Instant::now();
+        match &mut self.table.fit_timing {
+            Some((d, id, position, candidate, changed, stable))
+                if *d == deck_index && *id == track.id && *position == track.imported_position =>
+            {
+                if *candidate != next {
+                    *candidate = next;
+                    *changed = now;
+                }
+                // Do not reorder while a pointer gesture is still in progress,
+                // even if the fader pauses at one value during the drag.
+                if *stable != *candidate && ctx.input(|i| i.pointer.primary_down()) {
+                    *changed = now;
+                }
+                *stable = settled(
+                    *stable,
+                    *candidate,
+                    now.duration_since(*changed).as_millis() as u64,
+                );
+                if *stable != *candidate {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                }
+            }
+            _ => {
+                self.table.fit_timing = Some((
+                    deck_index,
+                    track.id,
+                    track.imported_position,
+                    next,
+                    now,
+                    next,
+                ))
+            }
+        }
+    }
+
+    /// Cache a loaded song's library BPM across frames and catalog generations.
+    pub(crate) fn fit_deck_bpm(&mut self) -> Option<f64> {
+        let deck = &self.decks.decks[self.fits_deck.unwrap_or(self.decks.active)];
+        let track = deck.track.as_ref()?;
+        let id = track.id;
+        let generation = self.rows.generation;
+        if self
+            .table
+            .deck_bpm
+            .is_none_or(|(old, position, version, _)| {
+                old != id || position != track.imported_position || version != generation
+            })
+        {
+            let bpm = track
+                .imported_position
+                .and_then(|p| self.rows.imported.get(p))
+                .or_else(|| self.row_of(id))
+                .and_then(|row| row.bpm);
+            self.table.deck_bpm = Some((id, track.imported_position, generation, bpm));
+        }
+        track
+            .computed_bpm
+            .or_else(|| track.constant_fit().map(|fit| fit.bpm()))
+            .or(self.table.deck_bpm.and_then(|(_, _, _, bpm)| bpm))
+    }
+
+    pub(crate) fn fit_deck_reason(&mut self) -> Option<&'static str> {
+        let bpm = self.fit_deck_bpm();
+        let Some(track) = &self.decks.decks[self.fits_deck.unwrap_or(self.decks.active)].track
+        else {
+            return Some("Load a song on this deck first.");
+        };
+        let key = track
+            .key
+            .as_deref()
+            .and_then(|k| oxidj_application::imported_key(k.trim_start_matches('~')));
+        (bpm.is_none() && key.is_none())
+            .then_some("This song has no BPM or key. Analyze can fill them.")
+    }
     pub(crate) fn remap_catalog_selection(&mut self) {
         if self.imported_playlist.is_some() {
             return;
@@ -103,6 +278,10 @@ impl LibraryApp {
     }
 
     fn row_key(&self, index: usize, members: Option<&[usize]>) -> u64 {
+        #[cfg(test)]
+        self.table
+            .row_key_calls
+            .set(self.table.row_key_calls.get() + 1);
         match members {
             Some(_) => index as u64,
             None => self.rows.catalog[index].id.unwrap_or_default(),
@@ -241,7 +420,13 @@ impl LibraryApp {
 
     /// Filters are set (the availability filter of the side bar included).
     pub(crate) fn filtered(&self) -> bool {
-        self.filter_availability != 0
+        self.fits_deck.is_some() || self.other_filters_set()
+    }
+
+    pub(crate) fn other_filters_set(&self) -> bool {
+        !self.fit_tempo
+            || !self.fit_key
+            || self.filter_availability != 0
             || self.availability_filter.is_some()
             || [
                 &self.filter_min_bpm,
@@ -254,6 +439,14 @@ impl LibraryApp {
     }
 
     pub(crate) fn clear_filters(&mut self) {
+        self.fits_deck = None;
+        self.table.fit_sort = None;
+        self.clear_other_filters();
+    }
+
+    fn clear_other_filters(&mut self) {
+        self.fit_tempo = true;
+        self.fit_key = true;
         self.filter_min_bpm.clear();
         self.filter_max_bpm.clear();
         self.filter_key.clear();
@@ -263,7 +456,25 @@ impl LibraryApp {
     }
 
     /// Indices (into the library or the playlist) of the rows to show.
-    fn visible_rows(&mut self, members: Option<&[usize]>) -> Vec<usize> {
+    fn visible_rows(&mut self, members: Option<&[usize]>) -> std::sync::Arc<Vec<usize>> {
+        let bpm = self.fit_deck_bpm();
+        let deck = &self.decks.decks[self.fits_deck.unwrap_or(self.decks.active)];
+        let fit = deck
+            .track
+            .as_ref()
+            .map(|track| Fit {
+                id: track.id,
+                imported: track.imported_position,
+                bpm: bpm.and_then(|_| self.table.fit_timing.map(|(_, _, _, _, _, stable)| stable)),
+                key: track
+                    .key
+                    .as_deref()
+                    .and_then(|k| oxidj_application::imported_key(k.trim_start_matches('~'))),
+                range: f64::from(crate::decks::tempo_range(self.settings.tempo_range)) / 100.0,
+                tempo_on: self.fit_tempo,
+                key_on: self.fit_key,
+            })
+            .filter(|_| self.fits_deck.is_some());
         let key = ViewKey {
             generation: self.rows.generation,
             tracks: members.map_or(self.rows.catalog.len(), <[usize]>::len),
@@ -277,15 +488,24 @@ impl LibraryApp {
             ],
             filter_availability: self.filter_availability,
             availability: self.availability_filter.filter(|_| members.is_none()),
-            sort: match members {
-                Some(_) => self.imported_sort,
-                None => Some((self.sort as usize, self.descending)),
+            sort: if fit.is_some() {
+                self.table.fit_sort
+            } else {
+                match members {
+                    Some(_) => self.imported_sort,
+                    None => Some((self.sort as usize, self.descending)),
+                }
             },
+            fit,
         };
-        if let Some((cached, rows)) = &self.table.cache
+        if let Some((cached, rows, _)) = &self.table.cache
             && *cached == key
         {
             return rows.clone();
+        }
+        #[cfg(test)]
+        {
+            self.table.builds += 1;
         }
         let shown = |row: &Row| {
             row.matches(&key.query)
@@ -300,16 +520,59 @@ impl LibraryApp {
                     .availability
                     .is_none_or(|wanted| row.availability == Some(wanted))
         };
-        let mut rows: Vec<(usize, &Row)> = (0..key.tracks)
-            .filter_map(|index| Some((index, self.row_at(index, members)?)))
-            .filter(|(_, row)| shown(row))
+        let mut missing = (0, 0);
+        let mut rows: Vec<(usize, &Row, Option<(u8, f64)>)> = (0..key.tracks)
+            .filter_map(|index| {
+                let row = self.row_at(index, members)?;
+                if !shown(row) {
+                    return None;
+                }
+                let score = if let Some(fit) = key.fit {
+                    if row.id == Some(fit.id)
+                        || row.imported.is_some_and(|p| Some(p) == fit.imported)
+                    {
+                        return None;
+                    }
+                    if fit.tempo_on && fit.bpm.is_some() && row.bpm.is_none() {
+                        missing.0 += 1;
+                    }
+                    let row_key = row.key.as_deref().and_then(oxidj_application::imported_key);
+                    if fit.key_on && fit.key.is_some() && row_key.is_none() {
+                        missing.1 += 1;
+                    }
+                    Some(fit_score(row, row_key, fit)?)
+                } else {
+                    None
+                };
+                Some((index, row, score))
+            })
             .collect();
         if let Some((column, descending)) = key.sort {
             rows.sort_by(|a, b| a.1.compare(b.1, column, descending));
+        } else if key.fit.is_some() {
+            rows.sort_by(|a, b| match (a.2, b.2) {
+                (Some(a), Some(b)) => a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)),
+                _ => std::cmp::Ordering::Equal,
+            });
         }
-        let rows: Vec<usize> = rows.into_iter().map(|(index, _)| index).collect();
-        self.table.cache = Some((key, rows.clone()));
+        let rows: std::sync::Arc<Vec<usize>> =
+            std::sync::Arc::new(rows.into_iter().map(|(index, _, _)| index).collect());
+        let order = std::sync::Arc::new(
+            rows.iter()
+                .map(|&index| self.row_key(index, members))
+                .collect(),
+        );
+        self.table.fit_missing = missing;
+        self.table.cache = Some((key, rows.clone(), order));
         rows
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_visible_count(&self) -> usize {
+        self.table
+            .cache
+            .as_ref()
+            .map_or(0, |(_, rows, _)| rows.len())
     }
 
     /// Arrows, Home/End, Page keys, Enter, Ctrl+A, Delete, F2 and Alt+arrows.
@@ -436,10 +699,16 @@ impl LibraryApp {
             });
             return;
         }
+        self.update_fit_timing(ui.ctx());
         let playlist = self.open_playlist();
         let members = playlist.as_ref().map(|p| p.1.as_slice());
         let visible = self.visible_rows(members);
-        let order: Vec<u64> = visible.iter().map(|&i| self.row_key(i, members)).collect();
+        let order = self
+            .table
+            .cache
+            .as_ref()
+            .map(|(_, _, order)| order.clone())
+            .unwrap_or_default();
         let mut key_action = self.table_keys(ui.ctx(), &order, members);
         let mut action = None;
         let total = members.map_or(self.rows.catalog.len(), <[usize]>::len);
@@ -452,13 +721,16 @@ impl LibraryApp {
         let table = ui.available_rect_before_wrap();
         self.shell.table = Some(table);
         let is_playlist = members.is_some();
-        let (mut columns, rows, sort) = if is_playlist {
+        let (mut columns, rows, mut sort) = if is_playlist {
             let s = &self.settings;
             (s.playlist_columns, &self.rows.imported, self.imported_sort)
         } else {
             let sort = Some((self.sort as usize, self.descending));
             (self.settings.catalog_columns, &self.rows.catalog, sort)
         };
+        if self.fits_deck.is_some() {
+            sort = self.table.fit_sort;
+        }
         // Column fitting measures every row; it only runs when asked for.
         let fit = |ui: &egui::Ui| fit_column_values(ui, rows);
         let reserve = columns_reserve(table.width());
@@ -584,9 +856,21 @@ impl LibraryApp {
             };
             ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
         }
+        if self.fits_deck.is_some()
+            && let Some(index) = sort_by
+        {
+            self.table.fit_sort = match self.table.fit_sort {
+                _ if index == POSITION => None,
+                Some((old, false)) if old == index => Some((index, true)),
+                Some((old, true)) if old == index && is_playlist => None,
+                _ => Some((index, false)),
+            };
+        }
         if is_playlist {
             self.settings.playlist_columns = columns;
-            if let Some(index) = sort_by {
+            if self.fits_deck.is_none()
+                && let Some(index) = sort_by
+            {
                 // Third click: back to the playlist's own order.
                 self.imported_sort = match self.imported_sort {
                     _ if index == POSITION => None,
@@ -597,7 +881,9 @@ impl LibraryApp {
             }
         } else {
             self.settings.catalog_columns = columns;
-            if let Some(index) = sort_by {
+            if self.fits_deck.is_none()
+                && let Some(index) = sort_by
+            {
                 let sort = Sort::ALL[index];
                 self.descending = self.sort == sort && !self.descending;
                 self.sort = sort;
@@ -693,7 +979,45 @@ impl LibraryApp {
             |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 let muted = |text: &str| egui::RichText::new(text).color(tokens.muted_text);
-                if total > 0 {
+                if let Some(deck) = self.fits_deck {
+                    let name = if deck == 0 { "A" } else { "B" };
+                    ui.label(
+                        egui::RichText::new(format!("No songs here fit deck {name}")).strong(),
+                    );
+                    let (bpm, key) = self.table.fit_missing;
+                    let mut missing = Vec::new();
+                    if bpm > 0 {
+                        missing.push(format!(
+                            "{bpm} {} no BPM",
+                            if bpm == 1 { "song has" } else { "songs have" }
+                        ));
+                    }
+                    if key > 0 {
+                        missing.push(if bpm > 0 {
+                            format!("{key} no key")
+                        } else {
+                            format!(
+                                "{key} {} no key",
+                                if key == 1 { "song has" } else { "songs have" }
+                            )
+                        });
+                    }
+                    if !missing.is_empty() {
+                        ui.label(muted(&format!(
+                            "{}. Analyze can fill them.",
+                            missing.join(", ")
+                        )));
+                    }
+                    if (!self.search.trim().is_empty() || self.other_filters_set())
+                        && ui.button("Clear search and filters").clicked()
+                    {
+                        self.search.clear();
+                        self.clear_other_filters();
+                    }
+                    if ui.button("Turn off matching").clicked() {
+                        self.toggle_fit_deck();
+                    }
+                } else if total > 0 {
                     ui.label(egui::RichText::new("No tracks match").strong());
                     ui.label(muted("Nothing here fits the search and filters."));
                     if ui.button("Clear search and filters").clicked() {

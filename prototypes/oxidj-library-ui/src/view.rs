@@ -343,6 +343,12 @@ impl LibraryApp {
                 }
             } else if let (Some(_), Some((path, _))) = (source, playlist) {
                 self.drop_on_playlist(&path);
+            } else if source.is_some()
+                && self.fits_deck.is_some()
+                && self.imported_playlist.is_some()
+                && pointer.is_some_and(|p| self.shell.table.is_some_and(|r| r.contains(p)))
+            {
+                self.notice = "Playlist move refused: turn off matching first.".into();
             }
         } else if !ctx.input(|i| i.pointer.primary_down()) {
             self.dragging_track = None;

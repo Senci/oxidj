@@ -196,6 +196,19 @@ pub fn tool_button(
     name: &str,
     enabled: bool,
 ) -> egui::Response {
+    tool_button_with_tooltip(ui, tokens, icon, label, name, name, enabled)
+}
+
+/// A toolbar action with a separate accessible name and tooltip.
+pub fn tool_button_with_tooltip(
+    ui: &mut egui::Ui,
+    tokens: ColorTokens,
+    icon: crate::icons::Icon,
+    label: Option<&str>,
+    name: &str,
+    tooltip: &str,
+    enabled: bool,
+) -> egui::Response {
     let height = crate::theme::CONTROL_HEIGHT;
     let galley = label.map(|label| {
         egui::WidgetText::from(RichText::new(label).color(if enabled {
@@ -240,7 +253,7 @@ pub fn tool_button(
         let pos = egui::pos2(slot.right(), rect.center().y - galley.size().y / 2.0);
         painter.galley(pos, galley, ink);
     }
-    response.on_hover_text(name)
+    response.on_hover_text(tooltip)
 }
 
 /// Paint a selectable row: selected = selection tint plus a 3 px rail,

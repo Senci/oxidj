@@ -458,6 +458,10 @@ impl LibraryApp {
 
     /// Move the selected track one place up (-1) or down (1).
     pub(crate) fn move_selected(&mut self, step: isize) {
+        if self.fits_deck.is_some() {
+            self.notice = "Playlist move refused: turn off matching first.".into();
+            return;
+        }
         let (Some(path), Some(from), Some(member), Some(track)) = (
             self.imported_playlist
                 .clone()

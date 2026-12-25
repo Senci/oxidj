@@ -2,7 +2,7 @@
 //! main menus, undo and the shortcut overview.
 
 use super::*;
-use crate::components::{dialog, tool_button};
+use crate::components::{dialog, tool_button, tool_button_with_tooltip};
 use crate::icons::Icon;
 use crate::imports::{PickFor, Picker};
 use crate::table::Action;
@@ -38,6 +38,32 @@ impl LibraryApp {
                 ui.allocate_ui_with_layout(row, layout, |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     self.filter_button(ui, tokens);
+                    let deck = self.fits_deck.unwrap_or(self.decks.active);
+                    let label = if deck == 0 {
+                        "Fits deck A"
+                    } else {
+                        "Fits deck B"
+                    };
+                    let reason = self.fit_deck_reason();
+                    let enabled = self.fits_deck.is_some() || reason.is_none();
+                    let response = tool_button_with_tooltip(
+                        ui,
+                        tokens,
+                        Icon::ListMusic,
+                        word(label),
+                        label,
+                        reason.unwrap_or(label),
+                        enabled,
+                    );
+                    if self.fits_deck.is_some() {
+                        let r = response.rect;
+                        let bar =
+                            egui::Rect::from_x_y_ranges(r.x_range(), r.bottom() - 2.0..=r.bottom());
+                        ui.painter().rect_filled(bar, 0.0, tokens.primary);
+                    }
+                    if response.clicked() {
+                        self.toggle_fit_deck();
+                    }
                     ui.separator();
                     let mut button = |ui: &mut egui::Ui, icon, label, name: &str, on, does| {
                         if tool_button(ui, tokens, icon, label, name, on).clicked() {
@@ -120,7 +146,7 @@ impl LibraryApp {
 
     /// Filters for both views, in a menu under their button.
     fn filter_button(&mut self, ui: &mut egui::Ui, tokens: theme::ColorTokens) {
-        let on = self.filtered();
+        let on = self.other_filters_set();
         let label = if on { "Filters on" } else { "Filters" };
         let response = tool_button(ui, tokens, Icon::Funnel, Some(label), "Filters", true);
         if on {
@@ -133,6 +159,17 @@ impl LibraryApp {
             .width(MENU_WIDTH)
             .show(|ui| {
                 ui.set_min_width(MENU_WIDTH - 16.0);
+                ui.horizontal(|ui| {
+                    ui.label("Fits deck:");
+                    ui.add_enabled(
+                        self.fit_key,
+                        egui::Checkbox::new(&mut self.fit_tempo, "Tempo"),
+                    );
+                    ui.add_enabled(
+                        self.fit_tempo,
+                        egui::Checkbox::new(&mut self.fit_key, "Key"),
+                    );
+                });
                 filter_field(ui, "Lowest BPM", &mut self.filter_min_bpm, "e.g. 120");
                 filter_field(ui, "Highest BPM", &mut self.filter_max_bpm, "e.g. 128");
                 filter_field(ui, "Key contains", &mut self.filter_key, "e.g. 8A");
@@ -254,7 +291,7 @@ impl LibraryApp {
         }
     }
 
-    /// Ctrl+O, Ctrl+F, Ctrl+Z, F1 and F5.
+    /// Ctrl+O, Ctrl+F, Ctrl+M, Ctrl+Z, F1 and F5.
     pub(crate) fn handle_library_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         let owner = self.keyboard_owner(ctx);
@@ -268,14 +305,18 @@ impl LibraryApp {
         if owner.is_some() {
             return;
         }
-        let (add, undo, help, reload) = ctx.input_mut(|i| {
+        let (add, undo, help, reload, matching) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::O),
                 i.consume_key(Modifiers::COMMAND, Key::Z),
                 i.consume_key(Modifiers::NONE, Key::F1),
                 i.consume_key(Modifiers::NONE, Key::F5),
+                i.consume_key(Modifiers::COMMAND, Key::M),
             )
         });
+        if matching && (self.fits_deck.is_some() || self.fit_deck_reason().is_none()) {
+            self.toggle_fit_deck();
+        }
         if add && !self.busy() {
             self.open_import_dialog();
         }
