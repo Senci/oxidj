@@ -134,6 +134,18 @@ impl LibraryApp {
                     .filter_map(|&at| self.rows.imported.get(*members.get(at as usize)?)?.id)
                     .collect();
                 ids.sort_unstable();
+                let mut songs = std::collections::HashSet::new();
+                let selected: std::collections::HashSet<_> = ids.iter().copied().collect();
+                let mut duplicate_ids = std::collections::HashSet::new();
+                for track in &self.tracks {
+                    let id = track.track.id.as_u64();
+                    if selected.contains(&id)
+                        && !songs.insert((track.track.sha256, track.track.byte_length))
+                    {
+                        duplicate_ids.insert(id);
+                    }
+                }
+                ids.retain(|id| !duplicate_ids.contains(id));
                 ids.dedup();
                 ids
             }

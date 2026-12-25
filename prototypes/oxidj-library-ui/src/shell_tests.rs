@@ -192,6 +192,49 @@ fn missing_requested_copy_load_prefers_conflicting_holder() {
 }
 
 #[test]
+fn playlist_analyze_selection_groups_identical_copies() {
+    let (root, db) = catalog_root("playlist-selection-copies");
+    let source = root.join("audio/tone-a.wav");
+    let copy = root.join("audio/copy.wav");
+    std::fs::copy(&source, &copy).unwrap();
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    catalog
+        .import_library(&LibrarySnapshot {
+            tracks: vec![
+                LibraryTrack {
+                    title: "First".into(),
+                    location: source.to_string_lossy().into_owned(),
+                    ..Default::default()
+                },
+                LibraryTrack {
+                    title: "Second".into(),
+                    location: copy.to_string_lossy().into_owned(),
+                    ..Default::default()
+                },
+            ],
+            roots: vec![oxidj_library::LibraryNode::Playlist {
+                name: "Copies".into(),
+                members: vec![0, 1],
+            }],
+        })
+        .unwrap();
+    drop(catalog);
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.app.imported_playlist = Some(vec![0]);
+    shell.app.imported_member = Some(0);
+    shell.settle();
+    shell.shortcut(egui::Key::A);
+    assert_eq!(shell.app.selection().len(), 2);
+    assert_eq!(shell.app.selected_files().len(), 1);
+    assert_eq!(shell.app.open_playlist().unwrap().1, vec![0, 1]);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn imported_row_prefers_exact_available_copy() {
     let (root, db) = catalog_root("exact-copy-row");
     let source = root.join("audio/tone-a.wav");
