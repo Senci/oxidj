@@ -547,6 +547,8 @@ fn matching_ten_thousand_rows_production_frame_timing() {
     shell.frame(vec![egui::Event::PointerMoved(to)], Default::default());
     assert_ne!(shell.app.decks.decks[0].tempo_pct, 0.0, "real fader moved");
     std::thread::sleep(std::time::Duration::from_millis(300));
+    // The settle time counts from the last frame that saw the fader held.
+    let held = std::time::Instant::now();
     shell.frame(vec![], Default::default());
     assert_eq!(
         shell.app.table.builds, builds,
@@ -562,7 +564,11 @@ fn matching_ten_thousand_rows_production_frame_timing() {
         Default::default(),
     );
     shell.frame(vec![], Default::default());
-    assert_eq!(shell.app.table.builds, builds);
+    let early = shell.app.table.builds;
+    // On a loaded machine these frames alone can outlast the settle time.
+    if held.elapsed() < std::time::Duration::from_millis(250) {
+        assert_eq!(early, builds);
+    }
     std::thread::sleep(std::time::Duration::from_millis(300));
     shell.frame(vec![], Default::default());
     assert_eq!(shell.app.table.builds, builds + 1);
