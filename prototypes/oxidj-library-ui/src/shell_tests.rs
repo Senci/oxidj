@@ -90,6 +90,40 @@ fn reload_retains_copy_groups_and_all_playlist_identities() {
 }
 
 #[test]
+fn imported_playlist_row_resolves_identical_mount_copies() {
+    let (root, db) = catalog_root("identical-playlist");
+    let source = root.join("audio/tone-a.wav");
+    for mount in ["mount-a", "mount-b"] {
+        let dir = root.join(mount).join("Contents");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&source, dir.join("song.wav")).unwrap();
+        Catalog::open(&db)
+            .unwrap()
+            .import_audio_directory(dir.to_str().unwrap())
+            .unwrap();
+    }
+    Catalog::open(&db)
+        .unwrap()
+        .import_library(&LibrarySnapshot {
+            tracks: vec![LibraryTrack {
+                title: "Imported song".into(),
+                location: "file://localhost/Contents/song.wav".into(),
+                ..Default::default()
+            }],
+            roots: vec![],
+        })
+        .unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.settle();
+    assert!(
+        shell.app.rows.imported[0].id.is_some(),
+        "identical local copies must resolve to one playlist song"
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn identical_catalog_copies_show_one_song_after_restart() {
     let (root, db) = catalog_root("identical-copies");
     let audio = root.join("audio");

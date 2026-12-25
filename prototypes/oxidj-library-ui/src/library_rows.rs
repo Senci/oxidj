@@ -377,10 +377,23 @@ impl LibraryApp {
             .flat_map(|group| group.copies.iter().map(move |copy| (copy.track.id, group)))
             .collect();
         for (position, track) in tracks.iter().enumerate() {
-            let file = match files[position][..] {
-                [index] => self.tracks.get(index),
-                _ => None,
-            };
+            let matches: Vec<_> = files[position]
+                .iter()
+                .filter_map(|&index| self.tracks.get(index))
+                .collect();
+            let file = matches.first().and_then(|first| {
+                let same_song = matches.iter().all(|other| {
+                    other.track.sha256 == first.track.sha256
+                        && other.track.byte_length == first.track.byte_length
+                });
+                same_song.then(|| {
+                    matches
+                        .iter()
+                        .copied()
+                        .find(|f| f.availability == TrackAvailability::Available)
+                        .unwrap_or(first)
+                })
+            });
             let group = file.and_then(|f| groups_by_id.get(&f.track.id));
             let tempo = file
                 .and_then(|f| tempos.get(&f.track.id))
