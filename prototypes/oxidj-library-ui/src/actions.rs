@@ -44,8 +44,10 @@ impl LibraryApp {
                     } else {
                         "Fits deck B"
                     };
-                    let enabled = self.decks.decks[deck].track.is_some();
+                    let reason = self.fit_deck_reason();
+                    let enabled = reason.is_none();
                     if tool_button(ui, tokens, Icon::Activity, word(label), label, enabled)
+                        .on_hover_text(reason.unwrap_or(label))
                         .clicked()
                     {
                         self.fits_deck = !self.fits_deck;

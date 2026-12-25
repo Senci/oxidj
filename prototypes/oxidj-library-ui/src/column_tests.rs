@@ -81,6 +81,19 @@ fn fits_deck_button_is_present_for_an_empty_deck() {
 }
 
 #[test]
+fn fits_deck_refuses_a_loaded_song_without_bpm_or_key() {
+    let (root, db) = catalog_root("matching-no-deck-metadata");
+    let tracks = Catalog::open(&db).unwrap().list_tracks().unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.app.load_deck(0, tracks[0].id.as_u64());
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "Fits deck A").2.center());
+    assert!(!shell.app.fits_deck);
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn matching_controls_are_available_in_the_filters_menu() {
     let (root, db) = catalog_root("matching-controls");
     let mut shell = Shell::new(&db, 1440.0);
@@ -128,10 +141,15 @@ fn fits_deck_filters_the_production_playlist() {
                     key: Some("4A".into()),
                     ..Default::default()
                 },
+                LibraryTrack {
+                    title: "Missing metadata".into(),
+                    location: "file://localhost/missing-two".into(),
+                    ..Default::default()
+                },
             ],
             roots: vec![oxidj_library::LibraryNode::Playlist {
                 name: "Matches".into(),
-                members: vec![0, 1, 2],
+                members: vec![0, 1, 2, 3],
             }],
         })
         .unwrap();
@@ -146,6 +164,11 @@ fn fits_deck_filters_the_production_playlist() {
     assert!(labels.iter().any(|(s, _)| s == "2 · Fits"));
     assert!(!labels.iter().any(|(s, _)| s == "1 · Deck song"));
     assert!(!labels.iter().any(|(s, _)| s == "3 · Wrong key"));
+    shell.app.search = "Missing metadata".into();
+    let out = shell.settle();
+    assert!(texts(&out).iter().any(|(s, _)| s.contains("1 missing BPM")
+        && s.contains("1 missing key")
+        && s.contains("Analyze")));
     shell.app.clear_filters();
     assert!(!shell.app.fits_deck, "clear filters ends matching");
     drop(shell);

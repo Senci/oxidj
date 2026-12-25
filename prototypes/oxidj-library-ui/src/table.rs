@@ -59,6 +59,20 @@ struct Fit {
     key_on: bool,
 }
 
+#[cfg(test)]
+mod fit_tempo_tests {
+    use super::settled;
+    #[test]
+    fn tempo_waits_until_motion_has_settled() {
+        assert_eq!(settled(120.0, 126.0, 100), 120.0);
+        assert_eq!(settled(120.0, 126.0, 250), 126.0);
+    }
+}
+
+fn settled(old: f64, next: f64, quiet_ms: u64) -> f64 {
+    if quiet_ms >= 250 { next } else { old }
+}
+
 fn fit_score(row: &Row, fit: Fit) -> Option<(u8, f64)> {
     if row.id == Some(fit.id) || row.imported.is_some_and(|p| Some(p) == fit.imported) {
         return None;
@@ -90,6 +104,9 @@ fn fit_score(row: &Row, fit: Fit) -> Option<(u8, f64)> {
 
 #[derive(Default)]
 pub(crate) struct TableState {
+    deck_bpm: Option<(u64, u64, Option<f64>)>,
+    fit_timing: Option<(usize, u64, f64, std::time::Instant, f64)>,
+    fit_missing: (usize, usize),
     /// Selected rows by key: file ID in the library, position in a playlist.
     marked: BTreeSet<u64>,
     marked_in: Option<Vec<usize>>,
@@ -130,6 +147,75 @@ fn row_id(playlist: bool, key: u64) -> egui::Id {
 }
 
 impl LibraryApp {
+    fn update_fit_timing(&mut self, ctx: &egui::Context) {
+        let bpm = self.fit_deck_bpm();
+        let deck = &self.decks.decks[self.decks.active];
+        let Some(track) = deck.track.as_ref() else {
+            self.fits_deck = false;
+            self.table.fit_timing = None;
+            return;
+        };
+        let Some(next) = bpm.map(|b| b * deck.speed()) else {
+            self.table.fit_timing = None;
+            return;
+        };
+        let now = std::time::Instant::now();
+        match &mut self.table.fit_timing {
+            Some((d, id, candidate, changed, stable))
+                if *d == self.decks.active && *id == track.id =>
+            {
+                if *candidate != next {
+                    *candidate = next;
+                    *changed = now;
+                }
+                *stable = settled(
+                    *stable,
+                    *candidate,
+                    now.duration_since(*changed).as_millis() as u64,
+                );
+                if *stable != *candidate {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                }
+            }
+            _ => self.table.fit_timing = Some((self.decks.active, track.id, next, now, next)),
+        }
+    }
+
+    /// Cache a loaded song's library BPM across frames and catalog generations.
+    pub(crate) fn fit_deck_bpm(&mut self) -> Option<f64> {
+        let deck = &self.decks.decks[self.decks.active];
+        let track = deck.track.as_ref()?;
+        let id = track.id;
+        let generation = self.rows.generation;
+        if self
+            .table
+            .deck_bpm
+            .is_none_or(|(old, version, _)| old != id || version != generation)
+        {
+            let bpm = track
+                .imported_position
+                .and_then(|p| self.rows.imported.get(p))
+                .or_else(|| self.row_of(id))
+                .and_then(|row| row.bpm);
+            self.table.deck_bpm = Some((id, generation, bpm));
+        }
+        track
+            .bpm_at(deck.position_ms)
+            .or(self.table.deck_bpm.and_then(|(_, _, bpm)| bpm))
+    }
+
+    pub(crate) fn fit_deck_reason(&mut self) -> Option<&'static str> {
+        let bpm = self.fit_deck_bpm();
+        let Some(track) = &self.decks.decks[self.decks.active].track else {
+            return Some("Load a song on this deck first.");
+        };
+        let key = track
+            .key
+            .as_deref()
+            .and_then(|k| oxidj_application::imported_key(k.trim_start_matches('~')));
+        (bpm.is_none() && key.is_none())
+            .then_some("This song has no BPM or key. Analyze can fill them.")
+    }
     pub(crate) fn remap_catalog_selection(&mut self) {
         if self.imported_playlist.is_some() {
             return;
@@ -307,31 +393,22 @@ impl LibraryApp {
 
     /// Indices (into the library or the playlist) of the rows to show.
     fn visible_rows(&mut self, members: Option<&[usize]>) -> Vec<usize> {
+        let bpm = self.fit_deck_bpm();
         let deck = &self.decks.decks[self.decks.active];
         let fit = deck
             .track
             .as_ref()
-            .map(|track| {
-                let row = self.row_of(track.id).or_else(|| {
-                    track
-                        .imported_position
-                        .and_then(|p| self.rows.imported.get(p))
-                });
-                Fit {
-                    id: track.id,
-                    imported: track.imported_position,
-                    bpm: track
-                        .bpm_at(deck.position_ms)
-                        .or_else(|| row.and_then(|r| r.bpm))
-                        .map(|b| b * deck.speed()),
-                    key: track
-                        .key
-                        .as_deref()
-                        .and_then(|k| oxidj_application::imported_key(k.trim_start_matches('~'))),
-                    range: f64::from(crate::decks::tempo_range(self.settings.tempo_range)) / 100.0,
-                    tempo_on: self.fit_tempo,
-                    key_on: self.fit_key,
-                }
+            .map(|track| Fit {
+                id: track.id,
+                imported: track.imported_position,
+                bpm: bpm.and_then(|_| self.table.fit_timing.map(|(_, _, _, _, stable)| stable)),
+                key: track
+                    .key
+                    .as_deref()
+                    .and_then(|k| oxidj_application::imported_key(k.trim_start_matches('~'))),
+                range: f64::from(crate::decks::tempo_range(self.settings.tempo_range)) / 100.0,
+                tempo_on: self.fit_tempo,
+                key_on: self.fit_key,
             })
             .filter(|_| self.fits_deck);
         let key = ViewKey {
@@ -371,21 +448,51 @@ impl LibraryApp {
                     .availability
                     .is_none_or(|wanted| row.availability == Some(wanted))
         };
-        let mut rows: Vec<(usize, &Row)> = (0..key.tracks)
-            .filter_map(|index| Some((index, self.row_at(index, members)?)))
-            .filter(|(_, row)| shown(row))
-            .filter(|(_, row)| key.fit.is_none_or(|fit| fit_score(row, fit).is_some()))
+        let mut missing = (0, 0);
+        let mut rows: Vec<(usize, &Row, Option<(u8, f64)>)> = (0..key.tracks)
+            .filter_map(|index| {
+                let row = self.row_at(index, members)?;
+                if !shown(row) {
+                    return None;
+                }
+                let score = if let Some(fit) = key.fit {
+                    if row.id == Some(fit.id)
+                        || row.imported.is_some_and(|p| Some(p) == fit.imported)
+                    {
+                        return None;
+                    }
+                    if fit.tempo_on && fit.bpm.is_some() && row.bpm.is_none() {
+                        missing.0 += 1;
+                    }
+                    if fit.key_on
+                        && fit.key.is_some()
+                        && row
+                            .key
+                            .as_deref()
+                            .and_then(oxidj_application::imported_key)
+                            .is_none()
+                    {
+                        missing.1 += 1;
+                    }
+                    Some(fit_score(row, fit)?)
+                } else {
+                    None
+                };
+                Some((index, row, score))
+            })
             .collect();
         if let Some(fit) = key.fit {
+            let _ = fit;
             rows.sort_by(|a, b| {
-                let a = fit_score(a.1, fit).unwrap();
-                let b = fit_score(b.1, fit).unwrap();
+                let a = a.2.unwrap();
+                let b = b.2.unwrap();
                 a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))
             });
         } else if let Some((column, descending)) = key.sort {
             rows.sort_by(|a, b| a.1.compare(b.1, column, descending));
         }
-        let rows: Vec<usize> = rows.into_iter().map(|(index, _)| index).collect();
+        let rows: Vec<usize> = rows.into_iter().map(|(index, _, _)| index).collect();
+        self.table.fit_missing = missing;
         self.table.cache = Some((key, rows.clone()));
         rows
     }
@@ -514,6 +621,7 @@ impl LibraryApp {
             });
             return;
         }
+        self.update_fit_timing(ui.ctx());
         let playlist = self.open_playlist();
         let members = playlist.as_ref().map(|p| p.1.as_slice());
         let visible = self.visible_rows(members);
@@ -774,6 +882,12 @@ impl LibraryApp {
                 if total > 0 {
                     ui.label(egui::RichText::new("No tracks match").strong());
                     ui.label(muted("Nothing here fits the search and filters."));
+                    if self.fits_deck {
+                        let (bpm, key) = self.table.fit_missing;
+                        ui.label(muted(&format!(
+                            "{bpm} missing BPM; {key} missing key. Analyze can fill them."
+                        )));
+                    }
                     if ui.button("Clear search and filters").clicked() {
                         self.search.clear();
                         self.clear_filters();
