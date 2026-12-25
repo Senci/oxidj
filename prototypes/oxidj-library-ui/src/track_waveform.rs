@@ -183,7 +183,7 @@ impl Loaded {
         let computed =
             catalog
                 .ok_or_else(unavailable)
-                .and_then(|db| match db.read_waveform(item.track.id) {
+                .and_then(|db| match db.song_waveform(item.track.id) {
                     Ok(Some(stored)) if stored.source_sha256 == item.track.sha256 => {
                         Ok(Some(stored.peaks))
                     }

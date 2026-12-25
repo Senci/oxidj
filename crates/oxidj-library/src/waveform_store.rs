@@ -175,6 +175,25 @@ impl Catalog {
         Ok(())
     }
 
+    /// Resolve a current computed waveform from this song's copies.
+    pub fn song_waveform(&self, id: TrackId) -> Result<Option<StoredWaveform>, CatalogError> {
+        let key = track_key(id)?;
+        let owner: Option<i64> = self.connection.query_row(
+            "SELECT peer.id FROM tracks requested JOIN tracks peer ON peer.sha256=requested.sha256 AND peer.byte_length=requested.byte_length JOIN track_waveforms w ON w.track_id=peer.id AND w.source_sha256=requested.sha256 WHERE requested.id=?1 ORDER BY (peer.id=?1) DESC,peer.id LIMIT 1",
+            [key], |r| r.get(0),
+        ).optional()?;
+        match owner {
+            Some(owner) => self.read_waveform(
+                TrackId::new(
+                    u64::try_from(owner)
+                        .map_err(|_| CatalogError::InvalidRecord("invalid track ID"))?,
+                )
+                .map_err(|_| CatalogError::InvalidRecord("invalid track ID"))?,
+            ),
+            None => Ok(None),
+        }
+    }
+
     /// Read the computed peaks of track `id`; `None` when none are stored. A row
     /// with an unknown format version or an invalid blob is refused.
     pub fn read_waveform(&self, id: TrackId) -> Result<Option<StoredWaveform>, CatalogError> {
@@ -361,6 +380,20 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         WaveformPeaks::from_base(44_100, 294, 1_400, [band(0), band(3), band(7)]).unwrap()
+    }
+
+    #[test]
+    fn song_waveform_uses_identical_current_copy() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("wave-a", "/wave-a", [7; 32], 10).unwrap();
+        let b = c.insert_track("wave-b", "/wave-b", [7; 32], 10).unwrap();
+        c.store_waveform(a.id, [7; 32], &peaks(0)).unwrap();
+        assert_eq!(c.song_waveform(b.id).unwrap().unwrap().peaks, peaks(0));
+        c.store_waveform(b.id, [7; 32], &peaks(1)).unwrap();
+        assert_eq!(c.song_waveform(b.id).unwrap().unwrap().peaks, peaks(1));
+        drop(c);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
