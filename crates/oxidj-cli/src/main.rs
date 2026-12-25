@@ -2124,12 +2124,17 @@ fn run_update_library(args: &[String]) -> i32 {
                 ("NewSongs", c.new_tracks),
                 ("ChangedSongs", c.changed_tracks),
                 ("MissingSongsKept", c.missing_tracks),
+                ("RemovedRekordboxCues", c.removed_cues),
+                ("SongsLosingRekordboxCues", c.tracks_losing_cues),
                 ("AmbiguousSongs", c.ambiguous_tracks),
                 ("NewPlaylists", c.new_playlists),
                 ("DifferingPlaylistsKept", c.changed_playlists),
                 ("AmbiguousPlaylists", c.ambiguous_playlists),
             ] {
                 writeln!(out, "{name}: {value}")?;
+            }
+            if c.removed_cues > 0 || c.missing_tracks > 0 {
+                writeln!(out, "This may be an older Rekordbox export.")?;
             }
             writeln!(out, "Applied: {applied}")?;
             if !review.library.has_changes(&[]) {

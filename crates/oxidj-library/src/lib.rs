@@ -260,6 +260,12 @@ impl fmt::Display for CatalogError {
         match self {
             Self::Sqlite(error) => write!(f, "catalog database error: {error}"),
             Self::Migration(error) => write!(f, "catalog migration error: {error}"),
+            Self::UnsupportedSchema(version) if *version < SCHEMA_VERSION => {
+                write!(
+                    f,
+                    "catalog schema version {version} is older; open it in OxiDJ once to upgrade it"
+                )
+            }
             Self::UnsupportedSchema(version) => {
                 write!(
                     f,

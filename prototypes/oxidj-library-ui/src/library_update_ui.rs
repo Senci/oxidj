@@ -59,21 +59,48 @@ impl LibraryApp {
                 }
                 if let Some(review) = &self.rekordbox_update.pending {
                     let c = &review.library.counts;
-                    ui.label(format!(
-                        "Songs: {} new · {} changed (details, cues or grid)",
-                        c.new_tracks, c.changed_tracks
-                    ));
-                    ui.label(format!(
-                        "{} no longer in Rekordbox (kept) · {} ambiguous (left alone)",
-                        c.missing_tracks, c.ambiguous_tracks
-                    ));
-                    ui.label(format!(
-                        "Playlists: {} new · {} different · {} ambiguous (left alone)",
-                        c.new_playlists, c.changed_playlists, c.ambiguous_playlists
-                    ));
-                    ui.label(
-                        "Different playlists keep the OxiDJ version unless you choose otherwise:",
-                    );
+                    if c.new_tracks + c.changed_tracks > 0 {
+                        ui.label(format!(
+                            "Songs: {} new · {} changed (details, cues or grid)",
+                            c.new_tracks, c.changed_tracks
+                        ));
+                    }
+                    if c.missing_tracks > 0 {
+                        ui.label(format!(
+                            "{} songs no longer in Rekordbox (kept)",
+                            c.missing_tracks
+                        ));
+                    }
+                    if c.ambiguous_tracks > 0 {
+                        ui.label(format!(
+                            "{} songs could not be matched clearly (left alone)",
+                            c.ambiguous_tracks
+                        ));
+                    }
+                    if c.removed_cues > 0 {
+                        ui.label(format!(
+                            "Rekordbox cues removed: {} on {} songs",
+                            c.removed_cues, c.tracks_losing_cues
+                        ));
+                    }
+                    if c.removed_cues > 0 || c.missing_tracks > 0 {
+                        ui.label("This may be an older Rekordbox export.");
+                    }
+                    if c.new_playlists + c.changed_playlists > 0 {
+                        ui.label(format!(
+                            "Playlists: {} new · {} different",
+                            c.new_playlists, c.changed_playlists
+                        ));
+                    }
+                    if c.ambiguous_playlists > 0 {
+                        ui.label(format!(
+                            "{} playlists could not be matched clearly (left alone)",
+                            c.ambiguous_playlists
+                        ));
+                    }
+                    if c.changed_playlists > 0 {
+                        ui.label("Different playlists keep the OxiDJ version unless you choose otherwise:");
+                    }
                     egui::ScrollArea::vertical()
                         .max_height(180.0)
                         .show(ui, |ui| {

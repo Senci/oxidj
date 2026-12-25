@@ -31,6 +31,8 @@ fn cli_update_reviews_without_writes_and_apply_uses_destination_safety() {
     let report = String::from_utf8(preview.stdout).unwrap();
     assert!(report.contains("NewSongs: 3"), "{report}");
     assert!(report.contains("Applied: false"));
+    assert!(report.contains("RemovedRekordboxCues: 0"), "{report}");
+    assert!(report.contains("SongsLosingRekordboxCues: 0"), "{report}");
     assert_eq!(std::fs::read(&db).unwrap(), before);
     assert!(!root.join("library.before-rekordbox-update.sqlite").exists());
     let applied = run(true);

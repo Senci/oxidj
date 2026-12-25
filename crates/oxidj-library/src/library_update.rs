@@ -8,6 +8,8 @@ pub struct LibraryUpdateCounts {
     pub new_tracks: usize,
     pub changed_tracks: usize,
     pub missing_tracks: usize,
+    pub removed_cues: usize,
+    pub tracks_losing_cues: usize,
     pub ambiguous_tracks: usize,
     pub new_playlists: usize,
     pub changed_playlists: usize,
@@ -71,6 +73,52 @@ fn memory_catalog() -> Result<Catalog, CatalogError> {
     })
 }
 impl Catalog {
+    /// One pinned read snapshot, one backup step (no retry/sleep/restart loop),
+    /// and one verification, outside the update's write reservation. Destination
+    /// must be new and private to the caller's staging directory.
+    pub fn backup_for_library_update(
+        source: &std::path::Path,
+        destination: &std::path::Path,
+        review: &LibraryUpdateReview,
+    ) -> Result<(), CatalogError> {
+        let db = Self::open_read_only(source)?;
+        let snapshot = db.connection.unchecked_transaction()?;
+        // Establish the WAL read snapshot before backup starts.
+        snapshot.query_row("SELECT count(*) FROM sqlite_schema", [], |r| {
+            r.get::<_, i64>(0)
+        })?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            options.mode(std::fs::metadata(source)?.permissions().mode() & 0o777);
+        }
+        let file = options.open(destination)?;
+        let mut target = rusqlite::Connection::open(destination)?;
+        {
+            let backup = rusqlite::backup::Backup::new(&snapshot, &mut target)?;
+            if backup.step(-1)? != rusqlite::backup::StepResult::Done {
+                return Err(CatalogError::InvalidRecord("safety copy busy; try again"));
+            }
+        }
+        drop(target);
+        snapshot.commit()?;
+        let verified = Self::open_read_only(destination)?;
+        let integrity: String =
+            verified
+                .connection
+                .query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        if integrity != "ok" {
+            return Err(CatalogError::InvalidRecord(
+                "safety-copy integrity check failed",
+            ));
+        }
+        verified.verify_library_update_review(review)?;
+        file.sync_all()?;
+        Ok(())
+    }
+
     /// Open an existing current-schema library for a reviewed update. Never
     /// create, migrate, or change journal mode when the reviewed path changed.
     pub fn open_for_library_update(
@@ -90,8 +138,8 @@ impl Catalog {
             artwork_budget: crate::artwork::DEFAULT_ARTWORK_CACHE_BYTES,
         })
     }
-    /// The callback creates/verifies the safety copy while the write reservation is
-    /// held, before the first mutation. Returning an error leaves all data intact.
+    /// Create/verify the safety copy before reserving the writer. The bound state
+    /// is checked again under the write lock; local preparation may advance.
     pub fn apply_library_update(
         &mut self,
         review: &LibraryUpdateReview,
@@ -101,8 +149,8 @@ impl Catalog {
         self.apply_library_update_checked(review, playlists, backup, || Ok(()))
     }
 
-    /// As above, with a final source check immediately before commit. An error
-    /// from either callback rolls back the complete update.
+    /// As above, with a cheap source check under the write lock immediately
+    /// before mutations. An error from either callback leaves the library intact.
     pub fn apply_library_update_checked(
         &mut self,
         review: &LibraryUpdateReview,
@@ -128,13 +176,25 @@ impl Catalog {
             tracks: review.tracks.iter().map(|(_, t)| t.clone()).collect(),
             roots: vec![],
         })?;
+        backup()?;
+        // Hash large imported tables without reserving the writer. data_version
+        // is connection-local and changes on every other-connection commit.
+        // Recheck it AFTER taking IMMEDIATE: unchanged proves the checked bound
+        // state is still current. If a cue/analysis writer raced the scan, compare
+        // again under the lock rather than refusing unrelated OxiDJ work.
+        let checked_version: i64 =
+            self.connection
+                .pragma_query_value(None, "data_version", |r| r.get(0))?;
+        self.verify_library_update_review(review)?;
+        let lock_start = std::time::Instant::now();
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if state(&tx)? != review.state {
+        let locked_version: i64 = tx.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        if locked_version != checked_version && state(&tx)? != review.state {
             return Err(CatalogError::InvalidRecord("library changed; review again"));
         }
-        backup()?;
+        before_commit()?;
         for table in [
             "library_tracks",
             "library_beats",
@@ -234,8 +294,11 @@ impl Catalog {
                 }
             }
         }
-        before_commit()?;
         tx.commit()?;
+        #[cfg(test)]
+        eprintln!("Rekordbox update write lock: {:?}", lock_start.elapsed());
+        #[cfg(not(test))]
+        let _ = lock_start;
         Ok(true)
     }
     pub fn review_library_update(
@@ -282,6 +345,23 @@ impl Catalog {
             debug_assert_eq!(incoming[0], incoming_index);
             if let Some(&position) = existing.first() {
                 mapping[incoming[0]] = Some(positions[position]);
+                let mut incoming = t.cues.clone();
+                let mut removed = 0;
+                for cue in &before.tracks[position].cues {
+                    // A moved/renamed hot cue keeps its pad identity. Memory
+                    // cues/loops match by their time span, ignoring name/colour.
+                    if let Some(i) = incoming.iter().position(|c| {
+                        c.hot_cue == cue.hot_cue
+                            && (cue.hot_cue.is_some()
+                                || (c.start_ms == cue.start_ms && c.end_ms == cue.end_ms))
+                    }) {
+                        incoming.swap_remove(i);
+                    } else {
+                        removed += 1;
+                    }
+                }
+                review.counts.removed_cues += removed;
+                review.counts.tracks_losing_cues += usize::from(removed > 0);
                 if before.tracks[position] != *t {
                     review.counts.changed_tracks += 1;
                     review.tracks.push((positions[position], t.clone()));
@@ -536,6 +616,101 @@ mod tests {
     }
 
     #[test]
+    fn update_counts_disappearing_imported_cues_not_local_pads_or_moved_hot_cues() {
+        let mut db = memory_catalog().unwrap();
+        let cue = |hot_cue, start_ms| crate::LibraryCue {
+            hot_cue,
+            start_ms,
+            end_ms: None,
+            name: String::new(),
+            colour: None,
+        };
+        let mut old = song("/a", "a");
+        old.cues = vec![
+            cue(Some(1), 100),
+            cue(Some(2), 200),
+            cue(None, 300),
+            cue(None, 300),
+        ];
+        db.import_library(&LibrarySnapshot {
+            tracks: vec![old.clone(), song("/missing", "kept")],
+            roots: vec![],
+        })
+        .unwrap();
+        let mut source = old;
+        source.cues = vec![cue(Some(1), 500), cue(None, 300)];
+        let review = db
+            .review_library_update(&LibrarySnapshot {
+                tracks: vec![source],
+                roots: vec![],
+            })
+            .unwrap();
+        assert_eq!(review.counts.removed_cues, 2);
+        assert_eq!(review.counts.tracks_losing_cues, 1);
+        assert_eq!(review.counts.missing_tracks, 1);
+    }
+
+    #[test]
+    fn update_old_schema_message_explains_upgrade() {
+        let text = CatalogError::UnsupportedSchema(10).to_string();
+        assert!(
+            text.contains("older; open it in OxiDJ once to upgrade it"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn update_copy_does_not_reserve_writer_and_concurrent_cues_survive() {
+        let root = std::env::temp_dir().join(format!("oxidj-copy-writer-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("library.sqlite");
+        let mut db = Catalog::open(&file).unwrap();
+        db.import_library(&LibrarySnapshot {
+            tracks: vec![song("/a", "before")],
+            roots: vec![],
+        })
+        .unwrap();
+        db.connection
+            .execute_batch("INSERT INTO tracks VALUES(1,'/a',zeroblob(32),5)")
+            .unwrap();
+        let review = db
+            .review_library_update(&LibrarySnapshot {
+                tracks: vec![song("/a", "after")],
+                roots: vec![],
+            })
+            .unwrap();
+        db.apply_library_update(&review, &[], || {
+            let writer = Catalog::open(&file)?;
+            writer
+                .connection
+                .busy_timeout(std::time::Duration::from_millis(50))?;
+            for i in 1..=6 {
+                writer.connection.execute(
+                    "INSERT INTO track_hot_cues VALUES(1,?1,?2,zeroblob(32))",
+                    rusqlite::params![i, i * 100],
+                )?;
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Catalog::backup_for_library_update(&file, &root.join("copy.sqlite"), &review)?;
+            Ok(())
+        })
+        .unwrap();
+        let reopened = Catalog::open(&file).unwrap();
+        let count: i64 = reopened
+            .connection
+            .query_row("SELECT count(*) FROM track_hot_cues", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 6);
+        assert_eq!(
+            reopened.library_snapshot().unwrap().tracks[0].title,
+            "after"
+        );
+        drop(reopened);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn update_ambiguous_locations_and_duplicate_folder_paths_are_left_alone() {
         let mut db = memory_catalog().unwrap();
         let before = LibrarySnapshot {
@@ -674,6 +849,9 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("library.sqlite");
         let mut db = Catalog::open(&file).unwrap();
+        let large = std::env::var_os("OXIDJ_UPDATE_LARGE_SCALE").is_some();
+        let waveform_samples = if large { 420_000 } else { 1000 };
+        let changed = if large { 7 } else { 1331 };
         let mut source = LibrarySnapshot {
             tracks: (0..1331)
                 .map(|i| {
@@ -685,27 +863,32 @@ mod tests {
                             beat_in_bar: (j % 4 + 1) as u8,
                         })
                         .collect();
-                    t.vendor_waveforms =
-                        vec![crate::VendorWaveform::RekordboxDetail(vec![[5, 1]; 1000])];
+                    t.vendor_waveforms = vec![crate::VendorWaveform::RekordboxDetail(vec![
+                            [5, 1];
+                            waveform_samples
+                        ])];
                     t
                 })
                 .collect(),
             roots: vec![],
         };
         db.import_library(&source).unwrap();
-        for t in &mut source.tracks {
+        eprintln!(
+            "scale library bytes: {}; changed: {changed}",
+            std::fs::metadata(&file).unwrap().len()
+        );
+        for t in source.tracks.iter_mut().take(changed) {
             t.title = "after".into();
         }
         let start = std::time::Instant::now();
         let review = db.review_library_update(&source).unwrap();
         eprintln!("1331 songs / 1,331,000 beats review: {:?}", start.elapsed());
-        assert_eq!(review.counts.changed_tracks, 1331);
+        assert_eq!(review.counts.changed_tracks, changed);
         let start = std::time::Instant::now();
         db.apply_library_update(&review, &[], || {
             let start = std::time::Instant::now();
             let copy = root.join("backup.sqlite");
-            Catalog::backup_from(&file, &copy)?;
-            Catalog::open_read_only(&copy)?.verify_library_update_review(&review)?;
+            Catalog::backup_for_library_update(&file, &copy, &review)?;
             eprintln!("1331-song verified copy: {:?}", start.elapsed());
             Ok(())
         })
@@ -892,7 +1075,7 @@ mod tests {
     }
 
     #[test]
-    fn update_stale_imported_row_or_playlist_refuses_before_copy() {
+    fn update_stale_imported_row_or_playlist_refuses_after_copy() {
         for sql in [
             "UPDATE library_tracks SET title='edited'",
             "INSERT INTO library_nodes VALUES(1,NULL,0,'new',1)",
@@ -910,10 +1093,7 @@ mod tests {
                 })
                 .unwrap();
             db.connection.execute_batch(sql).unwrap();
-            assert!(
-                db.apply_library_update(&review, &[], || panic!("stale must not copy"))
-                    .is_err()
-            );
+            assert!(db.apply_library_update(&review, &[], || Ok(())).is_err());
         }
     }
 

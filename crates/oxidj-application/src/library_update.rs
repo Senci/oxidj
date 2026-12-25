@@ -14,7 +14,18 @@ pub struct RekordboxUpdateReview {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SourceWitness {
     pdb: [u8; 32],
-    analysis: Vec<(Vec<String>, Option<[u8; 32]>)>,
+    analysis: Vec<AnalysisWitness>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AnalysisWitness {
+    parts: Vec<String>,
+    digest: Option<[u8; 32]>,
+    stamp: Option<(u64, std::time::SystemTime)>,
+}
+fn analysis_stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let meta = path.symlink_metadata().ok()?;
+    meta.is_file()
+        .then(|| Some((meta.len(), meta.modified().ok()?)))?
 }
 fn read_update_source(
     pdb: &Path,
@@ -44,7 +55,14 @@ fn read_update_source(
             AnalysisRead::Found(bytes) => Some(Sha256::digest(bytes).into()),
             _ => None,
         };
-        analysis.push((parts.iter().map(|s| (*s).into()).collect(), digest));
+        let stamp = root
+            .as_ref()
+            .and_then(|root| analysis_stamp(&parts.iter().fold(root.clone(), |p, c| p.join(c))));
+        analysis.push(AnalysisWitness {
+            parts: parts.iter().map(|s| (*s).into()).collect(),
+            digest,
+            stamp,
+        });
         result
     });
     if read_source(pdb)? != before {
@@ -102,6 +120,21 @@ fn verify_source(review: &RekordboxUpdateReview) -> Result<(), LibraryWorkflowEr
     }
     Ok(())
 }
+fn verify_source_quick(review: &RekordboxUpdateReview) -> Result<(), LibraryWorkflowError> {
+    if <[u8; 32]>::from(Sha256::digest(read_source(&review.source)?)) != review.witness.pdb {
+        return Err(fail("source changed; review again"));
+    }
+    let root = device_root(&review.source);
+    for witness in &review.witness.analysis {
+        let stamp = root.as_ref().and_then(|root| {
+            analysis_stamp(&witness.parts.iter().fold(root.clone(), |p, c| p.join(c)))
+        });
+        if stamp != witness.stamp {
+            return Err(fail("analysis source changed; review again"));
+        }
+    }
+    Ok(())
+}
 fn apply_update_checked(
     review: &RekordboxUpdateReview,
     chosen: &[Vec<String>],
@@ -112,7 +145,7 @@ fn apply_update_checked(
         chosen,
         local,
         || safety_copy(review),
-        || verify_source(review),
+        || verify_source_quick(review),
     )
 }
 fn apply_update_with(
@@ -140,19 +173,101 @@ fn apply_update_with(
     if !local(parent) {
         return Err(fail(crate::import_destination::REFUSAL));
     }
+    cleanup_stale_update_stages(parent)?;
     // Preflight the existing current-schema library read-only before opening a
     // write-capable connection (never migrate an unrelated database).
     let mut db = Catalog::open_for_library_update(&review.catalog).map_err(catalog_error)?;
     db.apply_library_update_checked(
         &review.library,
         chosen,
-        || {
-            verify_source(review).map_err(storage_error)?;
-            backup().map_err(storage_error)
-        },
+        || backup().map_err(storage_error),
         || final_check().map_err(storage_error),
     )
     .map_err(catalog_error)
+}
+// Conservative Linux recovery of interrupted private staging directories. A
+// live/reused PID, foreign owner/mode, symlink, nested entry or unknown filename
+// leaves the directory alone. Never sweep general temporary directories.
+fn cleanup_stale_update_stages(parent: &Path) -> Result<(), LibraryWorkflowError> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let uid = std::fs::metadata("/proc/self")
+            .map_err(|_| fail("stage owner unavailable"))?
+            .uid();
+        for entry in std::fs::read_dir(parent).map_err(|_| fail("stage directory unavailable"))? {
+            let entry = entry.map_err(|_| fail("stage directory unavailable"))?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(rest) = name.strip_prefix(".oxidj-import-") else {
+                continue;
+            };
+            let Some((pid, serial)) = rest.split_once('-') else {
+                continue;
+            };
+            if pid.parse::<u32>().ok().filter(|p| *p > 0).is_none()
+                || serial.parse::<u64>().is_err()
+                || Path::new("/proc").join(pid).exists()
+            {
+                continue;
+            }
+            let meta = entry
+                .path()
+                .symlink_metadata()
+                .map_err(|_| fail("stage metadata unavailable"))?;
+            if !meta.is_dir()
+                || meta.file_type().is_symlink()
+                || meta.uid() != uid
+                || meta.mode() & 0o777 != 0o700
+            {
+                continue;
+            }
+            let files =
+                std::fs::read_dir(entry.path()).map_err(|_| fail("stage contents unavailable"))?;
+            let mut owned = true;
+            for file in files {
+                let file = file.map_err(|_| fail("stage contents unavailable"))?;
+                let meta = file
+                    .path()
+                    .symlink_metadata()
+                    .map_err(|_| fail("stage metadata unavailable"))?;
+                let filename = file.file_name();
+                let filename = filename.to_string_lossy();
+                let ordinary = [
+                    "catalog.sqlite",
+                    "catalog.sqlite-wal",
+                    "catalog.sqlite-shm",
+                    "catalog.sqlite-journal",
+                    "owner",
+                ]
+                .contains(&filename.as_ref());
+                let temporary = filename
+                    .strip_prefix(&format!(".oxidj-{pid}-"))
+                    .and_then(|s| {
+                        s.strip_suffix(".tmp")
+                            .or_else(|| s.strip_suffix(".tmp-wal"))
+                            .or_else(|| s.strip_suffix(".tmp-shm"))
+                            .or_else(|| s.strip_suffix(".tmp-journal"))
+                    })
+                    .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()));
+                if !meta.is_file()
+                    || meta.file_type().is_symlink()
+                    || meta.uid() != uid
+                    || !(ordinary || temporary)
+                {
+                    owned = false;
+                    break;
+                }
+            }
+            if owned {
+                std::fs::remove_dir_all(entry.path())
+                    .map_err(|_| fail("stale import stage could not be removed"))?;
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = parent;
+    Ok(())
 }
 fn backup_path(catalog: &Path) -> Result<PathBuf, LibraryWorkflowError> {
     let mut name = catalog
@@ -226,14 +341,26 @@ fn safety_copy(review: &RekordboxUpdateReview) -> Result<(), LibraryWorkflowErro
     }
     let stage = ImportStage::new(parent)?;
     let staged = stage.0.join("catalog.sqlite");
-    Catalog::backup_from(catalog, &staged).map_err(catalog_error)?;
-    Catalog::open_read_only(&staged)
-        .map_err(catalog_error)?
-        .verify_library_update_review(&review.library)
-        .map_err(catalog_error)?;
+    Catalog::backup_for_library_update(catalog, &staged, &review.library).map_err(catalog_error)?;
     let ownership = receipt(catalog, &staged)?;
     let staged_marker = stage.0.join("owner");
-    std::fs::write(&staged_marker, ownership)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(
+            std::fs::metadata(catalog)
+                .map_err(|_| fail("library mode unavailable"))?
+                .permissions()
+                .mode()
+                & 0o777,
+        );
+    }
+    use std::io::Write;
+    options
+        .open(&staged_marker)
+        .and_then(|mut f| f.write_all(&ownership))
         .map_err(|_| fail("safety-copy receipt could not be written"))?;
     std::fs::File::open(&staged)
         .and_then(|f| f.sync_all())
@@ -265,6 +392,105 @@ mod tests {
     const ANLZ_A: &str = "/PIONEER/USBANLZ/P001/0000002A/ANLZ0000.DAT";
     const ANLZ_B: &str = "/PIONEER/USBANLZ/P001/00000007/ANLZ0000.DAT";
     include!("../../oxidj-cli/tests/support/library_pdb_fixture.rs");
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn update_removes_only_dead_owned_stage_directories() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, pdb, catalog) = fixture("stale-stage");
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        let stale = root.join(format!(".oxidj-import-{pid}-0"));
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(stale.join("catalog.sqlite"), b"interrupted copy").unwrap();
+        let live = ImportStage::new(&root).unwrap();
+        let unknown = root.join(format!(".oxidj-import-{pid}-1"));
+        std::fs::create_dir(&unknown).unwrap();
+        std::fs::set_permissions(&unknown, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(unknown.join("precious"), b"not ours").unwrap();
+        let review = review_library_from_pdb(&pdb, &catalog).unwrap();
+        apply_update_checked(&review, &[], |_| true).unwrap();
+        assert!(!stale.exists());
+        assert!(live.0.exists());
+        assert!(unknown.join("precious").exists());
+        drop(live);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn update_rechecks_source_and_imported_rows_after_copy_without_losing_local_cues() {
+        for mode in ["pdb", "analysis", "library", "cues"] {
+            let (root, _, catalog) = fixture(&format!("during-copy-{mode}"));
+            let pdb = root.join("device/PIONEER/rekordbox/export.pdb");
+            std::fs::create_dir_all(pdb.parent().unwrap()).unwrap();
+            std::fs::write(&pdb, synthetic_pdb(None)).unwrap();
+            let analysis = root.join("device").join(ANLZ_A.trim_start_matches('/'));
+            std::fs::create_dir_all(analysis.parent().unwrap()).unwrap();
+            std::fs::write(&analysis, b"original").unwrap();
+            let mut writer = Catalog::open(&catalog).unwrap();
+            let id = writer
+                .insert_track("fixture", "/own", [0; 32], 5)
+                .unwrap()
+                .id;
+            drop(writer);
+            let review = review_library_from_pdb(&pdb, &catalog).unwrap();
+            let result = apply_update_with(
+                &review,
+                &[],
+                |_| true,
+                || {
+                    safety_copy(&review)?;
+                    match mode {
+                        "pdb" => std::fs::write(&pdb, b"changed").unwrap(),
+                        "analysis" => std::fs::write(&analysis, b"changed-size").unwrap(),
+                        "library" => {
+                            Catalog::open(&catalog)
+                                .unwrap()
+                                .import_library(&LibrarySnapshot {
+                                    tracks: vec![],
+                                    roots: vec![LibraryNode::Folder {
+                                        name: "edited".into(),
+                                        children: vec![],
+                                    }],
+                                })
+                                .unwrap();
+                        }
+                        _ => {
+                            let mut writer = Catalog::open(&catalog).unwrap();
+                            for slot in 1..=6 {
+                                writer
+                                    .set_hot_cue(id, [0; 32], slot, slot as u32 * 100)
+                                    .unwrap();
+                                std::thread::sleep(std::time::Duration::from_millis(200));
+                            }
+                        }
+                    }
+                    Ok(())
+                },
+                || verify_source_quick(&review),
+            );
+            let db = Catalog::open_read_only(&catalog).unwrap();
+            if mode == "cues" {
+                assert!(result.unwrap());
+                assert_eq!(
+                    db.hot_cues(id, [0; 32])
+                        .unwrap()
+                        .iter()
+                        .filter(|v| v.is_some())
+                        .count(),
+                    6
+                );
+                assert_eq!(db.library_snapshot().unwrap().tracks.len(), 3);
+            } else {
+                assert!(result.is_err(), "{mode}");
+                assert!(db.library_snapshot().unwrap().tracks.is_empty());
+            }
+            drop(db);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     #[test]
     fn update_does_not_create_or_migrate_a_replaced_or_missing_catalog() {
         for missing in [false, true] {
@@ -424,9 +650,27 @@ mod tests {
         let catalog = root.join("library.sqlite");
         std::fs::write(&pdb, synthetic_pdb(None)).unwrap();
         drop(Catalog::open(&catalog).unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&catalog, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         let review = review_library_from_pdb(&pdb, &catalog).unwrap();
         assert!(apply_update_checked(&review, &[], |_| true).unwrap());
         let backup = root.join("library.before-rekordbox-update.sqlite");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [
+                &backup,
+                &root.join("library.before-rekordbox-update.sqlite.oxidj-owner"),
+            ] {
+                assert_eq!(
+                    std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+        }
         Catalog::open_read_only(&backup)
             .unwrap()
             .verify_library_update_review(&review.library)

@@ -421,6 +421,13 @@ fn update_widget_review_choose_confirm_restart_and_cancel() {
         .unwrap();
     let mut before = source.clone();
     before.tracks[0].title = "old imported title".into();
+    before.tracks[0].cues.push(oxidj_library::LibraryCue {
+        hot_cue: None,
+        start_ms: 999_999,
+        end_ms: None,
+        name: "old export cue".into(),
+        colour: None,
+    });
     fn alter(nodes: &mut [oxidj_library::LibraryNode]) -> bool {
         for n in nodes {
             match n {
@@ -463,6 +470,17 @@ fn update_widget_review_choose_confirm_restart_and_cancel() {
     };
     let bytes = std::fs::read(&db).unwrap();
     let out = open(&mut shell);
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(s, _)| s == "This may be an older Rekordbox export.")
+    );
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(s, _)| s == "Rekordbox cues removed: 1 on 1 songs")
+    );
+    assert!(!texts(&out).iter().any(|(s, _)| s.contains("ambiguous")));
     shell.click(find(&nodes(&out), "Cancel").2.center());
     assert_eq!(std::fs::read(&db).unwrap(), bytes);
     assert!(!root.join("catalog.before-rekordbox-update.sqlite").exists());
@@ -606,6 +624,34 @@ fn update_widget_busy_stale_and_default_keep_preserve_loaded_transport() {
     let out = shell.settle();
     shell.click(find(&nodes(&out), "Close").2.center());
     assert!(shell.app.decks.decks[0].playing);
+    // Actual production pad click while the update worker is held. Local cue
+    // persistence must remain independent of the import/update busy gate.
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "Deck A hot cue 8 (empty)").2.center());
+    let expected_pad = shell.app.decks.decks[0].pads[7].expect("pad set during update");
+    let track = shell
+        .app
+        .tracks
+        .iter()
+        .find(|t| t.track.id.as_u64() == id)
+        .unwrap()
+        .track
+        .clone();
+    let start = std::time::Instant::now();
+    while Catalog::open_read_only(&db)
+        .unwrap()
+        .hot_cue(track.id, track.sha256, 8)
+        .unwrap()
+        .is_none()
+    {
+        assert!(
+            start.elapsed().as_secs() < 15,
+            "cue save while updating: {}",
+            shell.app.notice
+        );
+        shell.settle();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     gate.wait();
     let start = std::time::Instant::now();
     while shell.app.rekordbox_update.job.is_some() {
@@ -626,5 +672,26 @@ fn update_widget_busy_stale_and_default_keep_preserve_loaded_transport() {
         .unwrap();
     assert_eq!(after.tracks, expected.tracks);
     assert_eq!(after.roots, before.roots);
+    drop(shell);
+    let mut restarted = Shell::new(&db, 1440.0);
+    restarted.app.load_deck(0, id);
+    let start = std::time::Instant::now();
+    while restarted.app.decks.decks[0].pads[7].is_none() {
+        assert!(start.elapsed().as_secs() < 20);
+        restarted.settle();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(restarted.app.decks.decks[0].pads[7], Some(expected_pad));
+    assert_eq!(
+        restarted
+            .app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cue(track.id, track.sha256, 8)
+            .unwrap(),
+        Some(expected_pad as u32)
+    );
+    drop(restarted);
     std::fs::remove_dir_all(root).unwrap();
 }
