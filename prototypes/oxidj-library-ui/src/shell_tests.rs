@@ -474,6 +474,44 @@ fn available_copy_without_contents_inherits_vendor_preparation_and_metadata() {
     ));
     assert!(loaded.name.contains("Vendor Song") && loaded.name.contains("Vendor Artist"));
     assert!(loaded.key.is_some());
+    let chosen = shell
+        .app
+        .tracks
+        .iter()
+        .find(|t| t.track.path == source.to_string_lossy())
+        .unwrap()
+        .track
+        .clone();
+    shell
+        .app
+        .catalog
+        .as_mut()
+        .unwrap()
+        .create_playlist_with_tracks(
+            "Own",
+            &[oxidj_library::PlaylistTrack::Catalog {
+                id: chosen.id,
+                sha256: chosen.sha256,
+                metadata: Default::default(),
+            }],
+            None,
+        )
+        .unwrap();
+    shell.app.reload();
+    let own = shell.app.catalog.as_ref().unwrap().own_track_ids().unwrap();
+    let position = *own.iter().find(|(_, id)| **id == chosen.id).unwrap().0;
+    shell
+        .app
+        .load_deck_with_position(0, chosen.id.as_u64(), Some(position));
+    assert_eq!(
+        shell.app.decks.decks[0].track.as_ref().unwrap().cues[0].name,
+        "Vendor Cue"
+    );
+    shell.app.reload();
+    assert_eq!(
+        shell.app.decks.decks[0].track.as_ref().unwrap().cues[0].name,
+        "Vendor Cue"
+    );
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }

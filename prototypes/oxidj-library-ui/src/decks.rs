@@ -2056,6 +2056,13 @@ impl LibraryApp {
         imported_position: Option<usize>,
     ) {
         self.pump_saved_cues(None);
+        let imported_position = imported_position.filter(|position| {
+            self.catalog
+                .as_ref()
+                .ok()
+                .and_then(|db| db.own_track_ids().ok())
+                .is_some_and(|own| !own.contains_key(position))
+        });
         let Some(requested) = self.tracks.iter().find(|t| t.track.id.as_u64() == id) else {
             return;
         };
@@ -2136,11 +2143,17 @@ impl LibraryApp {
             }
             let previous = self.decks.decks[d].track.as_ref().unwrap();
             let imported_position = previous.imported_position.filter(|&p| {
-                self.imported_navigation
+                self.catalog
                     .as_ref()
                     .ok()
-                    .and_then(|n| n.tracks.get(p))
-                    .is_some_and(|t| Some(&t.location) == previous.imported_location.as_ref())
+                    .and_then(|db| db.own_track_ids().ok())
+                    .is_some_and(|own| !own.contains_key(&p))
+                    && self
+                        .imported_navigation
+                        .as_ref()
+                        .ok()
+                        .and_then(|n| n.tracks.get(p))
+                        .is_some_and(|t| Some(&t.location) == previous.imported_location.as_ref())
             });
             let mut track =
                 DeckTrack::read_with_position(self.catalog.as_ref().ok(), item, imported_position);
