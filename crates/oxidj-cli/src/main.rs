@@ -2444,6 +2444,14 @@ fn run_export_library_xml(args: &[String]) -> i32 {
                 report.zero_duration_tracks
             )?;
             print_not_carried(out, &report.not_carried, report.counts.tracks)?;
+            writeln!(
+                out,
+                "SavedHotCues: {} on {} tracks; {} held back by imported marks; {} songs with differing copies",
+                report.saved_cues_written,
+                report.saved_cue_tracks,
+                report.saved_cues_held_back,
+                report.saved_cue_conflicts
+            )?;
             if report.export_device_unknown {
                 writeln!(
                     out,

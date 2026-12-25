@@ -1,5 +1,20 @@
 # Project Status
 
+## Export saved hot cues (v34) — independently approved
+
+`feature/export-saved-cues-v34`, task `t_d181ec40`: CLI and app now always add
+current saved cues to imported and own exported tracks. Imported cue/loop slots
+win unchanged; memory marks and order are preserved. Own/linked holders precede
+identical-content fallback (digest + length); differing sets count once per song.
+One bulk cue query, no audio reads, no catalog writes; omitted tracks count
+nothing. CLI has fixed counts; app uses plain, nonzero-only cue sentences.
+`cargo xtask ci-full` on `569aa01` passed for builder and reviewer (UI 537
+passed, 4 ignored). Rekordbox 7.2.19 kept all 15 synthetic marks exactly and
+updated changed cues on a second import (`t_f16bbb38`); it alters imported
+colours slightly. Cues created in Rekordbox after the import into OxiDJ, hardware
+and real music are not tested. Not yet installed.
+[Rules, commands and limits](../docs/milestones/v34-export-hot-cues/README.md).
+
 ## One row per song (v33) — independently approved
 
 Task `t_80d40577` groups identical catalog copies without deleting records or
@@ -131,7 +146,7 @@ Independent review approved `f4bcce001b532bd158f7da1fe123007459ff2a5c`:
 UI: 490 passed, 4 ignored. Publication and installation are tracked separately in
 `t_71e013d1`. [Milestone evidence and capture index](../docs/milestones/v30-folder-playlists/README.md).
 No push, merge, install, new vendor/hardware qualification or real-music accuracy
-claim is part of this milestone. Saved local hot-cue XML export remains deferred.
+claim is part of this milestone. Saved local hot-cue XML export is included in v34 above.
 
 ## Saved local hot cues (v29) — independently approved
 
@@ -148,7 +163,7 @@ Independently approved at `f9c04e2ff5cade7765e1e37f15ccc1b35c159b46`;
 `cargo xtask ci-full` passed (UI: 480 passed, 4 ignored). Release and installation
 are tracked separately in `t_eb19abf1`.
 Schema 12 adds `track_hot_cues`. Shift-click or Shift+1–8 clears your cue;
-imported cues stay read-only and take precedence. Saved-cue XML export is deferred.
+imported cues stay read-only and take precedence. Saved-cue XML export is included in v34 above.
 Each real load and F5 hides cached cues until its own audio check completes;
 ordinary refresh preserves playing-deck cues even if the file disappears.
 Pads set during verification remain usable and use conditional background writes:

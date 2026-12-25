@@ -43,7 +43,9 @@ pub use imported_library::{
 };
 pub use key_store::StoredKey;
 pub use oxidj_core::TrackId;
-pub use tempo_store::{LibraryComputedGrid, StoredBeatGrid, TEMPO_GRID_FORMAT_VERSION, TempoBasis};
+pub use tempo_store::{
+    EffectiveHotCues, LibraryComputedGrid, StoredBeatGrid, TEMPO_GRID_FORMAT_VERSION, TempoBasis,
+};
 pub use waveform_store::{StoredWaveform, VendorWaveform, WAVEFORM_FORMAT_VERSION};
 
 const SCHEMA_VERSION: i64 = 14;
