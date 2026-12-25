@@ -1128,13 +1128,13 @@ impl LibraryApp {
         SectionHeading { title: "Library" }.show(ui, tokens);
         ui.add_space(4.0);
         let available = self
-            .tracks
+            .track_groups
             .iter()
-            .filter(|track| track.availability == TrackAvailability::Available)
+            .filter(|group| group.availability() == TrackAvailability::Available)
             .count();
-        let missing = self.tracks.len().saturating_sub(available);
+        let missing = self.track_groups.len().saturating_sub(available);
         for (filter, label, count) in [
-            (None, "All tracks", self.tracks.len()),
+            (None, "All tracks", self.track_groups.len()),
             (Some(TrackAvailability::Available), "Available", available),
             (Some(TrackAvailability::Missing), "Missing", missing),
         ] {

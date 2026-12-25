@@ -62,6 +62,66 @@ fn catalog_root(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     (root, db)
 }
 
+#[test]
+fn reload_retains_copy_groups_and_all_playlist_identities() {
+    let (root, db) = catalog_root("group-snapshot");
+    let audio = root.join("audio");
+    std::fs::copy(audio.join("tone-a.wav"), audio.join("copy.wav")).unwrap();
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(audio.to_str().unwrap())
+        .unwrap();
+    for _ in 0..2 {
+        let mut shell = Shell::new(&db, 1440.0);
+        shell.app.reload();
+        assert_eq!(shell.app.tracks.len(), 4);
+        assert_eq!(shell.app.track_groups.len(), 3);
+        assert_eq!(
+            shell
+                .app
+                .track_groups
+                .iter()
+                .filter(|g| g.copies.len() == 2)
+                .count(),
+            1
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn identical_catalog_copies_show_one_song_after_restart() {
+    let (root, db) = catalog_root("identical-copies");
+    let audio = root.join("audio");
+    std::fs::copy(audio.join("tone-a.wav"), audio.join("copy.wav")).unwrap();
+    Catalog::open(&db)
+        .unwrap()
+        .import_audio_directory(audio.to_str().unwrap())
+        .unwrap();
+    for _ in 0..2 {
+        let mut shell = Shell::new(&db, 1440.0);
+        shell.settle();
+        assert_eq!(
+            shell.app.rows.catalog.len(),
+            3,
+            "identical copies form one catalog row"
+        );
+        let group = shell
+            .app
+            .track_groups
+            .iter()
+            .find(|g| g.copies.len() == 2)
+            .unwrap();
+        for copy in &group.copies {
+            assert!(
+                shell.app.row_of(copy.track.id.as_u64()).is_some(),
+                "every copy resolves to its song row"
+            );
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 type Node = (Role, Option<String>, Rect);
 
 #[path = "library_interaction_tests.rs"]

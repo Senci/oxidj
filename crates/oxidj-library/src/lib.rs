@@ -1082,6 +1082,23 @@ impl Catalog {
         Ok(tracks)
     }
 
+    /// Build a non-destructive snapshot of identical catalog copies. Callers
+    /// should retain it until their next catalog reload rather than regrouping
+    /// on each UI frame. Groups and copies are ordered by local ID.
+    pub fn list_track_groups(&self) -> Result<Vec<TrackGroup>, CatalogError> {
+        let mut groups: Vec<TrackGroup> = Vec::new();
+        let mut indices = std::collections::HashMap::new();
+        for item in self.list_track_details()? {
+            let key = (item.track.sha256, item.track.byte_length);
+            let index = *indices.entry(key).or_insert_with(|| {
+                groups.push(TrackGroup { copies: Vec::new() });
+                groups.len() - 1
+            });
+            groups[index].copies.push(item);
+        }
+        Ok(groups)
+    }
+
     /// Insert a reference with transactional operation-ID replay protection.
     pub fn insert_track(
         &mut self,
@@ -1964,6 +1981,27 @@ pub struct TrackDetails {
     pub availability: TrackAvailability,
 }
 
+/// Identical catalog references in stable ID order; no records are merged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackGroup {
+    pub copies: Vec<TrackDetails>,
+}
+
+impl TrackGroup {
+    /// A song is available when at least one of its references is present.
+    pub fn availability(&self) -> TrackAvailability {
+        if self
+            .copies
+            .iter()
+            .any(|copy| copy.availability == TrackAvailability::Available)
+        {
+            TrackAvailability::Available
+        } else {
+            TrackAvailability::Missing
+        }
+    }
+}
+
 /// Minimum accepted local catalog record. Digest is the raw 32-byte SHA-256.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrackReference {
@@ -1993,6 +2031,48 @@ mod tests {
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
         let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
+    }
+
+    #[test]
+    fn identical_copy_groups_are_ordered_and_survive_reopen() {
+        let root = database_path().with_extension("groups");
+        std::fs::create_dir_all(&root).unwrap();
+        let db_path = root.join("catalog.sqlite");
+        let available = root.join("present.wav");
+        std::fs::write(&available, b"synthetic").unwrap();
+        let missing = root.join("missing.wav");
+        let different_length = root.join("different-length.wav");
+        let different_digest = root.join("different-digest.wav");
+        let mut db = Catalog::open(&db_path).unwrap();
+        for (i, path, digest, length) in [
+            (1, &missing, [1; 32], 9),
+            (2, &different_length, [1; 32], 10),
+            (3, &available, [1; 32], 9),
+            (4, &different_digest, [2; 32], 9),
+        ] {
+            db.insert_track(&format!("op-{i}"), path.to_str().unwrap(), digest, length)
+                .unwrap();
+        }
+        let groups = db.list_track_groups().unwrap();
+        assert_eq!(groups.len(), 3);
+        assert_eq!(
+            groups[0]
+                .copies
+                .iter()
+                .map(|t| t.track.id.as_u64())
+                .collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert_eq!(groups[1].copies[0].track.id.as_u64(), 2);
+        assert_eq!(groups[2].copies[0].track.id.as_u64(), 4);
+        assert_eq!(groups[0].availability(), TrackAvailability::Available);
+        assert_eq!(groups[1].availability(), TrackAvailability::Missing);
+        assert_eq!(db.list_tracks().unwrap().len(), 4);
+        drop(db);
+        let db = Catalog::open(&db_path).unwrap();
+        assert_eq!(db.list_track_groups().unwrap(), groups);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
