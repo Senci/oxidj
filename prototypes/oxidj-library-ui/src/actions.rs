@@ -49,7 +49,7 @@ impl LibraryApp {
                     let response = tool_button_with_tooltip(
                         ui,
                         tokens,
-                        Icon::Activity,
+                        Icon::ListMusic,
                         word(label),
                         label,
                         reason.unwrap_or(label),
@@ -146,7 +146,7 @@ impl LibraryApp {
 
     /// Filters for both views, in a menu under their button.
     fn filter_button(&mut self, ui: &mut egui::Ui, tokens: theme::ColorTokens) {
-        let on = self.filtered();
+        let on = self.other_filters_set();
         let label = if on { "Filters on" } else { "Filters" };
         let response = tool_button(ui, tokens, Icon::Funnel, Some(label), "Filters", true);
         if on {

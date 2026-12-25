@@ -86,8 +86,24 @@ fn fits_deck_refuses_a_loaded_song_without_bpm_or_key() {
     let tracks = Catalog::open(&db).unwrap().list_tracks().unwrap();
     let mut shell = Shell::new(&db, 1440.0);
     shell.app.load_deck(0, tracks[0].id.as_u64());
+    assert_eq!(
+        shell.app.fit_deck_reason(),
+        Some("This song has no BPM or key. Analyze can fill them.")
+    );
     let out = shell.settle();
     shell.click(find(&nodes(&out), "Fits deck A").2.center());
+    assert!(shell.app.fits_deck.is_none());
+    let modifiers = egui::Modifiers::COMMAND;
+    shell.frame(
+        vec![egui::Event::Key {
+            key: egui::Key::M,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }],
+        modifiers,
+    );
     assert!(shell.app.fits_deck.is_none());
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();
@@ -172,10 +188,24 @@ fn fits_deck_filters_the_production_playlist() {
                     key: Some("12A".into()),
                     ..Default::default()
                 },
+                LibraryTrack {
+                    title: "Half tempo neighbour".into(),
+                    location: "file://localhost/half-neighbour".into(),
+                    tempo_hundredths_bpm: 6000,
+                    key: Some("11A".into()),
+                    ..Default::default()
+                },
+                LibraryTrack {
+                    title: "Slower neighbour".into(),
+                    location: "file://localhost/slower-neighbour".into(),
+                    tempo_hundredths_bpm: 11800,
+                    key: Some("11A".into()),
+                    ..Default::default()
+                },
             ],
             roots: vec![oxidj_library::LibraryNode::Playlist {
                 name: "Matches".into(),
-                members: vec![0, 1, 2, 3, 4, 5],
+                members: vec![0, 1, 2, 3, 4, 5, 6, 7],
             }],
         })
         .unwrap();
@@ -218,6 +248,7 @@ fn fits_deck_filters_the_production_playlist() {
             .iter()
             .any(|(keys, _)| *keys == "Ctrl+M")
     );
+    shell.app.search = "deck song".into();
     let modifiers = egui::Modifiers::COMMAND;
     shell.frame(
         vec![egui::Event::Key {
@@ -230,6 +261,29 @@ fn fits_deck_filters_the_production_playlist() {
         modifiers,
     );
     assert_eq!(shell.app.fits_deck, Some(0), "Ctrl+M enables matching");
+    assert!(
+        shell.app.search.is_empty(),
+        "enabling matching clears search"
+    );
+    let out = shell.settle();
+    assert!(texts(&out).iter().any(|(s, _)| s == "Filters"));
+    assert!(!texts(&out).iter().any(|(s, _)| s == "Filters on"));
+    shell.app.search = "no song matches this".into();
+    shell.app.filter_genre = "House".into();
+    let out = shell.settle();
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(s, _)| s == "No songs here fit deck A")
+    );
+    let out = shell.click(find(&nodes(&out), "Clear search and filters").2.center());
+    assert_eq!(shell.app.fits_deck, Some(0));
+    assert!(shell.app.search.is_empty() && shell.app.filter_genre.is_empty());
+    assert!(
+        nodes(&out)
+            .iter()
+            .any(|n| n.1.as_deref() == Some("Filters"))
+    );
     shell.frame(
         vec![egui::Event::Key {
             key: egui::Key::M,
@@ -258,6 +312,10 @@ fn fits_deck_filters_the_production_playlist() {
     let alpha = text_rect(&mut shell, "5 · Alpha match");
     let fits = text_rect(&mut shell, "2 · Fits");
     assert!(alpha.top() < fits.top(), "same key ranks first");
+    let half = text_rect(&mut shell, "7 · Half tempo neighbour");
+    let slower = text_rect(&mut shell, "8 · Slower neighbour");
+    assert!(alpha.top() < half.top());
+    assert!(half.top() < slower.top(), "half tempo requires less change");
     let builds = shell.app.table.builds;
     shell.app.decks.decks[0].playing = true;
     for position in [600.0, 1100.0, 1700.0] {
@@ -342,9 +400,13 @@ fn fits_deck_filters_the_production_playlist() {
     assert!(texts(&out).iter().any(|(s, _)| s == "2 · Fits"));
     shell.app.search = "Missing metadata".into();
     let out = shell.settle();
-    assert!(texts(&out).iter().any(|(s, _)| s.contains("1 missing BPM")
-        && s.contains("1 missing key")
-        && s.contains("Analyze")));
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|(s, _)| s.contains("1 song has no BPM")
+                && s.contains("1 no key")
+                && s.contains("Analyze"))
+    );
     shell.app.clear_filters();
     assert!(shell.app.fits_deck.is_none(), "clear filters ends matching");
     assert!(

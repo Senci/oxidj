@@ -157,6 +157,7 @@ impl LibraryApp {
         self.fits_deck = if self.fits_deck.is_some() {
             None
         } else {
+            self.search.clear();
             Some(self.decks.active)
         };
     }
@@ -419,7 +420,12 @@ impl LibraryApp {
 
     /// Filters are set (the availability filter of the side bar included).
     pub(crate) fn filtered(&self) -> bool {
-        self.fits_deck.is_some()
+        self.fits_deck.is_some() || self.other_filters_set()
+    }
+
+    pub(crate) fn other_filters_set(&self) -> bool {
+        !self.fit_tempo
+            || !self.fit_key
             || self.filter_availability != 0
             || self.availability_filter.is_some()
             || [
@@ -435,6 +441,12 @@ impl LibraryApp {
     pub(crate) fn clear_filters(&mut self) {
         self.fits_deck = None;
         self.table.fit_sort = None;
+        self.clear_other_filters();
+    }
+
+    fn clear_other_filters(&mut self) {
+        self.fit_tempo = true;
+        self.fit_key = true;
         self.filter_min_bpm.clear();
         self.filter_max_bpm.clear();
         self.filter_key.clear();
@@ -967,15 +979,47 @@ impl LibraryApp {
             |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 let muted = |text: &str| egui::RichText::new(text).color(tokens.muted_text);
-                if total > 0 {
-                    ui.label(egui::RichText::new("No tracks match").strong());
-                    ui.label(muted("Nothing here fits the search and filters."));
-                    if self.fits_deck.is_some() {
-                        let (bpm, key) = self.table.fit_missing;
+                if let Some(deck) = self.fits_deck {
+                    let name = if deck == 0 { "A" } else { "B" };
+                    ui.label(
+                        egui::RichText::new(format!("No songs here fit deck {name}")).strong(),
+                    );
+                    let (bpm, key) = self.table.fit_missing;
+                    let mut missing = Vec::new();
+                    if bpm > 0 {
+                        missing.push(format!(
+                            "{bpm} {} no BPM",
+                            if bpm == 1 { "song has" } else { "songs have" }
+                        ));
+                    }
+                    if key > 0 {
+                        missing.push(if bpm > 0 {
+                            format!("{key} no key")
+                        } else {
+                            format!(
+                                "{key} {} no key",
+                                if key == 1 { "song has" } else { "songs have" }
+                            )
+                        });
+                    }
+                    if !missing.is_empty() {
                         ui.label(muted(&format!(
-                            "{bpm} missing BPM; {key} missing key. Analyze can fill them."
+                            "{}. Analyze can fill them.",
+                            missing.join(", ")
                         )));
                     }
+                    if (!self.search.trim().is_empty() || self.other_filters_set())
+                        && ui.button("Clear search and filters").clicked()
+                    {
+                        self.search.clear();
+                        self.clear_other_filters();
+                    }
+                    if ui.button("Turn off matching").clicked() {
+                        self.toggle_fit_deck();
+                    }
+                } else if total > 0 {
+                    ui.label(egui::RichText::new("No tracks match").strong());
+                    ui.label(muted("Nothing here fits the search and filters."));
                     if ui.button("Clear search and filters").clicked() {
                         self.search.clear();
                         self.clear_filters();
