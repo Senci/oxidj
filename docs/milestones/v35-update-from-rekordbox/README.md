@@ -1,7 +1,13 @@
 # v35 — Update the open library from Rekordbox
 
-Status: implemented on `feature/update-from-rekordbox-v35`; independent review pending.
-No schema change. No installation or publication is part of this task.
+Status: built by GPT-6.1 Sol, independently reviewed and approved by GPT-6.1 Terra
+at `abf025784f1cba5702343606ba54d6295d7a63b6` (task `t_9acb3dd0`). No library format change.
+
+| Before (v34): only an import into a new library | Review: nothing has been saved yet | After: 2 new songs, new playlist |
+|---|---|---|
+| ![v34 menu](before.png) | ![Update review](review.png) | ![Updated library](after.png) |
+
+Synthetic demo library and stick, release builds.
 
 ## Workflow
 
@@ -171,7 +177,23 @@ point, not an undo of later independent preparation.
   or full PDB/ANLZ CLI latency qualification. The all-child-change fixture has
   smaller waveforms than the 1.169 GB metadata fixture; it is not a measurement
   of rewriting 1.169 GB of waveforms.
-- `cargo xtask ci` and final background `cargo xtask ci-full` results are on task
-  `t_9acb3dd0`; review is pending until the independent reviewer approves.
-- NOT RUN: user's real library, Rekordbox application validation, physical USB,
+- Real-size check by the lead: private copy of a 1.17 GB library (1,331 imported
+  songs, 1,320,620 beats, 2,662 vendor waveforms), full CLI, release build, busy
+  machine (load 40-58), a second connection saving a cue every 200 ms:
+
+  | Changed | Preview | Apply | Cue saves | Longest wait |
+  |---|---|---|---|---|
+  | All titles | 4.8 s | 23.3 s | 106, 0 failed | 1.14 s |
+  | All titles, beats and waveforms | 3.9 s | 31.0 s | 92, 0 failed | **10.35 s** |
+
+  That connection had a 60-second timeout, so this measures the wait, not the app's
+  retry. The wait can exceed the normal five seconds, so the app's retry is required.
+  In the second case every song on the stick matched its earlier content afterwards;
+  the one song missing from the stick was kept. A second run had nothing to update.
+- App check by the lead (synthetic library): review, kept playlist, new playlist,
+  three saved cues and both audio messages. A pad press during the locked phase was
+  NOT tried by hand; the widget and cue-worker tests cover it.
+- Approved code: `cargo xtask ci-full` exit 0, run by the builder and again by the
+  reviewer: ci=ok test=ok ui-test=ok deny=ok [all pass]; UI 544 passed, 4 ignored.
+- NOT RUN: update of the original real library (copies only), Rekordbox application validation, physical USB,
   CDJ/XDJ, physical playback, Windows/macOS. No media or installed library touched.

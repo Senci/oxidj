@@ -1,6 +1,6 @@
 # Project Status
 
-## Update from Rekordbox (v35) — implemented, independent review pending
+## Update from Rekordbox (v35) — independently approved
 
 `feature/update-from-rekordbox-v35`, task `t_9acb3dd0`: library merge, CLI preview
 and apply, and background app review with per-playlist replacement choices.
@@ -24,8 +24,10 @@ nonblocking frame, new-unlinked-only audio notice and never-added folder guidanc
 Focused library 19, application 8 and update widgets 5; final gates on the card.
 These are synthetic measurements, not full CLI latency, real-library proof or an SLA.
 Preparation saved after the copy snapshot stays in the library, not in the copy.
-Real library, Rekordbox app, physical output, USB and other platforms NOT RUN.
-Not installed or published. [Rules and evidence](../docs/milestones/v35-update-from-rekordbox/README.md).
+Lead check on a private real-size copy, everything changed: apply 31.0 s, 92 cue saves,
+0 failed, longest wait 10.35 s on a busy machine, so the app's retry is required.
+Original real library, Rekordbox app, physical output, USB and other platforms NOT RUN.
+Approved at `abf0257`; not installed. [Rules and evidence](../docs/milestones/v35-update-from-rekordbox/README.md).
 
 ## Export saved hot cues (v34) — independently approved
 
