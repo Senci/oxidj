@@ -328,6 +328,8 @@ fn edited_tags_add_folder_reports_all_three_outcomes() {
     std::fs::write(&unknown, FLAC).unwrap();
     retag(&different, "Distinct different", false);
     retag(&unknown, "Distinct unknown", false);
+    let peer = root.join("audio/unknown-peer.flac");
+    std::fs::copy(&unknown, &peer).unwrap();
     let mut c = Catalog::open(&db).unwrap();
     c.import_audio_directory(root.join("audio")).unwrap();
     let peaks = c.read_waveform(old.id).unwrap().unwrap().peaks;
@@ -347,6 +349,18 @@ fn edited_tags_add_folder_reports_all_three_outcomes() {
     sql.execute(
         "DELETE FROM track_waveforms WHERE track_id=?1",
         [i64::try_from(unknown_track.id.as_u64()).unwrap()],
+    )
+    .unwrap();
+    let peer_track = track_of(&Catalog::open(&db).unwrap(), "unknown-peer.flac").track;
+    assert_eq!(peer_track.sha256, unknown_track.sha256);
+    assert_eq!(peer_track.byte_length, unknown_track.byte_length);
+    let catalog = Catalog::open(&db).unwrap();
+    assert!(catalog.read_waveform(unknown_track.id).unwrap().is_none());
+    assert!(catalog.song_waveform(unknown_track.id).unwrap().is_some());
+    drop(catalog);
+    sql.execute(
+        "DELETE FROM track_waveforms WHERE track_id=?1",
+        [i64::try_from(peer_track.id.as_u64()).unwrap()],
     )
     .unwrap();
     drop(sql);
