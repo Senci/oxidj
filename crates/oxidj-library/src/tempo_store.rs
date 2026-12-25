@@ -672,6 +672,24 @@ impl Catalog {
         Ok(LocalMatch::Found(id))
     }
 
+    /// Resolve a current computed grid for the song represented by this copy.
+    pub fn song_computed_beat_grid(
+        &self,
+        id: TrackId,
+    ) -> Result<Option<StoredBeatGrid>, CatalogError> {
+        let key = track_key(id)?;
+        let owner: Option<i64> = self.connection.query_row(
+            "SELECT peer.id FROM tracks requested JOIN tracks peer ON peer.sha256=requested.sha256 AND peer.byte_length=requested.byte_length JOIN track_tempo_grids g ON g.track_id=peer.id AND g.source_sha256=requested.sha256 WHERE requested.id=?1 ORDER BY (peer.id=?1) DESC,peer.id LIMIT 1",
+            [key], |r| r.get(0),
+        ).optional()?;
+        match owner {
+            Some(owner) => self.computed_beat_grid(
+                TrackId::new(u64::try_from(owner).map_err(|_| bad())?).map_err(|_| bad())?,
+            ),
+            None => Ok(None),
+        }
+    }
+
     /// The computed grid of track `id`; `None` when none is stored. A row with
     /// an unknown format version or invalid contents is refused.
     pub fn computed_beat_grid(&self, id: TrackId) -> Result<Option<StoredBeatGrid>, CatalogError> {
@@ -1632,6 +1650,10 @@ mod tests {
             .unwrap();
         c.set_grid_correction(a.id, [7; 32], 100.0).unwrap();
         assert_eq!(c.grid_correction(b.id, [7; 32]).unwrap(), Some(100.0));
+        assert_eq!(
+            c.song_computed_beat_grid(b.id).unwrap().unwrap().grid,
+            steady
+        );
         c.set_grid_correction(b.id, [7; 32], 200.0).unwrap();
         drop(c);
         let c = Catalog::open(&path).unwrap();

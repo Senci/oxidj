@@ -197,7 +197,7 @@ impl Loaded {
                 .map_err(|e| e.to_string())
         });
         let tempo = catalog.ok_or_else(unavailable).and_then(|db| {
-            match db.computed_beat_grid(item.track.id) {
+            match db.song_computed_beat_grid(item.track.id) {
                 Ok(Some(stored)) if stored.source_sha256 == item.track.sha256 => {
                     Ok(Some(ComputedTempo {
                         bpm: stored.grid.bpm(),
@@ -1152,7 +1152,7 @@ mod tests {
         let audio = root.join("audio");
         std::fs::create_dir_all(&audio).unwrap();
         write_wav(&audio.join("g-grid.wav"), 20.0, sine(60.0, 0.8));
-        write_wav(&audio.join("n-nogrid.wav"), 20.0, sine(60.0, 0.8));
+        write_wav(&audio.join("n-nogrid.wav"), 20.0, sine(60.0, 0.7));
         let db = root.join("catalog.sqlite");
         let mut catalog = Catalog::open(&db).unwrap();
         catalog
@@ -1340,7 +1340,7 @@ mod tests {
         let audio = root.join("audio");
         std::fs::create_dir_all(&audio).unwrap();
         write_wav(&audio.join("c-computed.wav"), 20.0, click(120.0));
-        write_wav(&audio.join("v-both.wav"), 20.0, click(120.0));
+        write_wav(&audio.join("v-both.wav"), 20.0, |t| click(120.0)(t) * 0.9);
         write_wav(&audio.join("n-none.wav"), 20.0, sine(60.0, 0.8));
         let db = root.join("catalog.sqlite");
         let mut catalog = Catalog::open(&db).unwrap();
