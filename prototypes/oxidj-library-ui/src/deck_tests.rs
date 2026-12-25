@@ -1025,6 +1025,7 @@ fn deck_catalog_with_bpm(root: &Path, seconds: f32, bpm: f64) -> PathBuf {
 pub(super) const ASYNC_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 mod edited_tags;
+mod press_activation;
 mod verification_regression;
 
 #[test]

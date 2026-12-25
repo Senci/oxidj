@@ -1,5 +1,13 @@
 # Project Status
 
+## Press-time controls (v39) — implementation in progress
+
+Task `t_72c3ddb7`, branch `feature/pads-on-press-v39`, base `43135b1`.
+Stage 1: two production-widget characterization tests pass; reported Bot Screen
+click losses not reproduced. No speculative shared-button patch. Press-time
+activation, independent review and the lead's >=48-press app table remain.
+[Evidence and limits](../docs/milestones/v39-pads-on-press/README.md).
+
 ## Saved loops (v38) — independently approved
 
 Task `t_538a6343`, branch `feature/saved-loops-v38`, based on `d9601b7`.
