@@ -118,6 +118,43 @@ fn load_missing_catalog_copy_uses_available_identical_copy() {
 }
 
 #[test]
+fn imported_row_prefers_exact_available_copy() {
+    let (root, db) = catalog_root("exact-copy-row");
+    let source = root.join("audio/tone-a.wav");
+    let copy = root.join("audio/zz-copy.wav");
+    std::fs::copy(&source, &copy).unwrap();
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    catalog
+        .import_library(&LibrarySnapshot {
+            tracks: vec![LibraryTrack {
+                title: "Exact".into(),
+                location: copy.to_string_lossy().into_owned(),
+                ..Default::default()
+            }],
+            roots: vec![],
+        })
+        .unwrap();
+    drop(catalog);
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.settle();
+    assert_eq!(shell.app.rows.imported[0].path, copy.to_string_lossy());
+    shell.app.load_imported_member(0, 0);
+    assert_eq!(shell.app.decks.decks[0].track.as_ref().unwrap().path, copy);
+    std::fs::remove_file(&copy).unwrap();
+    shell.app.reload();
+    assert_eq!(shell.app.rows.imported[0].path, source.to_string_lossy());
+    assert_eq!(
+        shell.app.rows.imported[0].availability,
+        Some(TrackAvailability::Available)
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn imported_playlist_row_resolves_identical_mount_copies() {
     let (root, db) = catalog_root("identical-playlist");
     let source = root.join("audio/tone-a.wav");

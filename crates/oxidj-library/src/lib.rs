@@ -2137,6 +2137,11 @@ impl TrackGroup {
     }
 }
 
+/// Decode a local or file-URI library location for exact-path comparison.
+pub fn decoded_library_audio_path(location: &str) -> Option<String> {
+    waveform_store::decoded_path(location).and_then(|bytes| String::from_utf8(bytes).ok())
+}
+
 /// Minimum accepted local catalog record. Digest is the raw 32-byte SHA-256.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrackReference {

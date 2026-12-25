@@ -307,10 +307,24 @@ impl LibraryApp {
             }
         }
         for group in &self.track_groups {
-            let Some(file) = group
+            let holders: Vec<_> = group
                 .copies
-                .iter()
-                .find(|f| f.availability == TrackAvailability::Available)
+                .first()
+                .and_then(|copy| self.preparation_conflicts.get(&copy.track.id))
+                .map(|c| {
+                    c.cue_holders
+                        .iter()
+                        .chain(&c.correction_holders)
+                        .copied()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let Some(file) = group
+                .choose_copy(
+                    None,
+                    |f| f.availability == TrackAvailability::Available,
+                    &holders,
+                )
                 .or_else(|| group.copies.first())
             else {
                 continue;
@@ -386,13 +400,29 @@ impl LibraryApp {
                     other.track.sha256 == first.track.sha256
                         && other.track.byte_length == first.track.byte_length
                 });
-                same_song.then(|| {
-                    matches
-                        .iter()
-                        .copied()
-                        .find(|f| f.availability == TrackAvailability::Available)
-                        .unwrap_or(first)
-                })
+                if !same_song {
+                    return None;
+                }
+                let group = *groups_by_id.get(&first.track.id)?;
+                let holders: Vec<_> = self
+                    .preparation_conflicts
+                    .get(&first.track.id)
+                    .map(|c| {
+                        c.cue_holders
+                            .iter()
+                            .chain(&c.correction_holders)
+                            .copied()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let exact = oxidj_library::decoded_library_audio_path(&track.location);
+                group
+                    .choose_copy(
+                        exact.as_deref(),
+                        |f| f.availability == TrackAvailability::Available,
+                        &holders,
+                    )
+                    .or_else(|| group.copies.first())
             });
             let group = file.and_then(|f| groups_by_id.get(&f.track.id));
             let tempo = file

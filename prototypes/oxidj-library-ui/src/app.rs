@@ -45,6 +45,8 @@ pub(crate) struct LibraryApp {
     pub(crate) tracks: Vec<TrackDetails>,
     /// Snapshot built once per reload; playlists still address individual copies.
     pub(crate) track_groups: Vec<oxidj_library::TrackGroup>,
+    pub(crate) preparation_conflicts:
+        std::collections::HashMap<oxidj_core::TrackId, oxidj_library::PreparationConflicts>,
     pub(crate) load_error: Option<String>,
     pub(crate) search: String,
     pub(crate) import_root: String,
@@ -325,6 +327,7 @@ impl LibraryApp {
             catalog,
             tracks: vec![],
             track_groups: vec![],
+            preparation_conflicts: Default::default(),
             load_error: None,
             search: String::new(),
             import_root: String::new(),
@@ -732,11 +735,16 @@ impl LibraryApp {
             .collect();
         self.tracks.clear();
         self.track_groups.clear();
+        self.preparation_conflicts.clear();
         self.navigation_playlist_guards.clear();
         self.load_error = None;
         self.track_waveform.invalidate();
         match &self.catalog {
             Ok(db) => {
+                match db.preparation_conflicts() {
+                    Ok(conflicts) => self.preparation_conflicts = conflicts,
+                    Err(e) => self.load_error = Some(e.to_string()),
+                }
                 self.imported_navigation = db
                     .guarded_library_navigation()
                     .map(|(nav, guards)| {
