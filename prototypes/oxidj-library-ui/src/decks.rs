@@ -2041,20 +2041,29 @@ impl LibraryApp {
         let Some(requested) = self.tracks.iter().find(|t| t.track.id.as_u64() == id) else {
             return;
         };
-        let item = if std::path::Path::new(&requested.track.path).is_file() {
-            requested
-        } else {
-            self.track_groups
-                .iter()
-                .find(|group| group.copies.iter().any(|copy| copy.track.id.as_u64() == id))
-                .and_then(|group| {
-                    group
-                        .copies
-                        .iter()
-                        .find(|copy| std::path::Path::new(&copy.track.path).is_file())
-                })
-                .unwrap_or(requested)
-        };
+        let holders: Vec<_> = self
+            .preparation_conflicts
+            .get(&requested.track.id)
+            .map(|c| {
+                c.cue_holders
+                    .iter()
+                    .chain(&c.correction_holders)
+                    .copied()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let item = self
+            .track_groups
+            .iter()
+            .find(|group| group.copies.iter().any(|copy| copy.track.id.as_u64() == id))
+            .and_then(|group| {
+                group.choose_copy(
+                    Some(&requested.track.path),
+                    |copy| std::path::Path::new(&copy.track.path).is_file(),
+                    &holders,
+                )
+            })
+            .unwrap_or(requested);
         let id = item.track.id.as_u64();
         let mut track = DeckTrack::read(self.catalog.as_ref().ok(), item);
         track.name_from(self.row_of(id));

@@ -118,6 +118,45 @@ fn load_missing_catalog_copy_uses_available_identical_copy() {
 }
 
 #[test]
+fn missing_requested_copy_load_prefers_conflicting_holder() {
+    let (root, db) = catalog_root("load-conflict-holder");
+    let original = root.join("audio/tone-a.wav");
+    for name in ["copy-a.wav", "copy-b.wav", "copy-c.wav"] {
+        std::fs::copy(&original, root.join("audio").join(name)).unwrap();
+    }
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog
+        .import_audio_directory(root.join("audio").to_str().unwrap())
+        .unwrap();
+    let copies: Vec<_> = catalog
+        .list_tracks()
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.path.ends_with("tone-a.wav") || t.path.contains("copy-"))
+        .collect();
+    let requested = copies
+        .iter()
+        .find(|t| t.path.ends_with("tone-a.wav"))
+        .unwrap();
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    for (name, value) in [("copy-b.wav", 100), ("copy-c.wav", 200)] {
+        let copy = copies.iter().find(|t| t.path.ends_with(name)).unwrap();
+        sql.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,?2,?3)", rusqlite::params![copy.id.as_u64() as i64, value, copy.sha256.as_slice()]).unwrap();
+    }
+    drop(sql);
+    drop(catalog);
+    std::fs::remove_file(&original).unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.app.load_deck(0, requested.id.as_u64());
+    assert_eq!(
+        shell.app.decks.decks[0].track.as_ref().unwrap().path,
+        root.join("audio/copy-b.wav")
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn imported_row_prefers_exact_available_copy() {
     let (root, db) = catalog_root("exact-copy-row");
     let source = root.join("audio/tone-a.wav");
