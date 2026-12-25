@@ -1,5 +1,13 @@
 # Project Status
 
+## One row per song (v33) — in progress
+
+Task `t_80d40577` groups identical catalog copies without deleting records or
+changing the format; preparation and conflict handling are being verified.
+Focused synthetic tests and Tier 1 gates have passed incrementally. Remaining:
+selection/action and export acceptance, complete widget coverage, final ci-full
+and independent review. [Rules and limits](../docs/milestones/v33-one-row-per-song/README.md).
+
 ## Edited file tags (v32) — independently approved
 
 `feature/edited-tags-v32`, task `t_a9f59f57`: changed file identities can retain
