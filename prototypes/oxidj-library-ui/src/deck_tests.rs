@@ -2116,6 +2116,16 @@ fn saved_cues_identical_copies_sync_both_decks() {
     h.wait_cues();
     assert_eq!(h.deck(0).pads[3], Some(5_000.0));
     assert_eq!(h.deck(1).pads[3], Some(5_000.0));
+    let db = h.app.db_path.clone();
+    drop(h);
+    let mut h = Harness::new(db);
+    h.app.show_decks = true;
+    h.app.load_deck(0, original.id.as_u64());
+    h.app.load_deck(1, peer.id.as_u64());
+    h.wait_audio();
+    h.wait_cues();
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(h.deck(1).pads[3], Some(5_000.0));
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
