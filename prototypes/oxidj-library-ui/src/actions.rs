@@ -46,7 +46,7 @@ impl LibraryApp {
                     };
                     let reason = self.fit_deck_reason();
                     let enabled = self.fits_deck.is_some() || reason.is_none();
-                    if tool_button_with_tooltip(
+                    let response = tool_button_with_tooltip(
                         ui,
                         tokens,
                         Icon::Activity,
@@ -54,9 +54,14 @@ impl LibraryApp {
                         label,
                         reason.unwrap_or(label),
                         enabled,
-                    )
-                    .clicked()
-                    {
+                    );
+                    if self.fits_deck.is_some() {
+                        let r = response.rect;
+                        let bar =
+                            egui::Rect::from_x_y_ranges(r.x_range(), r.bottom() - 2.0..=r.bottom());
+                        ui.painter().rect_filled(bar, 0.0, tokens.primary);
+                    }
+                    if response.clicked() {
                         self.toggle_fit_deck();
                     }
                     ui.separator();
