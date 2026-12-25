@@ -932,6 +932,38 @@ mod tests {
     }
 
     #[test]
+    fn imported_reference_prefers_available_conflicting_holder_without_exact_match() {
+        let db_path = db();
+        let root = db_path.with_extension("holder-copies");
+        let mut catalog = Catalog::open(&db_path).unwrap();
+        let mut ids = Vec::new();
+        for name in ["a", "b", "c"] {
+            let dir = root.join(name).join("Contents");
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("song.wav");
+            std::fs::write(&path, b"synthetic audio").unwrap();
+            ids.push(
+                catalog
+                    .insert_track(name, path.to_str().unwrap(), [1; 32], 15)
+                    .unwrap()
+                    .id,
+            );
+        }
+        for (id, value) in [(ids[1], 100), (ids[2], 200)] {
+            catalog.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,?2,?3)", rusqlite::params![track_key(id).unwrap(), value, [1_u8; 32].as_slice()]).unwrap();
+        }
+        assert_eq!(
+            catalog
+                .reference_id_for_library_location("/Contents/song.wav")
+                .unwrap(),
+            Some(ids[1])
+        );
+        drop(catalog);
+        std::fs::remove_dir_all(root).unwrap();
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
     fn imported_reference_uses_available_identical_copy_when_exact_is_missing() {
         let db_path = db();
         let root = db_path.with_extension("copies");

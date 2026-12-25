@@ -996,25 +996,28 @@ impl Catalog {
             std::str::from_utf8(&decoded).map_err(|_| CatalogError::UnavailableLibraryAudio)?;
         let (path, existing) = match self.local_track_for_library_location(location)? {
             tempo_store::LocalMatch::Found(id) => {
-                let track = self
-                    .read_track(id)?
+                let group = self
+                    .track_group(id)?
                     .ok_or(CatalogError::UnavailableLibraryAudio)?;
-                let selected = if std::fs::File::open(&track.path).is_ok() {
-                    track
-                } else {
-                    self.list_track_groups()?
-                        .into_iter()
-                        .find(|group| group.copies.iter().any(|copy| copy.track.id == id))
-                        .and_then(|group| {
-                            group
-                                .copies
-                                .into_iter()
-                                .find(|copy| std::fs::File::open(&copy.track.path).is_ok())
-                        })
-                        .map(|copy| copy.track)
-                        .ok_or(CatalogError::UnavailableLibraryAudio)?
-                };
-                (selected.path, Some(selected.id))
+                let key = i64::try_from(id.as_u64())
+                    .map_err(|_| CatalogError::InvalidRecord("track ID exceeds SQLite range"))?;
+                let conflict = self
+                    .preparation_conflicts_matching(Some(key))?
+                    .remove(&id)
+                    .unwrap_or_default();
+                let holders: Vec<_> = conflict
+                    .cue_holders
+                    .into_iter()
+                    .chain(conflict.correction_holders)
+                    .collect();
+                let selected = group
+                    .choose_copy(
+                        Some(decoded_path),
+                        |copy| std::fs::File::open(&copy.track.path).is_ok(),
+                        &holders,
+                    )
+                    .ok_or(CatalogError::UnavailableLibraryAudio)?;
+                (selected.track.path.clone(), Some(selected.track.id))
             }
             tempo_store::LocalMatch::Ambiguous => {
                 return Err(CatalogError::UnavailableLibraryAudio);
@@ -1108,14 +1111,24 @@ impl Catalog {
         &self,
     ) -> Result<std::collections::HashMap<oxidj_core::TrackId, PreparationConflicts>, CatalogError>
     {
+        self.preparation_conflicts_matching(None)
+    }
+
+    fn preparation_conflicts_matching(
+        &self,
+        id: Option<i64>,
+    ) -> Result<std::collections::HashMap<oxidj_core::TrackId, PreparationConflicts>, CatalogError>
+    {
         type CopyPreparation = (oxidj_core::TrackId, Vec<(u8, u32)>, Option<f64>);
         let mut stmt = self.connection.prepare(
             "SELECT t.id,t.sha256,t.byte_length,h.slot,h.position_ms,c.beat_one_ms \
              FROM tracks t LEFT JOIN track_hot_cues h ON h.track_id=t.id AND h.source_sha256=t.sha256 \
              LEFT JOIN track_grid_corrections c ON c.track_id=t.id AND c.source_sha256=t.sha256 \
+             WHERE ?1 IS NULL OR (t.sha256=(SELECT sha256 FROM tracks WHERE id=?1) \
+             AND t.byte_length=(SELECT byte_length FROM tracks WHERE id=?1)) \
              ORDER BY t.id,h.slot"
         )?;
-        let mut rows = stmt.query([])?;
+        let mut rows = stmt.query([id])?;
         let mut groups: std::collections::HashMap<(Vec<u8>, i64), Vec<CopyPreparation>> =
             Default::default();
         while let Some(row) = rows.next()? {
