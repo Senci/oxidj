@@ -224,10 +224,34 @@ fn four_thousand_song_groups_stay_stable_during_frame() {
     assert_eq!(shell.app.rows.catalog.len(), 4_000);
     let group_storage = shell.app.track_groups.as_ptr();
     let row_storage = shell.app.rows.catalog.as_ptr();
+    let other = rusqlite::Connection::open(&db).unwrap();
+    let mut list = other
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        .unwrap();
+    let tables: Vec<String> = list
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    drop(list);
+    for table in &tables {
+        other
+            .execute(
+                &format!("ALTER TABLE \"{table}\" RENAME TO \"{table}_gone\""),
+                [],
+            )
+            .unwrap();
+    }
     shell.settle();
     assert_eq!(shell.app.track_groups.as_ptr(), group_storage);
     assert_eq!(shell.app.rows.catalog.as_ptr(), row_storage);
     assert!(shell.app.load_error.is_none());
+    shell.app.reload();
+    assert!(
+        shell.app.load_error.is_some(),
+        "renamed tables must make a real reload fail"
+    );
+    drop(other);
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }
