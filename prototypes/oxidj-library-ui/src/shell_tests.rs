@@ -192,6 +192,47 @@ fn missing_requested_copy_load_prefers_conflicting_holder() {
 }
 
 #[test]
+fn four_thousand_song_groups_stay_stable_during_frame() {
+    let (root, _) = catalog_root("v33-four-thousand");
+    let db = root.join("large.sqlite");
+    drop(Catalog::open(&db).unwrap());
+    let mut sql = rusqlite::Connection::open(&db).unwrap();
+    let tx = sql.transaction().unwrap();
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO tracks(path,sha256,byte_length) VALUES(?1,?2,?3)")
+            .unwrap();
+        for song in 0u32..4000 {
+            let mut digest = [0u8; 32];
+            digest[..4].copy_from_slice(&song.to_le_bytes());
+            for copy in 0..3 {
+                insert
+                    .execute(rusqlite::params![
+                        format!("/synthetic/mount-{copy}/{song}.wav"),
+                        &digest[..],
+                        12345
+                    ])
+                    .unwrap();
+            }
+        }
+    }
+    tx.commit().unwrap();
+    drop(sql);
+    let mut shell = Shell::new(&db, 1440.0);
+    assert_eq!(shell.app.tracks.len(), 12_000);
+    assert_eq!(shell.app.track_groups.len(), 4_000);
+    assert_eq!(shell.app.rows.catalog.len(), 4_000);
+    let group_storage = shell.app.track_groups.as_ptr();
+    let row_storage = shell.app.rows.catalog.as_ptr();
+    shell.settle();
+    assert_eq!(shell.app.track_groups.as_ptr(), group_storage);
+    assert_eq!(shell.app.rows.catalog.as_ptr(), row_storage);
+    assert!(shell.app.load_error.is_none());
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn selected_song_survives_available_copy_change_on_reload() {
     let (root, db) = catalog_root("selected-copy-remount");
     let original = root.join("audio/tone-a.wav");
