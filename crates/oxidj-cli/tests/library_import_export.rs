@@ -2692,7 +2692,9 @@ fn catalog_playlist_append_refuses_non_imported_sqlite_without_mutation() {
         let error = String::from_utf8_lossy(&refused.stderr);
         assert!(
             if version == 0 {
-                error.contains("catalog schema version 0 is newer than supported")
+                error.contains(
+                    "catalog schema version 0 is older; open it in OxiDJ once to upgrade it",
+                )
             } else {
                 error.contains("no such table: library_tracks")
             },
@@ -2735,7 +2737,9 @@ fn catalog_playlist_append_refuses_non_imported_sqlite_without_mutation() {
             let error = String::from_utf8_lossy(&refused.stderr);
             assert!(
                 if version == 0 {
-                    error.contains("catalog schema version 0 is newer than supported")
+                    error.contains(
+                        "catalog schema version 0 is older; open it in OxiDJ once to upgrade it",
+                    )
                 } else {
                     error.contains("no such table: library_tracks")
                 },
