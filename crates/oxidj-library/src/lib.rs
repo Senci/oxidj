@@ -999,7 +999,22 @@ impl Catalog {
                 let track = self
                     .read_track(id)?
                     .ok_or(CatalogError::UnavailableLibraryAudio)?;
-                (track.path, Some(id))
+                let selected = if std::fs::File::open(&track.path).is_ok() {
+                    track
+                } else {
+                    self.list_track_groups()?
+                        .into_iter()
+                        .find(|group| group.copies.iter().any(|copy| copy.track.id == id))
+                        .and_then(|group| {
+                            group
+                                .copies
+                                .into_iter()
+                                .find(|copy| std::fs::File::open(&copy.track.path).is_ok())
+                        })
+                        .map(|copy| copy.track)
+                        .ok_or(CatalogError::UnavailableLibraryAudio)?
+                };
+                (selected.path, Some(selected.id))
             }
             tempo_store::LocalMatch::Ambiguous => {
                 return Err(CatalogError::UnavailableLibraryAudio);

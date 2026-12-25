@@ -925,6 +925,42 @@ mod tests {
     }
 
     #[test]
+    fn imported_reference_uses_available_identical_copy_when_exact_is_missing() {
+        let db_path = db();
+        let root = db_path.with_extension("copies");
+        std::fs::create_dir_all(&root).unwrap();
+        let a = root.join("a.wav");
+        let b = root.join("b.wav");
+        std::fs::write(&a, b"synthetic audio").unwrap();
+        std::fs::copy(&a, &b).unwrap();
+        let mut catalog = Catalog::open(&db_path).unwrap();
+        let first = catalog
+            .insert_track("a", a.to_str().unwrap(), [1; 32], 15)
+            .unwrap()
+            .id;
+        let second = catalog
+            .insert_track("b", b.to_str().unwrap(), [1; 32], 15)
+            .unwrap()
+            .id;
+        assert_eq!(
+            catalog
+                .reference_id_for_library_location(a.to_str().unwrap())
+                .unwrap(),
+            Some(first)
+        );
+        std::fs::remove_file(&a).unwrap();
+        assert_eq!(
+            catalog
+                .reference_id_for_library_location(a.to_str().unwrap())
+                .unwrap(),
+            Some(second)
+        );
+        drop(catalog);
+        std::fs::remove_dir_all(root).unwrap();
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
     fn identical_suffix_copies_are_one_song_but_different_songs_are_ambiguous() {
         let path = db();
         let mut catalog = Catalog::open(&path).unwrap();
