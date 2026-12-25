@@ -655,10 +655,15 @@ impl Catalog {
         };
         let mut statement = self
             .connection
-            .prepare("SELECT id, path FROM tracks ORDER BY id")?;
+            .prepare("SELECT id, path, sha256, byte_length FROM tracks ORDER BY id")?;
         let locals = statement
             .query_map([], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let pick = |hits: Vec<i64>| match hits.as_slice() {
@@ -668,21 +673,30 @@ impl Catalog {
         };
         let exact: Vec<i64> = locals
             .iter()
-            .filter(|(_, path)| path.as_bytes() == wanted.as_slice())
-            .map(|(id, _)| *id)
+            .filter(|(_, path, _, _)| path.as_bytes() == wanted.as_slice())
+            .map(|(id, _, _, _)| *id)
             .collect();
         let found = match pick(exact) {
             Some(found) => found,
             None if wanted.starts_with(b"/Contents/") => {
-                let hits: Vec<&(i64, String)> = locals
+                let hits: Vec<_> = locals
                     .iter()
-                    .filter(|(_, path)| path.as_bytes().ends_with(&wanted))
+                    .filter(|(_, path, _, _)| path.as_bytes().ends_with(&wanted))
                     .collect();
-                match hits.as_slice() {
-                    [] => return Ok(LocalMatch::NoMatch),
-                    [(id, path)] => (!self.has_nested_rival(&wanted, path)?).then_some(*id),
-                    _ => None,
+                let Some(first) = hits.first() else {
+                    return Ok(LocalMatch::NoMatch);
+                };
+                let mut same_song = first.2.len() == 32 && first.3 >= 0;
+                for hit in &hits {
+                    if hit.2 != first.2
+                        || hit.3 != first.3
+                        || self.has_nested_rival(&wanted, &hit.1)?
+                    {
+                        same_song = false;
+                        break;
+                    }
                 }
+                same_song.then_some(first.0)
             }
             None => return Ok(LocalMatch::NoMatch),
         };
@@ -910,6 +924,33 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    #[test]
+    fn identical_suffix_copies_are_one_song_but_different_songs_are_ambiguous() {
+        let path = db();
+        let mut catalog = Catalog::open(&path).unwrap();
+        let a = catalog
+            .insert_track("a", "/a/Contents/song.wav", [1; 32], 10)
+            .unwrap()
+            .id;
+        catalog
+            .insert_track("b", "/b/Contents/song.wav", [1; 32], 10)
+            .unwrap();
+        assert!(
+            matches!(catalog.local_track_for_library_location("/Contents/song.wav").unwrap(), LocalMatch::Found(id) if id == a)
+        );
+        catalog
+            .insert_track("c", "/c/Contents/song.wav", [2; 32], 10)
+            .unwrap();
+        assert!(matches!(
+            catalog
+                .local_track_for_library_location("/Contents/song.wav")
+                .unwrap(),
+            LocalMatch::Ambiguous
+        ));
+        drop(catalog);
+        let _ = std::fs::remove_file(path);
+    }
+
     /// M7 slice 5: library location → local computed grid, the reverse of the
     /// W10 device-relative rule. Unique match only; every refusal is exact.
     #[test]
@@ -918,7 +959,11 @@ mod tests {
         let path = db();
         let mut catalog = Catalog::open(&path).unwrap();
         let mut local = |op: &str, p: &str| {
-            let digest = if op == "2" { [8; 32] } else { [7; 32] };
+            let digest = if op == "2" || op == "4" {
+                [8; 32]
+            } else {
+                [7; 32]
+            };
             catalog.insert_track(op, p, digest, 10).unwrap().id
         };
         let song = local("1", "/m/Contents/Art/a b.wav");
