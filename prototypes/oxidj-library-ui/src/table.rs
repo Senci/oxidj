@@ -137,6 +137,19 @@ impl LibraryApp {
         }
     }
 
+    /// Whether any selected row has a file, without grouping songs per frame.
+    pub(crate) fn has_selected_file(&self) -> bool {
+        match self.open_playlist() {
+            Some((_, members)) => self.selection().iter().any(|&at| {
+                members
+                    .get(at as usize)
+                    .and_then(|&member| self.rows.imported.get(member))
+                    .is_some_and(|row| row.id.is_some())
+            }),
+            None => self.primary().is_some(),
+        }
+    }
+
     /// File IDs of the selected rows.
     pub(crate) fn selected_files(&self) -> Vec<u64> {
         let selection = self.selection();

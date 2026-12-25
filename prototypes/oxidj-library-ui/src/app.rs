@@ -45,6 +45,7 @@ pub(crate) struct LibraryApp {
     pub(crate) tracks: Vec<TrackDetails>,
     /// Snapshot built once per reload; playlists still address individual copies.
     pub(crate) track_groups: Vec<oxidj_library::TrackGroup>,
+    pub(crate) group_index: std::collections::HashMap<oxidj_core::TrackId, usize>,
     pub(crate) preparation_conflicts:
         std::collections::HashMap<oxidj_core::TrackId, oxidj_library::PreparationConflicts>,
     pub(crate) load_error: Option<String>,
@@ -327,6 +328,7 @@ impl LibraryApp {
             catalog,
             tracks: vec![],
             track_groups: vec![],
+            group_index: Default::default(),
             preparation_conflicts: Default::default(),
             load_error: None,
             search: String::new(),
@@ -735,6 +737,7 @@ impl LibraryApp {
             .collect();
         self.tracks.clear();
         self.track_groups.clear();
+        self.group_index.clear();
         self.preparation_conflicts.clear();
         self.navigation_playlist_guards.clear();
         self.load_error = None;
@@ -755,6 +758,11 @@ impl LibraryApp {
                 match db.list_track_groups() {
                     Ok(groups) => {
                         self.track_groups = groups;
+                        for (index, group) in self.track_groups.iter().enumerate() {
+                            for copy in &group.copies {
+                                self.group_index.insert(copy.track.id, index);
+                            }
+                        }
                         self.tracks = self
                             .track_groups
                             .iter()

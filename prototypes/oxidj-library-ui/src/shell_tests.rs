@@ -263,6 +263,12 @@ fn playlist_analyze_selection_groups_identical_copies() {
     shell.shortcut(egui::Key::A);
     assert_eq!(shell.app.selection().len(), 2);
     assert_eq!(shell.app.selected_files().len(), 1);
+    assert!(shell.app.has_selected_file());
+    for (index, group) in shell.app.track_groups.iter().enumerate() {
+        for copy in &group.copies {
+            assert_eq!(shell.app.group_index.get(&copy.track.id), Some(&index));
+        }
+    }
     assert_eq!(shell.app.open_playlist().unwrap().1, vec![0, 1]);
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();

@@ -2053,9 +2053,9 @@ impl LibraryApp {
             })
             .unwrap_or_default();
         let item = self
-            .track_groups
-            .iter()
-            .find(|group| group.copies.iter().any(|copy| copy.track.id.as_u64() == id))
+            .group_index
+            .get(&requested.track.id)
+            .and_then(|&index| self.track_groups.get(index))
             .and_then(|group| {
                 group.choose_copy(
                     Some(&requested.track.path),

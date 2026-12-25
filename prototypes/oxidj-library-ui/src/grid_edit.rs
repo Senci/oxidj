@@ -24,9 +24,9 @@ pub(crate) fn disabled_reason(track: Option<&DeckTrack>) -> Option<&str> {
 impl LibraryApp {
     pub(crate) fn refresh_group_conflicts(&mut self, id: oxidj_core::TrackId) {
         let Some(group) = self
-            .track_groups
-            .iter()
-            .find(|group| group.copies.iter().any(|copy| copy.track.id == id))
+            .group_index
+            .get(&id)
+            .and_then(|&index| self.track_groups.get(index))
         else {
             return;
         };

@@ -1285,9 +1285,10 @@ impl LibraryApp {
             }
         }
         if let Some(group) = self
-            .track_groups
-            .iter()
-            .find(|g| g.copies.len() > 1 && g.copies.iter().any(|c| c.track.id == item.track.id))
+            .group_index
+            .get(&item.track.id)
+            .and_then(|&index| self.track_groups.get(index))
+            .filter(|group| group.copies.len() > 1)
         {
             SectionHeading { title: "Locations" }.show(ui, tokens);
             for copy in &group.copies {
