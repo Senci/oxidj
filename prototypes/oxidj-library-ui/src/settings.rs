@@ -23,9 +23,10 @@ pub const ZOOM_BARS: [usize; 4] = [1, 2, 4, 8];
 /// Window title (also its AccessKit name).
 pub const WINDOW_TITLE: &str = "Settings";
 /// Read-only shortcut list shown in the Keyboard group.
-pub const SHORTCUTS: [(&str, &str); 29] = [
+pub const SHORTCUTS: [(&str, &str); 30] = [
     ("Ctrl+O", "Add music"),
     ("Ctrl+F", "Search (Enter selects the first result)"),
+    ("Ctrl+M", "Show or hide songs that fit the deck"),
     ("↑ ↓ Home End", "Move through the tracks (Shift extends)"),
     ("Ctrl+A", "Select all tracks shown"),
     ("Enter", "Load the track on a free deck (or double-click)"),

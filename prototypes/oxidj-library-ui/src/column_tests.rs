@@ -157,8 +157,34 @@ fn fits_deck_filters_the_production_playlist() {
     shell.app.load_deck(0, tracks[0].id.as_u64());
     let playlist = text_rect(&mut shell, "♫ Matches");
     shell.click(playlist.center());
-    let out = shell.settle();
-    shell.click(find(&nodes(&out), "Fits deck A").2.center());
+    shell.settle();
+    assert!(
+        crate::settings::SHORTCUTS
+            .iter()
+            .any(|(keys, _)| *keys == "Ctrl+M")
+    );
+    let modifiers = egui::Modifiers::COMMAND;
+    shell.frame(
+        vec![egui::Event::Key {
+            key: egui::Key::M,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }],
+        modifiers,
+    );
+    assert!(shell.app.fits_deck, "Ctrl+M enables matching");
+    shell.frame(
+        vec![egui::Event::Key {
+            key: egui::Key::M,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers,
+        }],
+        modifiers,
+    );
     let out = shell.settle();
     let labels = texts(&out);
     assert!(labels.iter().any(|(s, _)| s == "2 · Fits"));

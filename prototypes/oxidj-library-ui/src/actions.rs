@@ -279,7 +279,7 @@ impl LibraryApp {
         }
     }
 
-    /// Ctrl+O, Ctrl+F, Ctrl+Z, F1 and F5.
+    /// Ctrl+O, Ctrl+F, Ctrl+M, Ctrl+Z, F1 and F5.
     pub(crate) fn handle_library_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         let owner = self.keyboard_owner(ctx);
@@ -293,14 +293,18 @@ impl LibraryApp {
         if owner.is_some() {
             return;
         }
-        let (add, undo, help, reload) = ctx.input_mut(|i| {
+        let (add, undo, help, reload, matching) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::O),
                 i.consume_key(Modifiers::COMMAND, Key::Z),
                 i.consume_key(Modifiers::NONE, Key::F1),
                 i.consume_key(Modifiers::NONE, Key::F5),
+                i.consume_key(Modifiers::COMMAND, Key::M),
             )
         });
+        if matching && (self.fits_deck || self.fit_deck_reason().is_none()) {
+            self.fits_deck = !self.fits_deck;
+        }
         if add && !self.busy() {
             self.open_import_dialog();
         }
