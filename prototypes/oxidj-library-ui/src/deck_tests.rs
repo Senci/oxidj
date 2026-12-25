@@ -335,6 +335,57 @@ fn saved_cue_pad_exports_through_real_app_button_and_reports_plain_words() {
 }
 
 #[test]
+fn saved_loops_pad_exports_through_real_app_button_with_separate_notice() {
+    let (root, mut h) = correction_harness();
+    let a = track_of(h.app.catalog.as_ref().unwrap(), "a.wav").track;
+    h.app
+        .catalog
+        .as_mut()
+        .unwrap()
+        .import_library(&LibrarySnapshot {
+            tracks: vec![LibraryTrack {
+                title: "Synthetic".into(),
+                location: oxidj_application::location_uri(&a.path).0,
+                duration_seconds: 90,
+                ..Default::default()
+            }],
+            roots: vec![],
+        })
+        .unwrap();
+    h.wait_cues();
+    h.seek(0, 2345.0);
+    h.click(h.layout().loops[0].unwrap()[0].center());
+    h.seek(0, 4567.0);
+    h.click(h.layout().loops[0].unwrap()[1].center());
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    let output = root.join("loop-pad-export.xml");
+    h.app.catalog_export_open = true;
+    h.app.catalog_export_path = output.display().to_string();
+    let out = h.settle();
+    let b = node(&out, "Export catalog XML").bounds().unwrap();
+    h.click(egui::pos2(
+        ((b.x0 + b.x1) / 2.0) as f32,
+        ((b.y0 + b.y1) / 2.0) as f32,
+    ));
+    assert!(
+        h.app.notice.contains("1 loop on 1 track exported."),
+        "{}",
+        h.app.notice
+    );
+    assert!(!h.app.notice.contains("hot cue"), "{}", h.app.notice);
+    let xml = std::fs::read_to_string(output).unwrap();
+    assert!(
+        xml.contains(
+            "<POSITION_MARK Name=\"\" Type=\"4\" Start=\"2.345\" End=\"4.567\" Num=\"3\"/>"
+        ),
+        "{xml}"
+    );
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn grid_correction_exports_through_real_app_button() {
     let (root, mut h) = correction_harness();
     let track = h
@@ -1111,9 +1162,23 @@ impl Harness {
             self.layout().pads[deck].unwrap()[slot].center(),
             egui::PointerButton::Secondary,
         );
+        let kind = if self.deck(deck).pads[slot]
+            .as_ref()
+            .is_some_and(|cue| cue.end_ms.is_some())
+            || self
+                .deck(deck)
+                .track
+                .as_ref()
+                .and_then(|track| track.hot_cue(slot + 1))
+                .is_some_and(|cue| cue.end_ms.is_some())
+        {
+            "loop"
+        } else {
+            "hot cue"
+        };
         let menu = texts(&out)
             .into_iter()
-            .find(|(text, _)| text == &format!("Clear hot cue {}", slot + 1))
+            .find(|(text, _)| text == &format!("Clear {kind} {}", slot + 1))
             .unwrap()
             .1;
         self.click(menu.center());
@@ -1992,9 +2057,16 @@ fn saved_loops_toggle_cue_exit_scale_clear_undo_restart_and_second_deck() {
             ..Default::default()
         },
     );
+    assert_eq!(h.app.notice, "Loop 4 is back");
     h.wait_cues();
     assert_eq!(h.deck(0).pads[3], Some(cue.clone()));
     assert_eq!(h.deck(1).pads[3], Some(cue.clone()));
+    h.clear_pad_menu(0, 3);
+    h.wait_cues();
+    assert!(h.deck(0).pads[3].is_none());
+    assert!(h.app.undo_saved_cue_clear());
+    assert_eq!(h.app.notice, "Loop 4 is back");
+    h.wait_cues();
     let db = h.app.db_path.clone();
     drop(h);
     let mut h = Harness::new(db);
@@ -2025,7 +2097,10 @@ fn saved_loops_out_then_pad_without_snapshot_never_reenters() {
         h.app.decks.render(1);
         h.settle();
         assert_eq!(h.deck(0).loop_range, None);
-        assert_eq!(h.deck(0).position_ms, if pad == 0 { 2000.0 } else { 8000.0 });
+        assert_eq!(
+            h.deck(0).position_ms,
+            if pad == 0 { 2000.0 } else { 8000.0 }
+        );
     }
     h.app.decks.decks[0].pad(2);
     h.app.decks.decks[0].pad(2);

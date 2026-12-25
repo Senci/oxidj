@@ -910,6 +910,12 @@ impl LibraryApp {
             };
             return true;
         };
+        let restored_kind = if undo.value.end_ms.is_some() {
+            "Loop"
+        } else {
+            "Hot cue"
+        };
+        let restored_slot = undo.slot + 1;
         if undo.conditional {
             deck.saved_cues.change_with_kind(
                 undo.slot,
@@ -921,7 +927,7 @@ impl LibraryApp {
             deck.saved_cues.change(undo.slot, None, Some(undo.value));
         }
         self.pump_saved_cues(None);
-        self.notice = "Hot cue clear undone".into();
+        self.notice = format!("{restored_kind} {restored_slot} is back");
         true
     }
 

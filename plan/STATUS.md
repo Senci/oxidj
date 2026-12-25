@@ -1,6 +1,6 @@
 # Project Status
 
-## Saved loops (v38) — stages 1–2 implemented, not yet reviewed
+## Saved loops (v38) — all stages implemented, final gate/review pending
 
 Task `t_538a6343`, branch `feature/saved-loops-v38`, based on `d9601b7`.
 Format 15 preserves v14 cue rows and adds optional end/name/colour, with range
@@ -20,9 +20,17 @@ the shared detail/overview painter. FIFO busy retry/shutdown passes with complet
 loop metadata. Full UI run: 568 passed, one stale accessible-name assertion failed,
 four ignored; corrected layout assertion passes focused revalidation. Stage 3's
 final full gate must revalidate the whole tree.
-Stage 3 remains: separate loop export counts, CLI acceptance, milestone
-and public documentation, final full gate and independent review. This feature
-is not installed; older OxiDJ versions cannot open format 15 after upgrade.
+Stage 2 checkpoint `25befb5` adds idempotent LeaveLoop and invalid imported
+range jump fallback; seven focused saved-loop regressions pass, including
+OUT→pad before a new snapshot. Stage 3 adds separate written/track/held-back
+loop counts, exact CLI Type 4/range/name/RGB verification and app export notice.
+CLI export suite: 32 passed, one ignored. Update/backup retains complete loops;
+RT probe including LeaveLoop: 1,500 renders, zero alloc/free/heap changes.
+CLI counts and app loop notice each failed before implementation, then passed.
+Final full gate and independent review remain. This feature is not installed;
+older OxiDJ versions cannot open format 15 after upgrade.
+[Rules and evidence](../docs/milestones/v38-saved-loops/README.md). Screenshots
+and real Rekordbox validation follow separately.
 
 ## Tidy playlists (v37) — independently approved
 

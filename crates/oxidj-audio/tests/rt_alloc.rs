@@ -182,6 +182,7 @@ fn render_never_allocates_with_key_lock_sync_transport_and_mixer() {
             }),
             19 => Some(Command::LoopIn { deck: 1 }),
             23 => Some(Command::LoopOut { deck: 1 }),
+            24 => Some(Command::LeaveLoop { deck: 1 }),
             25 => Some(Command::LoopScale {
                 deck: 1,
                 factor: 0.5,

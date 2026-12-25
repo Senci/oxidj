@@ -3306,9 +3306,18 @@ impl LibraryApp {
                     if ui
                         .add_enabled(
                             loaded && set && !imported,
-                            egui::Button::new(format!("Clear hot cue {n}")),
+                            egui::Button::new(format!(
+                                "Clear {} {n}",
+                                if loop_length.is_some() {
+                                    "loop"
+                                } else {
+                                    "hot cue"
+                                }
+                            )),
                         )
-                        .on_disabled_hover_text(if imported {
+                        .on_disabled_hover_text(if imported && loop_length.is_some() {
+                            "Imported loop (read-only)"
+                        } else if imported {
                             "Imported hot cue (read-only)"
                         } else {
                             "No hot cue to clear"

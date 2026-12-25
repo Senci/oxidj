@@ -2505,6 +2505,11 @@ fn run_export_library_xml(args: &[String]) -> i32 {
                 report.saved_cues_held_back,
                 report.saved_cue_conflicts
             )?;
+            writeln!(
+                out,
+                "SavedLoops: {} on {} tracks; {} held back by imported marks",
+                report.saved_loops_written, report.saved_loop_tracks, report.saved_loops_held_back
+            )?;
             if report.export_device_unknown {
                 writeln!(
                     out,
