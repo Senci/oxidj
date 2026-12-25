@@ -1,0 +1,896 @@
+//! Reviewed, non-destructive updates of imported library data.
+use crate::{Catalog, CatalogError, LibraryNode, LibrarySnapshot, LibraryTrack};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryUpdateCounts {
+    pub new_tracks: usize,
+    pub changed_tracks: usize,
+    pub missing_tracks: usize,
+    pub ambiguous_tracks: usize,
+    pub new_playlists: usize,
+    pub changed_playlists: usize,
+    pub ambiguous_playlists: usize,
+}
+#[derive(Debug, Clone, Default)]
+pub struct LibraryUpdateReview {
+    pub counts: LibraryUpdateCounts,
+    tracks: Vec<(usize, LibraryTrack)>,
+    pub differing_playlists: Vec<Vec<String>>,
+    state: [u8; 32],
+    nodes: Vec<NodeChange>,
+}
+#[derive(Debug, Clone)]
+struct NodeChange {
+    path: Vec<String>,
+    id: Option<i64>,
+    members: Option<Vec<usize>>,
+}
+impl LibraryUpdateReview {
+    /// Whether this choice changes anything. Unselected differing playlists stay.
+    pub fn has_changes(&self, chosen: &[Vec<String>]) -> bool {
+        !self.tracks.is_empty()
+            || self
+                .nodes
+                .iter()
+                .any(|n| n.id.is_none() || chosen.contains(&n.path))
+    }
+}
+
+// Decode URI escapes, unify separators and remove dot components; never case-fold
+// paths or drop a device prefix (two devices may contain the same basename).
+fn location_key(location: &str) -> Option<String> {
+    let decoded = crate::decoded_library_audio_path(location)?.replace('\\', "/");
+    let mut parts = Vec::new();
+    for p in decoded.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            _ => parts.push(p),
+        }
+    }
+    (!parts.is_empty()).then(|| {
+        format!(
+            "{}{}",
+            if decoded.starts_with('/') { "/" } else { "" },
+            parts.join("/")
+        )
+    })
+}
+fn memory_catalog() -> Result<Catalog, CatalogError> {
+    let mut connection = rusqlite::Connection::open_in_memory()?;
+    crate::MIGRATIONS
+        .to_latest(&mut connection)
+        .map_err(|_| CatalogError::InvalidRecord("could not prepare update"))?;
+    Ok(Catalog {
+        connection,
+        artwork_budget: 0,
+    })
+}
+impl Catalog {
+    /// The callback creates/verifies the safety copy while the write reservation is
+    /// held, before the first mutation. Returning an error leaves all data intact.
+    pub fn apply_library_update(
+        &mut self,
+        review: &LibraryUpdateReview,
+        playlists: &[Vec<String>],
+        backup: impl FnOnce() -> Result<(), CatalogError>,
+    ) -> Result<bool, CatalogError> {
+        if playlists
+            .iter()
+            .any(|p| !review.differing_playlists.contains(p))
+        {
+            return Err(CatalogError::InvalidRecord(
+                "playlist choice is not in this review",
+            ));
+        }
+        if !review.has_changes(playlists) {
+            self.verify_library_update_review(review)?;
+            return Ok(false);
+        }
+        let staged = memory_catalog()?;
+        let mut staged = staged;
+        staged.import_library(&LibrarySnapshot {
+            tracks: review.tracks.iter().map(|(_, t)| t.clone()).collect(),
+            roots: vec![],
+        })?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if state(&tx)? != review.state {
+            return Err(CatalogError::InvalidRecord("library changed; review again"));
+        }
+        backup()?;
+        for table in [
+            "library_tracks",
+            "library_beats",
+            "library_cues",
+            "library_vendor_waveforms",
+        ] {
+            let mut rows = staged
+                .connection
+                .prepare(&format!("SELECT * FROM {table}"))?;
+            let columns: Vec<String> = rows.column_names().map(String::from).collect();
+            let key = if table == "library_tracks" {
+                "position"
+            } else {
+                "track_position"
+            };
+            let fields = columns.join(",");
+            let placeholders = (1..=columns.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let suffix = if table == "library_tracks" {
+                format!(
+                    " ON CONFLICT(position) DO UPDATE SET {}",
+                    columns[1..]
+                        .iter()
+                        .map(|c| format!("{c}=excluded.{c}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            } else {
+                String::new()
+            };
+            if table != "library_tracks" {
+                let mut delete = tx.prepare(&format!("DELETE FROM {table} WHERE {key}=?1"))?;
+                for (p, _) in &review.tracks {
+                    delete.execute([*p as i64])?;
+                }
+            }
+            let mut insert = tx.prepare(&format!(
+                "INSERT INTO {table}({fields}) VALUES({placeholders}){suffix}"
+            ))?;
+            let n = columns.len();
+            let key_index = columns.iter().position(|c| c == key).unwrap();
+            let mut result = rows.query([])?;
+            while let Some(row) = result.next()? {
+                let mut values = (0..n)
+                    .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let source_position: i64 = row.get(key_index)?;
+                values[key_index] = rusqlite::types::Value::Integer(
+                    review.tracks[source_position as usize].0 as i64,
+                );
+                insert.execute(rusqlite::params_from_iter(values))?;
+            }
+        }
+        let existing = stored_nodes(&tx)?;
+        let mut ids: BTreeMap<Vec<String>, i64> = existing
+            .iter()
+            .filter(|n| n.folder)
+            .map(|n| (n.path.clone(), n.id))
+            .collect();
+        let mut next: i64 =
+            tx.query_row("SELECT COALESCE(MAX(id),0)+1 FROM library_nodes", [], |r| {
+                r.get(0)
+            })?;
+        for change in &review.nodes {
+            if change.id.is_some() && !playlists.contains(&change.path) {
+                continue;
+            }
+            let id = if let Some(id) = change.id {
+                id
+            } else {
+                let parent = if change.path.len() == 1 {
+                    None
+                } else {
+                    Some(
+                        *ids.get(&change.path[..change.path.len() - 1])
+                            .ok_or(CatalogError::InvalidRecord("missing update folder"))?,
+                    )
+                };
+                let order:i64=tx.query_row("SELECT COALESCE(MAX(sibling_order),-1)+1 FROM library_nodes WHERE parent_id IS ?1",[parent],|r|r.get(0))?;
+                let id = next;
+                next += 1;
+                tx.execute("INSERT INTO library_nodes(id,parent_id,sibling_order,name,is_folder) VALUES(?1,?2,?3,?4,?5)",rusqlite::params![id,parent,order,change.path.last().unwrap(),change.members.is_none()])?;
+                if change.members.is_none() {
+                    ids.insert(change.path.clone(), id);
+                }
+                id
+            };
+            if let Some(members) = &change.members {
+                tx.execute("DELETE FROM library_members WHERE node_id=?1", [id])?;
+                let mut insert = tx.prepare(
+                    "INSERT INTO library_members(node_id,position,track_position) VALUES(?1,?2,?3)",
+                )?;
+                for (i, p) in members.iter().enumerate() {
+                    insert.execute(rusqlite::params![id, i as i64, *p as i64])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+    pub fn review_library_update(
+        &self,
+        source: &LibrarySnapshot,
+    ) -> Result<LibraryUpdateReview, CatalogError> {
+        let tx = self.connection.unchecked_transaction()?;
+        let before = self.library_snapshot()?;
+        let own = self
+            .connection
+            .prepare("SELECT track_position FROM library_own_tracks")?
+            .query_map([], |r| r.get::<_, u32>(0).map(|p| p as usize))?
+            .collect::<Result<HashSet<_>, _>>()?;
+        let mut old: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut new: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (i, t) in before
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !own.contains(i))
+        {
+            if let Some(key) = location_key(&t.location) {
+                old.entry(key).or_default().push(i);
+            }
+        }
+        for (i, t) in source.tracks.iter().enumerate() {
+            if let Some(key) = location_key(&t.location) {
+                new.entry(key).or_default().push(i);
+            }
+        }
+        let mut review = LibraryUpdateReview::default();
+        let mut next = before.tracks.len();
+        let mut mapping = vec![None; source.tracks.len()];
+        for (incoming_index, t) in source.tracks.iter().enumerate() {
+            let Some(key) = location_key(&t.location) else {
+                continue;
+            };
+            let incoming = &new[&key];
+            let existing = old.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+            if incoming.len() != 1 || existing.len() > 1 {
+                review.counts.ambiguous_tracks += 1;
+                continue;
+            }
+            debug_assert_eq!(incoming[0], incoming_index);
+            if let Some(&position) = existing.first() {
+                mapping[incoming[0]] = Some(position);
+                if before.tracks[position] != *t {
+                    review.counts.changed_tracks += 1;
+                    review.tracks.push((position, t.clone()));
+                }
+            } else {
+                mapping[incoming[0]] = Some(next);
+                review.counts.new_tracks += 1;
+                review.tracks.push((next, t.clone()));
+                next += 1;
+            }
+        }
+        review.counts.ambiguous_tracks += source
+            .tracks
+            .iter()
+            .filter(|t| location_key(&t.location).is_none())
+            .count();
+        review.counts.missing_tracks = old
+            .iter()
+            .filter(|(key, _)| !new.contains_key(*key))
+            .map(|(_, v)| v.len())
+            .sum();
+        plan_nodes(&tx, source, &mapping, &mut review)?;
+        review.state = state(&tx)?;
+        tx.commit()?;
+        Ok(review)
+    }
+
+    /// Check a snapshot/backup against the complete state shown in a review.
+    pub fn verify_library_update_review(
+        &self,
+        review: &LibraryUpdateReview,
+    ) -> Result<(), CatalogError> {
+        let tx = self.connection.unchecked_transaction()?;
+        if state(&tx)? != review.state {
+            return Err(CatalogError::InvalidRecord("library changed; review again"));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+// One streaming pass over each table, including local preparation and identities.
+// This binds concurrent writers without adding a revision column/schema migration.
+fn state(c: &rusqlite::Connection) -> Result<[u8; 32], CatalogError> {
+    let mut hash = Sha256::new();
+    let schema=c.prepare("SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")?
+        .query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
+    for (name, sql) in schema {
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update(sql.as_bytes());
+        let quote = name.replace('"', "\"\"");
+        let mut stmt = c.prepare(&format!("SELECT * FROM \"{quote}\""))?;
+        let count = stmt.column_count();
+        let order = (1..=count)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        stmt = c.prepare(&format!("SELECT * FROM \"{quote}\" ORDER BY {order}"))?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            hash.update([0xff]);
+            for i in 0..count {
+                use rusqlite::types::ValueRef;
+                match row.get_ref(i)? {
+                    ValueRef::Null => hash.update([0]),
+                    ValueRef::Integer(v) => {
+                        hash.update([1]);
+                        hash.update(v.to_le_bytes());
+                    }
+                    ValueRef::Real(v) => {
+                        hash.update([2]);
+                        hash.update(v.to_bits().to_le_bytes());
+                    }
+                    ValueRef::Text(v) | ValueRef::Blob(v) => {
+                        hash.update([if matches!(row.get_ref(i)?, ValueRef::Text(_)) {
+                            3
+                        } else {
+                            4
+                        }]);
+                        hash.update((v.len() as u64).to_le_bytes());
+                        hash.update(v);
+                    }
+                }
+            }
+        }
+    }
+    Ok(hash.finalize().into())
+}
+
+#[derive(Debug)]
+struct StoredNode {
+    id: i64,
+    path: Vec<String>,
+    folder: bool,
+    members: Vec<usize>,
+}
+fn stored_nodes(c: &rusqlite::Connection) -> Result<Vec<StoredNode>, CatalogError> {
+    let rows = c
+        .prepare("SELECT id,parent_id,name,is_folder FROM library_nodes ORDER BY id")?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, bool>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let parents: BTreeMap<i64, (Option<i64>, &str)> = rows
+        .iter()
+        .map(|(id, p, n, _)| (*id, (*p, n.as_str())))
+        .collect();
+    let mut members: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    let mut stmt =
+        c.prepare("SELECT node_id,track_position FROM library_members ORDER BY node_id,position")?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?)))? {
+        let (id, p) = row?;
+        members.entry(id).or_default().push(p as usize);
+    }
+    rows.iter()
+        .map(|(id, _, _, folder)| {
+            let mut path = Vec::new();
+            let mut cursor = Some(*id);
+            while let Some(key) = cursor {
+                if path.len() > 256 {
+                    return Err(CatalogError::InvalidRecord("invalid library tree"));
+                }
+                let (parent, name) = parents
+                    .get(&key)
+                    .ok_or(CatalogError::InvalidRecord("missing parent"))?;
+                path.push((*name).to_string());
+                cursor = *parent;
+            }
+            path.reverse();
+            Ok(StoredNode {
+                id: *id,
+                path,
+                folder: *folder,
+                members: members.remove(id).unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+fn plan_nodes(
+    c: &rusqlite::Connection,
+    source: &LibrarySnapshot,
+    mapping: &[Option<usize>],
+    review: &mut LibraryUpdateReview,
+) -> Result<(), CatalogError> {
+    fn flatten(
+        nodes: &[LibraryNode],
+        path: &mut Vec<String>,
+        out: &mut Vec<(Vec<String>, Option<Vec<usize>>)>,
+    ) -> Result<(), CatalogError> {
+        if path.len() > 256 {
+            return Err(CatalogError::InvalidRecord("library tree too deep"));
+        }
+        for n in nodes {
+            let (name, members) = match n {
+                LibraryNode::Folder { name, .. } => (name, None),
+                LibraryNode::Playlist { name, members } => (name, Some(members.clone())),
+            };
+            path.push(name.clone());
+            out.push((path.clone(), members));
+            if let LibraryNode::Folder { children, .. } = n {
+                flatten(children, path, out)?;
+            }
+            path.pop();
+        }
+        Ok(())
+    }
+    let old = stored_nodes(c)?;
+    let mut existing: BTreeMap<Vec<String>, Vec<&StoredNode>> = BTreeMap::new();
+    for n in &old {
+        existing.entry(n.path.clone()).or_default().push(n);
+    }
+    let mut incoming = Vec::new();
+    flatten(&source.roots, &mut Vec::new(), &mut incoming)?;
+    let mut counts = BTreeMap::new();
+    for (p, _) in &incoming {
+        *counts.entry(p.clone()).or_insert(0) += 1;
+    }
+    let mut folders = HashSet::new();
+    folders.insert(Vec::new());
+    for (path, members) in incoming {
+        let found = existing.get(&path).map(Vec::as_slice).unwrap_or(&[]);
+        if counts[&path] != 1 || found.len() > 1 || !folders.contains(&path[..path.len() - 1]) {
+            if members.is_some() {
+                review.counts.ambiguous_playlists += 1;
+            }
+            continue;
+        }
+        let mapped = members.as_ref().map(|m| {
+            m.iter()
+                .map(|p| mapping.get(*p).copied().flatten())
+                .collect::<Option<Vec<_>>>()
+        });
+        let mapped = match mapped {
+            Some(None) => {
+                review.counts.ambiguous_playlists += 1;
+                continue;
+            }
+            Some(Some(m)) => Some(m),
+            None => None,
+        };
+        if found.first().is_some_and(|n| n.folder != mapped.is_none()) {
+            review.counts.ambiguous_playlists += usize::from(mapped.is_some());
+            continue;
+        }
+        if mapped.is_none() {
+            folders.insert(path.clone());
+        }
+        if let Some(n) = found.first() {
+            if let Some(m) = &mapped
+                && *m != n.members
+            {
+                review.counts.changed_playlists += 1;
+                review.differing_playlists.push(path.clone());
+                review.nodes.push(NodeChange {
+                    path,
+                    id: Some(n.id),
+                    members: mapped,
+                });
+            }
+        } else {
+            review.counts.new_playlists += usize::from(mapped.is_some());
+            review.nodes.push(NodeChange {
+                path,
+                id: None,
+                members: mapped,
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::LibraryTrack;
+
+    fn song(location: &str, title: &str) -> LibraryTrack {
+        LibraryTrack {
+            location: location.into(),
+            title: title.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn update_ambiguous_locations_and_duplicate_folder_paths_are_left_alone() {
+        let mut db = memory_catalog().unwrap();
+        let before = LibrarySnapshot {
+            tracks: vec![
+                song("/Contents/A B.mp3", "one"),
+                song("file://localhost/Contents/A%20B.mp3", "two"),
+            ],
+            roots: vec![],
+        };
+        db.import_library(&before).unwrap();
+        let source = LibrarySnapshot {
+            tracks: vec![
+                song("/Contents/A B.mp3", "ambiguous"),
+                song("/new", "new one"),
+                song("/new", "new two"),
+            ],
+            roots: vec![
+                LibraryNode::Playlist {
+                    name: "dup".into(),
+                    members: vec![1],
+                },
+                LibraryNode::Playlist {
+                    name: "dup".into(),
+                    members: vec![2],
+                },
+            ],
+        };
+        let review = db.review_library_update(&source).unwrap();
+        assert_eq!(review.counts.ambiguous_tracks, 3);
+        assert_eq!(review.counts.ambiguous_playlists, 2);
+        assert!(
+            !db.apply_library_update(&review, &[], || panic!("no changes"))
+                .unwrap()
+        );
+        assert_eq!(db.library_snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn update_sql_failure_before_commit_rolls_back_tracks_and_tree() {
+        let mut db = memory_catalog().unwrap();
+        let before = LibrarySnapshot {
+            tracks: vec![song("/a", "old")],
+            roots: vec![],
+        };
+        db.import_library(&before).unwrap();
+        db.connection.execute_batch("CREATE TRIGGER fail_update BEFORE INSERT ON library_members BEGIN SELECT RAISE(ABORT,'injected before commit'); END;").unwrap();
+        let source = LibrarySnapshot {
+            tracks: vec![song("/a", "changed"), song("/b", "new")],
+            roots: vec![LibraryNode::Playlist {
+                name: "new".into(),
+                members: vec![1],
+            }],
+        };
+        let review = db.review_library_update(&source).unwrap();
+        let token = state(&db.connection).unwrap();
+        assert!(db.apply_library_update(&review, &[], || Ok(())).is_err());
+        assert_eq!(state(&db.connection).unwrap(), token);
+        assert_eq!(db.library_snapshot().unwrap(), before);
+        assert!(
+            db.apply_library_update(&review, &[], || Err(CatalogError::InvalidRecord(
+                "backup failed"
+            )))
+            .is_err()
+        );
+        assert_eq!(state(&db.connection).unwrap(), token);
+    }
+
+    #[test]
+    fn update_preserves_own_tracks_and_every_local_preparation_table() {
+        let mut db = memory_catalog().unwrap();
+        db.import_library(&LibrarySnapshot {
+            tracks: vec![song("/a", "imported"), song("/own", "own")],
+            roots: vec![],
+        })
+        .unwrap();
+        db.connection.execute_batch("INSERT INTO tracks VALUES(1,'/own',zeroblob(32),5);
+            INSERT INTO library_own_tracks VALUES(1,1);
+            INSERT INTO track_grid_corrections VALUES(1,zeroblob(32),123.0);
+            INSERT INTO track_hot_cues VALUES(1,1,234,zeroblob(32));
+            INSERT INTO track_waveforms VALUES(1,1,48000,1,1,zeroblob(32),zeroblob(6));
+            INSERT INTO track_tempo_grids VALUES(1,1,'test',12000,0.9,48000,1000,60,180,zeroblob(32),zeroblob(8));
+            INSERT INTO track_keys VALUES(1,'test',zeroblob(32),1);").unwrap();
+        let tables = [
+            "tracks",
+            "library_own_tracks",
+            "track_grid_corrections",
+            "track_hot_cues",
+            "track_waveforms",
+            "track_tempo_grids",
+            "track_keys",
+        ];
+        let dump = |db: &Catalog| {
+            tables
+                .iter()
+                .map(|t| {
+                    let mut s = db
+                        .connection
+                        .prepare(&format!("SELECT * FROM {t}"))
+                        .unwrap();
+                    let n = s.column_count();
+                    s.query_map([], |r| {
+                        (0..n)
+                            .map(|i| r.get::<_, rusqlite::types::Value>(i))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = dump(&db);
+        let mut a = song("/a", "changed");
+        a.beat_grid = vec![crate::LibraryBeat {
+            time_ms: 100,
+            tempo_hundredths_bpm: 12000,
+            beat_in_bar: 1,
+        }];
+        a.vendor_waveforms = vec![crate::VendorWaveform::RekordboxDetail(vec![[5, 1]])];
+        let source = LibrarySnapshot {
+            tracks: vec![a.clone(), song("/own", "new imported copy")],
+            roots: vec![],
+        };
+        let review = db.review_library_update(&source).unwrap();
+        db.apply_library_update(&review, &[], || Ok(())).unwrap();
+        assert_eq!(dump(&db), before);
+        let stored = db.library_snapshot().unwrap();
+        assert_eq!(stored.tracks[0], a);
+        assert_eq!(stored.tracks[1], song("/own", "own"));
+        assert_eq!(stored.tracks[2], source.tracks[1]);
+    }
+
+    #[test]
+    fn update_scale_1331_tracks_uses_indexed_child_deletes() {
+        let mut db = memory_catalog().unwrap();
+        let mut source = LibrarySnapshot {
+            tracks: (0..1331)
+                .map(|i| song(&format!("/Contents/{i}.mp3"), "before"))
+                .collect(),
+            roots: vec![],
+        };
+        db.import_library(&source).unwrap();
+        for t in &mut source.tracks {
+            t.title = "after".into();
+        }
+        let start = std::time::Instant::now();
+        let review = db.review_library_update(&source).unwrap();
+        assert_eq!(review.counts.changed_tracks, 1331);
+        db.apply_library_update(&review, &[], || Ok(())).unwrap();
+        eprintln!("1331-track review+apply: {:?}", start.elapsed());
+        assert_eq!(db.library_snapshot().unwrap(), source);
+        for table in ["library_beats", "library_cues", "library_vendor_waveforms"] {
+            let detail: String = db
+                .connection
+                .query_row(
+                    &format!("EXPLAIN QUERY PLAN DELETE FROM {table} WHERE track_position=?1"),
+                    [1],
+                    |r| r.get(3),
+                )
+                .unwrap();
+            assert!(detail.contains("SEARCH"), "{detail}");
+            assert!(!detail.contains("SCAN"), "{detail}");
+        }
+    }
+
+    #[test]
+    fn update_retains_undo_identity_and_refuses_undo_over_replaced_membership() {
+        let mut db = memory_catalog().unwrap();
+        let before = LibrarySnapshot {
+            tracks: vec![song("/a", "a"), song("/b", "b")],
+            roots: vec![LibraryNode::Playlist {
+                name: "mix".into(),
+                members: vec![0, 1],
+            }],
+        };
+        db.import_library(&before).unwrap();
+        let nav = db.library_navigation().unwrap();
+        let track = db.imported_track_guard(1, &nav.tracks[1]).unwrap();
+        let guard = db.guarded_library_navigation().unwrap().1.remove(0).1;
+        let undo = db
+            .remove_guarded_nested_playlist_member(&guard, &track, 1)
+            .unwrap();
+        let mut source = before.clone();
+        source.tracks.push(song("/new", "new"));
+        let review = db.review_library_update(&source).unwrap();
+        db.apply_library_update(&review, &[], || Ok(())).unwrap();
+        db.restore_guarded_playlist(&undo, std::slice::from_ref(&track), None, &[0, 1])
+            .unwrap();
+        let guard = db.guarded_library_navigation().unwrap().1.remove(0).1;
+        let undo = db
+            .remove_guarded_nested_playlist_member(&guard, &track, 1)
+            .unwrap();
+        let review = db.review_library_update(&source).unwrap();
+        db.apply_library_update(&review, &review.differing_playlists, || Ok(()))
+            .unwrap();
+        assert!(
+            db.restore_guarded_playlist(&undo, &[track], None, &[0, 1])
+                .is_err()
+        );
+        assert_eq!(db.library_snapshot().unwrap(), source);
+    }
+
+    #[test]
+    fn update_appends_new_songs_in_source_order_not_path_order() {
+        let mut db = memory_catalog().unwrap();
+        let source = LibrarySnapshot {
+            tracks: vec![song("/z", "first"), song("/a", "second")],
+            roots: vec![],
+        };
+        let review = db.review_library_update(&source).unwrap();
+        db.apply_library_update(&review, &[], || Ok(())).unwrap();
+        assert_eq!(db.library_snapshot().unwrap(), source);
+    }
+
+    #[test]
+    fn update_playlist_review_keeps_default_and_applies_only_chosen_version() {
+        use crate::LibraryNode::{Folder, Playlist};
+        let mut db = memory_catalog().unwrap();
+        let tracks = vec![song("/Contents/A.mp3", "A"), song("/Contents/B.mp3", "B")];
+        let before = LibrarySnapshot {
+            tracks: tracks.clone(),
+            roots: vec![Folder {
+                name: "sets".into(),
+                children: vec![Playlist {
+                    name: "mix".into(),
+                    members: vec![0, 1, 0],
+                }],
+            }],
+        };
+        db.import_library(&before).unwrap();
+        let source = LibrarySnapshot {
+            tracks,
+            roots: vec![Folder {
+                name: "sets".into(),
+                children: vec![
+                    Playlist {
+                        name: "mix".into(),
+                        members: vec![1, 0, 1],
+                    },
+                    Playlist {
+                        name: "new".into(),
+                        members: vec![1, 1],
+                    },
+                ],
+            }],
+        };
+        let review = db.review_library_update(&source).unwrap();
+        assert_eq!(
+            (review.counts.new_playlists, review.counts.changed_playlists),
+            (1, 1)
+        );
+        assert_eq!(
+            review.differing_playlists,
+            vec![vec!["sets".to_string(), "mix".to_string()]]
+        );
+        db.apply_library_update(&review, &[], || Ok(())).unwrap();
+        let mut expected = before.clone();
+        if let Folder { children, .. } = &mut expected.roots[0] {
+            children.push(Playlist {
+                name: "new".into(),
+                members: vec![1, 1],
+            });
+        }
+        assert_eq!(db.library_snapshot().unwrap(), expected);
+        let review = db.review_library_update(&source).unwrap();
+        db.apply_library_update(&review, &review.differing_playlists, || Ok(()))
+            .unwrap();
+        assert_eq!(db.library_snapshot().unwrap(), source);
+    }
+
+    #[test]
+    fn update_stale_review_refuses_before_copy_even_for_unrelated_work() {
+        let mut db = memory_catalog().unwrap();
+        db.import_library(&LibrarySnapshot {
+            tracks: vec![song("/a", "a")],
+            roots: vec![],
+        })
+        .unwrap();
+        let review = db
+            .review_library_update(&LibrarySnapshot {
+                tracks: vec![song("/a", "changed")],
+                roots: vec![],
+            })
+            .unwrap();
+        db.connection
+            .execute(
+                "INSERT INTO tracks(id,path,sha256,byte_length) VALUES(1,'own',zeroblob(32),5)",
+                [],
+            )
+            .unwrap();
+        assert!(
+            db.apply_library_update(&review, &[], || panic!("stale must not copy"))
+                .is_err()
+        );
+        assert_eq!(db.library_snapshot().unwrap().tracks[0].title, "a");
+    }
+
+    #[test]
+    fn update_apply_preserves_track_identity_and_missing_rows_and_is_idempotent() {
+        let mut connection = rusqlite::Connection::open_in_memory().unwrap();
+        crate::MIGRATIONS.to_latest(&mut connection).unwrap();
+        let mut db = Catalog {
+            connection,
+            artwork_budget: 0,
+        };
+        let mut a = song("file://localhost/Contents/A.mp3", "old");
+        a.cues.push(crate::LibraryCue {
+            hot_cue: Some(1),
+            start_ms: 10,
+            end_ms: None,
+            name: "old cue".into(),
+            colour: None,
+        });
+        let before = LibrarySnapshot {
+            tracks: vec![a.clone(), song("/Contents/missing.mp3", "keep")],
+            roots: vec![],
+        };
+        db.import_library(&before).unwrap();
+        let identity: Vec<u8> = db
+            .connection
+            .query_row(
+                "SELECT token FROM library_track_identity WHERE track_position=0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        a.title = "new".into();
+        a.cues[0].start_ms = 50;
+        let source = LibrarySnapshot {
+            tracks: vec![a.clone(), song("/Contents/new.mp3", "new")],
+            roots: vec![],
+        };
+        let review = db.review_library_update(&source).unwrap();
+        let mut copies = 0;
+        db.apply_library_update(&review, &[], || {
+            copies += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(copies, 1);
+        assert_eq!(
+            db.library_snapshot().unwrap().tracks,
+            vec![a, before.tracks[1].clone(), source.tracks[1].clone()]
+        );
+        let after_identity: Vec<u8> = db
+            .connection
+            .query_row(
+                "SELECT token FROM library_track_identity WHERE track_position=0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(identity, after_identity);
+        let again = db.review_library_update(&source).unwrap();
+        db.apply_library_update(&again, &[], || panic!("no-op must not back up"))
+            .unwrap();
+    }
+
+    #[test]
+    fn update_review_counts_new_changed_and_missing_without_writing() {
+        let mut connection = rusqlite::Connection::open_in_memory().unwrap();
+        crate::MIGRATIONS.to_latest(&mut connection).unwrap();
+        let mut db = Catalog {
+            connection,
+            artwork_budget: 0,
+        };
+        let before = LibrarySnapshot {
+            tracks: vec![
+                song("file://localhost/Contents/A.mp3", "old"),
+                song("file://localhost/Contents/kept.mp3", "kept"),
+            ],
+            roots: vec![],
+        };
+        db.import_library(&before).unwrap();
+        let source = LibrarySnapshot {
+            tracks: vec![
+                song("file://localhost/Contents/A.mp3", "new"),
+                song("file://localhost/Contents/B.mp3", "added"),
+            ],
+            roots: vec![],
+        };
+        let review = db.review_library_update(&source).unwrap();
+        assert_eq!(
+            (
+                review.counts.new_tracks,
+                review.counts.changed_tracks,
+                review.counts.missing_tracks
+            ),
+            (1, 1, 1)
+        );
+        assert_eq!(db.library_snapshot().unwrap(), before);
+    }
+}
