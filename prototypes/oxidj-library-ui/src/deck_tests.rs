@@ -101,6 +101,27 @@ fn seed_grid_correction_capture_catalog() {
 }
 
 #[test]
+fn correction_conflict_notice_updates_after_grid_reset() {
+    let (root, mut h) = correction_harness();
+    let a = track_of(h.app.catalog.as_ref().unwrap(), "a.wav").track;
+    let b = track_of(h.app.catalog.as_ref().unwrap(), "b.wav").track;
+    assert_eq!((a.sha256, a.byte_length), (b.sha256, b.byte_length));
+    let sql = rusqlite::Connection::open(&h.app.db_path).unwrap();
+    for (id, value) in [(a.id, 100.0), (b.id, 200.0)] {
+        sql.execute("INSERT INTO track_grid_corrections(track_id,beat_one_ms,source_sha256) VALUES(?1,?2,?3)", rusqlite::params![id.as_u64() as i64, value, a.sha256.as_slice()]).unwrap();
+    }
+    drop(sql);
+    h.app.reload();
+    assert!(h.app.preparation_conflicts.contains_key(&a.id));
+    h.click(h.layout().grid_toggle[0].unwrap().center());
+    h.click(h.layout().grid_buttons[0].unwrap()[4].center());
+    assert!(!h.app.preparation_conflicts.contains_key(&a.id));
+    assert_eq!(correction(&h, 0), Some(200.0));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn grid_correction_real_controls_persist_wrap_reset_and_refuse_failed_save() {
     let (root, mut h) = correction_harness();
     assert!(!h.deck(0).grid_open);
