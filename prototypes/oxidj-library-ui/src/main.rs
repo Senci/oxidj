@@ -30,6 +30,7 @@ mod f02_playlist_member_insert_oracle;
 mod playlist_ops;
 mod playlist_tree_ui;
 mod playlists;
+mod row_drag;
 mod saved_cues;
 mod settings;
 #[cfg(test)]

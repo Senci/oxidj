@@ -235,6 +235,8 @@ pub(crate) struct LibraryApp {
     pub(crate) imported_member: Option<usize>,
     pub(crate) selected_imported: Option<usize>,
     pub(crate) dragging_track: Option<TrackSource>,
+    pub(crate) row_drag: crate::row_drag::RowDrag,
+    pub(crate) rename_target: Option<crate::playlists::RenameTarget>,
     /// Deck asked for with A or B in this frame, see [`LibraryApp::finish_load_request`].
     pub(crate) load_request: Option<usize>,
     /// Nothing owned the keyboard when this frame began. A field or dialog that
@@ -512,6 +514,8 @@ impl LibraryApp {
             imported_member: None,
             selected_imported: None,
             dragging_track: None,
+            row_drag: Default::default(),
+            rename_target: None,
             load_request: None,
             keys_free: true,
             imported_navigation: Err("Imported playlists have not been loaded".into()),

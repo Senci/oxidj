@@ -79,10 +79,15 @@ cargo xtask ci
 cargo xtask ci-full
 ```
 
-Focused evidence: 9 library tests and 12 production-widget tests pass (exit 0).
+Focused evidence: 9 library tests and 15 production-widget tests pass (exit 0).
 The widgets also check heading left-edge alignment, named notices and undo text,
 indented insertion lines, first-inside drops, preserved Undo on a redundant drop,
-and zero SQL updates even when stored sibling orders have gaps.
+and zero SQL updates even when stored sibling orders have gaps. Rename cancel and
+confirmation on a different root/nested playlist preserve the open playlist and
+selection. Both lists use the primary press event position (not the final pointer
+position) to capture their drag source. Widget gestures cover separate frames,
+batched press/moves, and a complete press/moves/release in one frame, including
+empty-space presses moving over rows; the song source and selection agree.
 The Tier 1 gate passes; the full gate runs on the final commit, with its process
 and result recorded on task `t_bca69ce9`. Independent review remains required.
 GUI captures are reserved for the lead. Rekordbox application import, hardware,

@@ -40,6 +40,10 @@ enum Action {
 
 type Identity = (i64, Vec<u8>);
 
+fn tree_drag_id(tree: &TreeSnapshot, id: i64) -> egui::Id {
+    egui::Id::unique(("tree-drag", id, tree.token(id)))
+}
+
 fn tree_edit_notice(tree: &TreeSnapshot, action: &PlaylistTreeEdit) -> (String, &'static str) {
     match action {
         PlaylistTreeEdit::Delete { node } => {
@@ -227,8 +231,7 @@ impl LibraryApp {
                     return;
                 }
                 if let Some(path) = tree.path(id) {
-                    self.select_playlist(path);
-                    self.open_rename_dialog();
+                    self.open_playlist_rename(path);
                 }
             }
             Action::Rename => self.begin_tree_dialog(
@@ -402,6 +405,15 @@ impl LibraryApp {
         if tree.nodes().is_empty() {
             ui.label("Use + to make a playlist folder, or select tracks and choose New playlist.");
         }
+        if !self.dialog_open()
+            && self.dragging_track.is_none()
+            && let Some(node) = tree
+                .nodes()
+                .iter()
+                .find(|n| self.row_drag.started == Some(tree_drag_id(&tree, n.id)))
+        {
+            self.tree_ui.drag = Some((node.id, tree.clone()));
+        }
         let mut action = None;
         let mut moved = None;
         self.tidy_tree_rows(ui, tokens, &tree, None, &mut action, &mut moved);
@@ -411,10 +423,7 @@ impl LibraryApp {
         if let Some((expected, edit)) = moved {
             self.apply_tree_edit(&expected, edit);
         }
-        if ui.input(|i| {
-            i.pointer.button_released(egui::PointerButton::Primary)
-                || i.key_pressed(egui::Key::Escape)
-        }) {
+        if ui.input(|i| !i.pointer.primary_down() || i.key_pressed(egui::Key::Escape)) {
             self.tree_ui.drag = None;
         }
     }
@@ -478,7 +487,9 @@ impl LibraryApp {
             if !node.is_folder {
                 self.shell.playlists.push((path.clone(), response.rect));
             }
-            if response.clicked() {
+            self.row_drag
+                .row(tree_drag_id(tree, node.id), response.rect, ui);
+            if response.clicked() && !self.row_drag.gesture {
                 response.request_focus();
                 if node.is_folder {
                     ui.data_mut(|d| d.insert_temp(fold_id, !folded));
@@ -575,15 +586,9 @@ impl LibraryApp {
                     }
                 }
             });
-            if response.drag_started_by(egui::PointerButton::Primary)
-                && self.dragging_track.is_none()
-                && !self.dialog_open()
-            {
-                self.tree_ui.drag = Some((node.id, tree.clone()));
-            }
             if let Some((source, expected)) = &self.tree_ui.drag {
-                if response.contains_pointer()
-                    && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
+                if let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
+                    && response.rect.intersect(ui.clip_rect()).contains(pointer)
                 {
                     let into = node.is_folder
                         && pointer.y > response.rect.top() + 6.0

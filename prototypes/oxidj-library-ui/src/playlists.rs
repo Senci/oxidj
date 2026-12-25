@@ -115,6 +115,13 @@ pub(crate) struct Undo {
     pub(crate) stale: bool,
 }
 
+#[derive(Clone)]
+pub(crate) struct RenameTarget {
+    path: Vec<usize>,
+    guard: NestedRenameGuard,
+    root: Option<oxidj_library::RootPlaylistGuard>,
+}
+
 impl Undo {
     pub(crate) fn tree(label: &'static str, tree: oxidj_library::TreeEdit) -> Self {
         Self {
@@ -437,10 +444,43 @@ impl LibraryApp {
     }
 
     pub(crate) fn open_rename_dialog(&mut self) {
-        let Some((name, _)) = self.open_playlist().filter(|_| self.playlist_editable()) else {
+        if !self.playlist_editable() {
+            return;
+        }
+        if let Some(path) = self.imported_playlist.clone() {
+            self.open_playlist_rename(path);
+        }
+    }
+
+    /// Capture the menu target without changing navigation or song selection.
+    pub(crate) fn open_playlist_rename(&mut self, path: Vec<usize>) {
+        if let Some(reason) = self.rekordbox_update.write_pause() {
+            self.notice = reason.into();
+            return;
+        }
+        let (Some((name, _)), Ok(guard)) = (self.playlist_at(&path), self.playlist_guard(&path))
+        else {
+            self.notice = "Playlist rename refused: reload the library".into();
             return;
         };
+        let root = if path.len() == 1 {
+            let captured = self.catalog_file().and_then(|db| {
+                db.root_playlist_guard(path[0], &name, guard.members())
+                    .map_err(edit_error)
+            });
+            match captured {
+                Ok(root) if NestedRenameGuard::from(root.clone()) == guard => Some(root),
+                _ => {
+                    self.notice =
+                        "Playlist rename refused: the playlist changed; reload the library".into();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         self.start_dialog();
+        self.rename_target = Some(RenameTarget { path, guard, root });
         self.catalog_rename_name = name;
         self.catalog_rename_open = true;
     }
@@ -878,34 +918,40 @@ impl LibraryApp {
         let mut done = shown.cancelled || shown.inner == Some(DialogChoice::Cancel);
         if shown.inner == Some(DialogChoice::Confirm) {
             self.dialog_error = None;
-            let old = self.open_playlist().map(|p| p.0).unwrap_or_default();
+            let target = self.rename_target.clone();
+            let old = target
+                .as_ref()
+                .and_then(|target| self.playlist_at(&target.path))
+                .map(|p| p.0)
+                .unwrap_or_default();
             let new = self.catalog_rename_name.clone();
-            let (root, nested) = (
-                self.imported_root_guard.clone(),
-                self.imported_nested_guard.clone(),
-            );
+            let open = self.tree_open_identity();
             let result = self.catalog_file().and_then(|db| {
-                match (root, nested) {
-                    (Some(guard), _) => db
-                        .rename_guarded_root_playlist(&guard, &new)
+                let target = target
+                    .as_ref()
+                    .ok_or("the playlist is no longer selected")?;
+                match &target.root {
+                    Some(root) => db
+                        .rename_guarded_root_playlist(root, &new)
                         .map(NestedRenameGuard::from),
-                    (None, Some(guard)) => db.rename_guarded_nested_playlist(&guard, &new),
-                    _ => return Err("the playlist is no longer selected".to_owned()),
+                    None => db.rename_guarded_nested_playlist(&target.guard, &new),
                 }
                 .map_err(edit_error)
             });
             match result {
                 Ok(guard) => {
-                    self.finish_edit(Some(Undo {
+                    self.saved_cues.mark_playlist_edit();
+                    self.undo = Some(Undo {
                         label: "rename",
-                        path: self.imported_playlist.clone().unwrap_or_default(),
+                        path: target.unwrap().path,
                         members: guard.members().to_vec(),
                         guard: Some(guard),
                         tree: None,
                         tracks: vec![],
                         name: Some(old),
                         stale: false,
-                    }));
+                    });
+                    self.reload_tree_edit(open);
                     self.notice = "Playlist renamed".into();
                     done = true;
                 }
@@ -914,6 +960,7 @@ impl LibraryApp {
         }
         if done {
             self.catalog_rename_open = false;
+            self.rename_target = None;
         }
     }
 

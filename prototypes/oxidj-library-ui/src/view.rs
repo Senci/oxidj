@@ -53,6 +53,10 @@ impl LibraryApp {
     pub(crate) fn ui(&mut self, root_ui: &mut egui::Ui) {
         let ctx = &root_ui.ctx().clone();
         self.keys_free = self.keyboard_owner(ctx).is_none();
+        self.row_drag.begin(
+            ctx,
+            !self.dialog_open() && !self.settings_ui.open && self.capture_preset.is_none(),
+        );
         if self.capture_preset.is_none() {
             self.handle_settings_shortcuts(ctx);
             self.handle_theme_shortcuts(ctx);

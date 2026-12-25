@@ -74,6 +74,186 @@ fn drag_preview(h: &mut Shell, from: Pos2, to: Pos2) -> (egui::FullOutput, egui:
 }
 
 #[test]
+fn rename_other_playlist_cancel_and_confirm_preserve_open_selection() {
+    for root_target in [false, true] {
+        let (root, db) = fixture("tidy-rename-other");
+        let mut h = Shell::new(&db, 1440.0);
+        choose(&mut h, "Playlist Friday", "Duplicate");
+        if root_target {
+            let out = choose(&mut h, "Playlist Friday copy", "Move to…");
+            let out = h.click(find(&nodes(&out), "No folder").2.center());
+            h.click(find(&nodes(&out), "Move").2.center());
+        }
+        let out = h.settle();
+        h.click(find(&nodes(&out), "Playlist Friday").2.center());
+        key(&mut h, egui::Key::Home);
+        let selection = h.app.selection();
+        assert!(!selection.is_empty());
+        let open = h.app.imported_playlist.clone();
+        let out = choose(&mut h, "Playlist Friday copy", "Rename…");
+        assert_eq!(h.app.imported_playlist, open);
+        assert_eq!(h.app.selection(), selection);
+        h.click(find(&nodes(&out), "Cancel").2.center());
+        assert_eq!(h.app.imported_playlist, open);
+        assert_eq!(h.app.selection(), selection);
+        choose(&mut h, "Playlist Friday copy", "Rename…");
+        h.app.catalog_rename_name = "Saturday".into();
+        key(&mut h, egui::Key::Enter);
+        assert_eq!(h.app.imported_playlist, open);
+        assert_eq!(h.app.selection(), selection);
+        assert_eq!(h.app.open_playlist().unwrap().0, "Friday");
+        let out = h.settle();
+        find(&nodes(&out), "Playlist Saturday");
+        drop(h);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+// Same physical gesture, with either one event per frame, a batched start,
+// or the complete press/moves/release in one slow frame.
+fn scheduled_drag(h: &mut Shell, from: Pos2, via: Pos2, to: Pos2, schedule: usize) {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let events = vec![
+        egui::Event::PointerMoved(from),
+        button(from, true),
+        egui::Event::PointerMoved(via),
+        egui::Event::PointerMoved(to),
+        button(to, false),
+    ];
+    match schedule {
+        0 => {
+            for event in events {
+                h.frame(vec![event], Default::default());
+            }
+        }
+        1 => {
+            h.frame(events[..4].to_vec(), Default::default());
+            h.frame(events[4..].to_vec(), Default::default());
+        }
+        _ => {
+            h.frame(events, Default::default());
+        }
+    }
+    h.settle();
+}
+
+#[test]
+fn press_origin_sidebar_drag_is_independent_of_event_batching() {
+    for schedule in 0..3 {
+        for empty in [false, true] {
+            let (root, db) = fixture("press-origin-sidebar");
+            let mut h = Shell::new(&db, 1440.0);
+            let out = h.settle();
+            let row = find(&nodes(&out), "Playlist Friday").2;
+            let destination = find(&nodes(&out), "Folder Other").2.center();
+            let from = if empty {
+                h.app.shell.nav.unwrap().left_bottom() + egui::vec2(20.0, -20.0)
+            } else {
+                row.center()
+            };
+            let via = find(&nodes(&out), "Folder Club nights").2.center();
+            let before = h.app.tree_ui.snapshot.clone();
+            scheduled_drag(&mut h, from, via, destination, schedule);
+            let tree = h
+                .app
+                .catalog
+                .as_ref()
+                .unwrap()
+                .playlist_tree_snapshot()
+                .unwrap();
+            if empty {
+                assert_eq!(Some(tree), before, "empty press, schedule {schedule}");
+                assert!(h.app.undo.is_none());
+            } else {
+                let other = tree.nodes().iter().find(|n| n.name == "Other").unwrap().id;
+                assert_eq!(
+                    tree.nodes()
+                        .iter()
+                        .find(|n| n.name == "Friday")
+                        .unwrap()
+                        .parent,
+                    Some(other),
+                    "schedule {schedule}"
+                );
+                assert_eq!(
+                    tree.nodes()
+                        .iter()
+                        .find(|n| n.name == "Club nights")
+                        .unwrap()
+                        .parent,
+                    None
+                );
+            }
+            drop(h);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+}
+
+#[test]
+fn press_origin_song_drag_and_selection_are_independent_of_event_batching() {
+    for schedule in 0..3 {
+        for empty in [false, true] {
+            let (root, db) = fixture("press-origin-song");
+            let mut h = Shell::new(&db, 1440.0);
+            let out = h.settle();
+            let titles: Vec<_> = h.app.rows.catalog.iter().map(|r| r.title.clone()).collect();
+            let rect = |title: &str| {
+                texts(&out)
+                    .into_iter()
+                    .find(|(t, r)| t == title && h.table().contains(r.center()))
+                    .unwrap()
+                    .1
+            };
+            let from = if empty {
+                h.table().left_bottom() + egui::vec2(40.0, -20.0)
+            } else {
+                rect(&titles[1]).center()
+            };
+            let via = rect(&titles[0]).center();
+            let to = find(&nodes(&out), "Playlist Friday").2.center();
+            let selection = h.app.selection();
+            scheduled_drag(&mut h, from, via, to, schedule);
+            let library = h.app.catalog.as_ref().unwrap().library_snapshot().unwrap();
+            let LibraryNode::Folder { children, .. } = &library.roots[0] else {
+                panic!()
+            };
+            let LibraryNode::Playlist { members, .. } = &children[0] else {
+                panic!()
+            };
+            if empty {
+                assert_eq!(members.len(), 2, "empty press, schedule {schedule}");
+                assert_eq!(h.app.selection(), selection);
+                assert!(h.app.undo.is_none());
+            } else {
+                assert_eq!(members.len(), 3, "schedule {schedule}, {}", h.app.notice);
+                assert_eq!(
+                    library.tracks[*members.last().unwrap()].title,
+                    titles[1],
+                    "schedule {schedule}"
+                );
+                assert_eq!(
+                    h.app
+                        .selected
+                        .and_then(|id| h.app.row_of(id))
+                        .unwrap()
+                        .title,
+                    titles[1]
+                );
+            }
+            assert!(h.app.dragging_track.is_none());
+            drop(h);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+}
+
+#[test]
 fn tidy_heading_matches_library_left_edge() {
     let (root, db) = fixture("tidy-heading");
     let mut h = Shell::new(&db, 1440.0);
