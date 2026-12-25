@@ -1,5 +1,14 @@
 # Tidy playlists (v37)
 
+Status: built by GPT-6.1 Sol, independently reviewed and approved by GPT-6.1 Terra
+at `44770a367ae571131e792c876fb5012780e4707c` (task `t_bca69ce9`). No library format change.
+
+| Before (v36) | After (v37) |
+|---|---|
+| ![v36 playlist menu](before.png) | ![v37 menu, new folder, moved playlist](after.png) |
+
+Synthetic demo library, release builds.
+
 ## What the library UI does
 
 - Right-click a playlist: **Open**, **Rename…**, **Duplicate**, **Move to…**, **Delete**.
@@ -88,7 +97,17 @@ selection. Both lists use the primary press event position (not the final pointe
 position) to capture their drag source. Widget gestures cover separate frames,
 batched press/moves, and a complete press/moves/release in one frame, including
 empty-space presses moving over rows; the song source and selection agree.
-The Tier 1 gate passes; the full gate runs on the final commit, with its process
-and result recorded on task `t_bca69ce9`. Independent review remains required.
-GUI captures are reserved for the lead. Rekordbox application import, hardware,
+Approved code: `cargo xtask ci-full` exit 0, run by the reviewer: ci=ok test=ok
+ui-test=ok deny=ok [all pass]; UI 565 passed, 4 ignored. The builder's parallel run
+on the same commit failed one v36 test, which assumed fewer than 250 ms between two
+frames; only that test was corrected afterwards (no app change).
+
+App check by the lead (Bot Screen, machine load about 32): 6 of 6 playlist drags and
+7 of 7 song drags took the pressed row, from slow moves down to no pause and 1 ms
+steps; every undo was exact. Duplicate, new folder, delete and restore of a full
+folder were checked on earlier commits of this branch. Rename with another playlist
+open and the keyboard menu are covered by widget tests only.
+
+Known limit: a row cannot be dragged behind an open last folder; use **Move to…**.
+Rekordbox application import, hardware,
 other platforms, real-library and scale qualification are NOT RUN here.

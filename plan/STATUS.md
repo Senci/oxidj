@@ -1,14 +1,14 @@
 # Project Status
 
-## Tidy playlists (v37) — implementation ready for review
+## Tidy playlists (v37) — independently approved
 
 Task `t_bca69ce9`, branch `feature/tidy-playlists-v37`: guarded tree edits and
 exact single-slot undo, sidebar playlist/folder menus, keyboard shortcuts,
 drag-into-folder and insertion-edge ordering, confirmation and identity-based
 fold/open state. No schema/dependency change; non-tree catalog data is untouched.
 Nine library and fifteen production-widget regressions cover stale/rollback, restart,
-write-pause and XML export after move/delete. Tier 1 gate passed; final exact-head
-full gate and independent review are recorded on the card. Initial broad UI run
+write-pause and XML export after move/delete. Approved at `44770a3`, reviewer's
+full gate passed. Initial broad UI run
 exposed input/hit-target/error-message regressions; each is fixed and focused
 revalidation passes. Lead app-check rework aligns the heading, names notices,
 indents insertion lines and inserts first inside open folders; same-position drops
@@ -16,7 +16,6 @@ preserve notices/Undo with zero SQL updates, including sparse stored orders.
 Review rework keeps another playlist and its selection open on rename cancel/confirm;
 a shared press-origin drag helper makes batched and separate-frame gestures choose
 the same sidebar/song source, and empty-space presses never acquire a row.
-Not installed or published; lead owns GUI captures.
 [Rules and limits](../docs/milestones/v37-tidy-playlists/README.md).
 
 ## Matching songs (v36) — independently approved
