@@ -328,7 +328,7 @@ fn add_selected_computed_grids(
                         return Err(fail("stored computed grid is invalid"));
                     };
                     let correction = catalog
-                        .grid_correction(stored.track_id, stored.source_sha256)
+                        .grid_correction_for_library_location(&track.location, stored.source_sha256)
                         .map_err(|e| LibraryWorkflowError(e.to_string()))?;
                     let (anchor, number) = fit.map_or((f64::from(first), 1), |fit| {
                         fit.start_beat(f64::from(first), correction)
@@ -2416,8 +2416,9 @@ mod tests {
         };
         let mut analysed = |name: &str, bpm: f64, confidence: f32| {
             let op = format!("op-{name}");
+            let digest = if name == "N.wav" { [2; 32] } else { [1; 32] };
             let id = catalog
-                .insert_track(&op, &format!("/m/Contents/{name}"), [1; 32], 1)
+                .insert_track(&op, &format!("/m/Contents/{name}"), digest, 1)
                 .unwrap()
                 .id;
             if bpm > 0.0 {

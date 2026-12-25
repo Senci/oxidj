@@ -486,14 +486,35 @@ impl Catalog {
         Ok(match self.local_track_for_library_location(location)? {
             LocalMatch::Found(id) => match self.computed_beat_grid(id)? {
                 Some(stored) => LibraryComputedGrid::Found(stored),
-                None if self.own_track_for_location(location)?.is_some() => {
-                    LibraryComputedGrid::NotAnalyzed
+                None => {
+                    let suffix = if self.own_track_for_location(location)?.is_some() {
+                        LibraryComputedGrid::NotAnalyzed
+                    } else {
+                        self.same_identity_suffix_grid(location, id)?
+                    };
+                    match suffix {
+                        LibraryComputedGrid::NotAnalyzed => self
+                            .song_computed_beat_grid(id)?
+                            .map_or(LibraryComputedGrid::NotAnalyzed, LibraryComputedGrid::Found),
+                        other => other,
+                    }
                 }
-                None => self.same_identity_suffix_grid(location, id)?,
             },
             LocalMatch::NoMatch => LibraryComputedGrid::NoMatch,
             LocalMatch::Ambiguous => LibraryComputedGrid::Ambiguous,
         })
+    }
+
+    /// Resolve the correction using the matched copy, not a peer supplying its grid.
+    pub fn grid_correction_for_library_location(
+        &self,
+        location: &str,
+        source: [u8; 32],
+    ) -> Result<Option<f64>, CatalogError> {
+        match self.local_track_for_library_location(location)? {
+            LocalMatch::Found(id) => self.grid_correction(id, source),
+            LocalMatch::NoMatch | LocalMatch::Ambiguous => Ok(None),
+        }
     }
 
     // Export-only: do not change catalog identity or audio resolution.
@@ -896,7 +917,10 @@ mod tests {
         use crate::{LibrarySnapshot, LibraryTrack};
         let path = db();
         let mut catalog = Catalog::open(&path).unwrap();
-        let mut local = |op: &str, p: &str| catalog.insert_track(op, p, [7; 32], 10).unwrap().id;
+        let mut local = |op: &str, p: &str| {
+            let digest = if op == "2" { [8; 32] } else { [7; 32] };
+            catalog.insert_track(op, p, digest, 10).unwrap().id
+        };
         let song = local("1", "/m/Contents/Art/a b.wav");
         let plain = local("2", "/m/Contents/Art/plain.wav");
         local("3", "/x/Contents/Twin/t.wav");
@@ -1629,6 +1653,44 @@ mod tests {
             .unwrap();
         assert!(c.reset_grid_correction(d.id, [7; 32]).unwrap());
         assert_eq!(c.grid_correction(b.id, [7; 32]).unwrap(), None);
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn export_grid_for_unanalysed_exact_copy_matches_song_grid() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c
+            .insert_track("export-a", "/other/a.wav", [7; 32], 10)
+            .unwrap();
+        let b = c
+            .insert_track("export-b", "/mount/b.wav", [7; 32], 10)
+            .unwrap();
+        let grid = grid(120.0);
+        c.store_computed_beat_grid(a.id, [7; 32], BASIS, &grid)
+            .unwrap();
+        let shown = c.song_computed_beat_grid(b.id).unwrap().unwrap().grid;
+        assert!(
+            matches!(c.computed_beat_grid_for_library_location("file://localhost/mount/b.wav").unwrap(), LibraryComputedGrid::Found(g) if g.grid == shown)
+        );
+        c.connection
+            .execute(
+                "INSERT INTO track_grid_corrections VALUES(?1,?2,100)",
+                rusqlite::params![track_key(a.id).unwrap(), [7_u8; 32].as_slice()],
+            )
+            .unwrap();
+        c.connection
+            .execute(
+                "INSERT INTO track_grid_corrections VALUES(?1,?2,200)",
+                rusqlite::params![track_key(b.id).unwrap(), [7_u8; 32].as_slice()],
+            )
+            .unwrap();
+        assert_eq!(
+            c.grid_correction_for_library_location("file://localhost/mount/b.wav", [7; 32])
+                .unwrap(),
+            Some(200.0)
+        );
         drop(c);
         let _ = std::fs::remove_file(path);
     }
