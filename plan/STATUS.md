@@ -1,12 +1,12 @@
 # Project Status
 
-## One row per song (v33) — in progress
+## One row per song (v33) — ready for review
 
 Task `t_80d40577` groups identical catalog copies without deleting records or
-changing the format; preparation and conflict handling are being verified.
-Focused synthetic tests and Tier 1 gates have passed incrementally. Remaining:
-selection/action and export acceptance, complete widget coverage, final ci-full
-and independent review. [Rules and limits](../docs/milestones/v33-one-row-per-song/README.md).
+changing the format. Focused synthetic tests and Tier 1 gates have passed
+incrementally; final ci-full and independent review are pending. The 4,000-song
+frame test does not instrument SQLite queries.
+[Rules and limits](../docs/milestones/v33-one-row-per-song/README.md).
 
 ## Edited file tags (v32) — independently approved
 

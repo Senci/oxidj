@@ -1,4 +1,4 @@
-# One row per song (v33) — in progress
+# One row per song (v33) — ready for review
 
 The library groups catalog references by **both** SHA-256 and byte length on reload. It does not delete references or change the catalog format. A group is available if any copy is available. Imported playlists retain their entries, order and counts, even when entries point to identical audio. Rekordbox metadata takes precedence over file tags and filenames. Details shows the locations and their availability for groups with multiple copies.
 
@@ -16,4 +16,4 @@ A qualifying v32 tag edit changes that copy's digest and makes it leave the iden
 
 ## Verification and limits
 
-This milestone is **not yet complete**. Synthetic focused widget and catalog tests have been run incrementally; the final `cargo xtask ci-full`, remaining acceptance checks and independent review are pending. Captures are lead-owned. No real library was accessed by this implementation run.
+Synthetic widget and catalog checks cover grouped selection, playlist Add/Undo, missing-copy analysis, remount selection, and conflicting cues across restart. A 4,000-song synthetic fixture with three copies per song verifies grouped row counts and stable row/group storage across a frame; it does not instrument SQLite queries. Final `cargo xtask ci-full` and independent review are pending. Captures are lead-owned. No real library was accessed by this implementation run.
