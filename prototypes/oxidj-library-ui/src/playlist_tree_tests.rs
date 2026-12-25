@@ -126,6 +126,23 @@ fn scheduled_drag(h: &mut Shell, from: Pos2, via: Pos2, to: Pos2, schedule: usiz
         button(to, false),
     ];
     match schedule {
+        3 => {
+            h.frame(events[..2].to_vec(), Default::default());
+            let mut input = egui::RawInput {
+                screen_rect: Some(h.screen),
+                time: Some(h.ctx.input(|i| i.time) + 1.0),
+                ..Default::default()
+            };
+            h.app.deck_input_hook(&h.ctx, &mut input);
+            crate::test_frame(&h.ctx, input, |ui| h.app.ui(ui));
+            assert!(
+                h.app.dragging_track.is_none(),
+                "stationary song must not drag"
+            );
+            assert!(!h.app.row_drag.gesture, "stationary rows must not drag");
+            h.frame(events[2..4].to_vec(), Default::default());
+            h.frame(events[4..].to_vec(), Default::default());
+        }
         0 => {
             for event in events {
                 h.frame(vec![event], Default::default());
@@ -144,7 +161,7 @@ fn scheduled_drag(h: &mut Shell, from: Pos2, via: Pos2, to: Pos2, schedule: usiz
 
 #[test]
 fn press_origin_sidebar_drag_is_independent_of_event_batching() {
-    for schedule in 0..3 {
+    for schedule in 0..4 {
         for empty in [false, true] {
             let (root, db) = fixture("press-origin-sidebar");
             let mut h = Shell::new(&db, 1440.0);
@@ -197,7 +214,7 @@ fn press_origin_sidebar_drag_is_independent_of_event_batching() {
 
 #[test]
 fn press_origin_song_drag_and_selection_are_independent_of_event_batching() {
-    for schedule in 0..3 {
+    for schedule in 0..4 {
         for empty in [false, true] {
             let (root, db) = fixture("press-origin-song");
             let mut h = Shell::new(&db, 1440.0);

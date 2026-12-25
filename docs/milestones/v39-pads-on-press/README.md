@@ -1,28 +1,82 @@
-# v39 — press-time deck controls
+# v39 — reliable clicks and press-time deck controls
 
 Task `t_72c3ddb7`, branch `feature/pads-on-press-v39`, base `43135b1` (v38).
-No dependency or library format change.
+No dependency or library format change. Independent review remains required;
+the lead's desktop check below is separate from the widget-test evidence.
 
-## Stage 1 — investigate lost clicks
+## Stage 1 — cause investigation
 
-Production application widgets are exercised through the raw-input hook and
-`LibraryApp::ui`, using the real audio engine with a manual sink. The new
-`deck_tests::press_activation` characterization tests pass on unchanged
-production code (CHARACTERIZATION_GREEN_NOT_TDD):
+Commit `03ab97b` added production-widget characterization through the raw-input
+hook and `LibraryApp::ui`, using the real engine with a manual audio sink.
+Both decks retained their IDs across 100/400/3000 ms stationary hover, split
+press/release, a 600 ms held repaint crossing the tooltip deadline, and focus
+arrival. Row/Load/Play also survived. Those two tests passed on unchanged code
+(CHARACTERIZATION_GREEN_NOT_TDD). They did **not** reproduce the reported losses.
 
-- Both decks: split press/release, stationary hover of 100/400/3000 ms,
-  a 600 ms held repaint crossing the tooltip deadline, and focus arrival.
-- The accessible pad ID stays the same through hover and held repaint.
-- Row selection, Load and Play also work across stationary held frames;
-  Load and Play keep their IDs.
+The lead then reproduced the cause in the real Bot Screen app at `43135b1`:
+egui 0.37 limits a click to `InputOptions::max_click_duration` (default 0.8 s).
+It measures UI-frame times, not native event timestamps. A 250 ms native hold
+can therefore look like 0.98–1.10 s across a slow frame and be discarded.
+Instrumented runs lost exactly the over-limit clicks (2, 1, 1 of 8); setting
+the limit to infinity retained all 16 of 16 in two runs. IDs remained stable;
+tooltips and focus were not the demonstrated cause. This is lead-reported
+Bot Screen evidence, not an owner-desktop measurement.
 
-The reported Bot Screen/XTest losses are **not reproduced** here. egui 0.37
-`interaction.rs:118–123` drops `potential_click_id` when the ID disappears,
-but no such disappearance was observed in these sequences. Tooltip timing
-and test-tool effects remain hypotheses, not established causes. No
-speculative global button/row workaround is included.
+## Stage 2 — shared fix and press-time actions
 
-Stage 1 focused tests: 2 passed (exit 0). Tier-one gate: all pass.
-The press-time implementation and independent/app acceptance follow in stage 2.
-The lead's Bot Screen table (at least 48 presses, zero lost) remains NOT RUN
-for this change; synthetic widget tests are not desktop/input-backend proof.
+One shared context configuration, called by native startup and the test shell,
+sets `max_click_duration = f64::INFINITY`. All ordinary release-click buttons
+and rows share it, not just pads. A regression with a 1 s stationary held
+repaint failed before this change (`slow Load click lost`, None vs Some(2),
+exit 101), then passed after it, including both decks' row/Load/pad/Play paths
+and an export-dialog Cancel button.
+
+Pads, Play, loop IN, OUT/exit, half and double use primary-press activation.
+Release/repaint does not repeat the action. egui owns the hit target; raw press
+position rejects a gesture begun outside even if movement/release is batched.
+Pad IDs use deck and slot, not the changing empty/set/loop accessible label,
+so setting a pad preserves keyboard focus and accessibility identity.
+
+Shift clears on press using the press event modifiers, not the final frame state.
+The review regression first failed (exit 101), then passed with both decks, cue/loop
+pads, paused/playing and split/batched release while final frame Shift is empty.
+All 12 press-activation tests pass (exit 0). Keyboard/accessibility activation
+continues to use frame modifiers. Right-click menus, CUE's hold/release preview, deck
+keyboard shortcuts, focused Enter/Space and accessibility Click remain intact.
+Disabled controls and imported/read-only pad values retain their guards.
+Tooltips remain available. No timing promise is made while the UI thread is
+blocked: press-time means the frame that receives the press, not release.
+The slow frame's performance cause is outside this increment.
+
+### Drag and touch consequences
+
+Movement beyond `max_click_dist` still initiates a drag after a 1 s hold;
+time alone no longer turns a stationary click-and-drag row into a drag.
+Production-widget regressions cover song/sidebar drag origin and destinations,
+both decks' volume sliders and waveform scrubs, and table-column resizing.
+A pure drag-only control can still acquire the pointer immediately, as before.
+
+**Touch limitation:** egui uses this same duration for its synthesized touch
+long-press context menu. With infinity that gesture no longer opens a menu.
+Mouse right-click and keyboard context menus remain available. Preserving a
+separate touch timer would need additional gesture handling; it is not added
+speculatively here. No touchscreen/hardware qualification is claimed.
+
+## Verification
+
+- PASS: initial nine press-activation regressions, exit 0; delayed slider/scrub/
+  resize regression, exit 0; two expanded song/sidebar drag regressions, exit 0.
+- Coverage includes both decks, paused/playing, batched and split frames for
+  transport and cue/loop-pad actions, Shift clear, alternate activation, stable
+  identity, outside-origin gestures, disabled/read-only controls, menus and CUE.
+- Final broad suite and repository gate results are recorded in the handoff.
+- Lead-reported native app check at `42fad40`: release build, synthetic library,
+  Bot Screen, load 70–92. Both decks: 16/16 pads at 250 ms paused, 16/16 at
+  1 s paused, 16/16 at 1 s playing: **48/48 registered, each once**. A 1 s
+  Play press also started deck B. v38 comparison retained 1/8 at 1 s on paused
+  deck B (its Play press was lost too). An extra round interrupted by the
+  Bot Screen stopping is void. This is not a reviewer verdict.
+- PASS: standalone full UI suite, 585 passed, 0 failed, 4 ignored, exit 0.
+- NOT RUN: owner desktop, touchscreen, other platforms and physical-device
+  latency qualification. The lead did not manually exercise Shift/menu/focus/
+  delayed-drag paths; their widget-test coverage is not native backend proof.

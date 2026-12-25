@@ -3,9 +3,18 @@
 ## Press-time controls (v39) — implementation in progress
 
 Task `t_72c3ddb7`, branch `feature/pads-on-press-v39`, base `43135b1`.
-Stage 1: two production-widget characterization tests pass; reported Bot Screen
-click losses not reproduced. No speculative shared-button patch. Press-time
-activation, independent review and the lead's >=48-press app table remain.
+Stage 1 characterization stayed below egui's 0.8 s click-duration limit. The
+lead then proved slow UI frames can exceed it and discard native clicks. A 1 s
+production-widget regression failed on Load before the shared context fix,
+then passed. Pads/Play/loop controls now act on primary press once; pad identity
+is stable across value changes. Delayed row/slider/scrub/resize drags pass.
+Touch long-press menus are unavailable with the unlimited duration; mouse and
+keyboard menus remain. Full UI suite: 585 passed, 4 ignored, exit 0. Lead
+reports 48/48 native simulated-mouse pad presses registered once at `42fad40`
+(release build, synthetic library, both decks, paused/playing, 250 ms/1 s holds).
+Review rework preserves press-event Shift after it is released before a frame;
+its regression failed before the fix, then all 12 press-activation tests passed.
+Independent re-review remains; corrected-candidate gate results are recorded in the handoff.
 [Evidence and limits](../docs/milestones/v39-pads-on-press/README.md).
 
 ## Saved loops (v38) — independently approved
