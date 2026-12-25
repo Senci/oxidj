@@ -3,6 +3,10 @@
 //! adapter previews with library handlers; the library never sees adapter types.
 //! Reports carry aggregate counts and booleans only — never names, paths or IDs.
 
+#[path = "library_update.rs"]
+mod update;
+pub use update::{RekordboxUpdateReview, apply_library_from_pdb, review_library_from_pdb};
+
 use std::{
     collections::{HashMap, HashSet},
     path::Path,

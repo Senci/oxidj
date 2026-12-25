@@ -42,6 +42,35 @@ The UI's **More → Import Rekordbox PDB…** imports into an explicitly named *
 
 Do not open the UI on a catalog while an analysis job writes to it. `catalog create-library-playlist` (IDs from `catalog list-library-tracks`) and `export-library-xml --computed-grids` are described under the export section.
 
+## Update an existing library from Rekordbox
+
+**More → Update from Rekordbox…** reads `export.pdb` and its ANLZ files without
+writing to the stick. Review new/changed/missing songs, ambiguity and playlist
+counts, including imported Rekordbox cues that would disappear and songs affected.
+A missing cue or song warns **This may be an older Rekordbox export.** Then Confirm
+or Cancel. Missing songs stay; differing playlists keep the
+OxiDJ version unless you select **Use Rekordbox's version** for that playlist.
+Matched songs retain their identities and positions. Saved OxiDJ cues, grid
+corrections, analysis, keys, own folder tracks and catalog records are preserved.
+
+```sh
+oxidj-cli catalog update-library --pdb /media/USB/PIONEER/rekordbox/export.pdb --catalog library.sqlite
+oxidj-cli catalog update-library --pdb /media/USB/PIONEER/rekordbox/export.pdb --catalog library.sqlite --apply
+```
+
+Without `--apply`, only counts are printed. CLI keeps differing playlists.
+Before changing anything, OxiDJ verifies a safety copy next to the library:
+`library.before-rekordbox-update.sqlite`. Only its own verified predecessor may
+be replaced. Copy and receipt inherit the library’s private file mode. The copy
+is one read snapshot taken before the short write transaction: OxiDJ cues saved
+after that snapshot remain in the updated library but are not in the copy.
+Changed source/imported library state refuses the review; ordinary
+saved cues and analysis can continue without invalidating it. Repeating an
+unchanged source says **Nothing to update**, without a write or copy. The UI
+runs this in the background and refreshes like F5 without stopping decks.
+Same local non-removable destination admission as import applies.
+[Rules, synthetic evidence and restore instructions](docs/milestones/v35-update-from-rekordbox/README.md).
+
 ## Keys (library UI)
 
 `Ctrl+,` Settings · `Ctrl+B` / `Ctrl+I` / `Ctrl+D` navigation / details / deck area · `A` / `B` load the selected track to deck A / B · `Space` play/pause (active deck) · `Q` / `P` cue deck A / B · `1`–`8` hot cues · `Tab` switch active deck. Every deck-area section (detail waveform, overviews, control strip, mixer) collapses with its small icon; the mixer is hidden by default and bypassed bit-exactly while hidden. The Omarchy launcher entry is a user-side setup: `~/.config/omarchy/extensions/omarchy-menu.jsonc`, key `oxidj`, action `uwsm-app -- oxidj-library`.

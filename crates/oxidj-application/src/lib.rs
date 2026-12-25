@@ -22,6 +22,7 @@ pub use library_import::{
     location_uri, onelibrary_cross_check, remove_library_playlist_member, rename_library_playlist,
     reorder_library_playlist_members,
 };
+pub use library_import::{RekordboxUpdateReview, apply_library_from_pdb, review_library_from_pdb};
 /// Tempo analyser onset resolution, used when interpreting computed beat times.
 pub use oxidj_analysis::tempo::ONSETS_PER_SECOND;
 /// The neutral peak model, re-exported so UI adapters need no direct core edge.

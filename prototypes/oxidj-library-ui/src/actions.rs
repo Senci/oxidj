@@ -210,6 +210,10 @@ impl LibraryApp {
         }
         ui.separator();
         group(ui, "Rekordbox");
+        if item(ui, true, "Update from Rekordbox…", "") {
+            self.dialog_error = None;
+            self.rekordbox_update.open = true;
+        }
         if item(ui, true, "Import Rekordbox PDB…", "") {
             self.dialog_error = None;
             self.pdb_import_open = true;

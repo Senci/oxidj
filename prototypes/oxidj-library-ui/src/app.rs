@@ -68,6 +68,7 @@ pub(crate) struct LibraryApp {
     pub(crate) secondary_hex: String,
     pub(crate) accent_error: Option<String>,
     pub(crate) xml_path: String,
+    pub(crate) rekordbox_update: crate::library_update_ui::UpdateUi,
     pub(crate) pdb_import_open: bool,
     pub(crate) pdb_source_path: String,
     pub(crate) pdb_destination_path: String,
@@ -363,6 +364,7 @@ impl LibraryApp {
             pdb_import_open: false,
             pdb_source_path: String::new(),
             pdb_destination_path: String::new(),
+            rekordbox_update: Default::default(),
             pdb_pending: None,
             pdb_job: None,
             #[cfg(test)]
@@ -808,18 +810,28 @@ impl LibraryApp {
             self.load_deck(deck, id.as_u64());
             return;
         }
+        if let Some(reason) = self.rekordbox_update.write_pause() {
+            if let Some(id) = self.rows.imported.get(member).and_then(|r| r.id) {
+                self.load_deck_with_position(deck, id, Some(member));
+            } else {
+                self.notice = reason.into();
+            }
+            return;
+        }
         let result = (|| {
             let imported = self.imported_navigation.as_ref().map_err(Clone::clone)?;
             let imported = imported
                 .tracks
                 .get(member)
                 .ok_or_else(|| "playlist member is unavailable".to_owned())?;
-            let id = self
-                .catalog
-                .as_mut()
-                .map_err(|e| e.clone())?
-                .reference_id_for_library_location(&imported.location)
-                .map_err(|e| e.to_string())?
+            let catalog = self.catalog.as_mut().map_err(|e| e.clone())?;
+            let id = catalog.reference_id_for_library_location(&imported.location)
+                .map_err(|e| {
+                    if matches!(e, oxidj_library::CatalogError::UnavailableLibraryAudio)
+                        && catalog.has_audio_reference_for_library_location(&imported.location).is_ok_and(|added| !added) {
+                        "Its audio file has not been added yet. Add the folder it is in to analyze and play it.".into()
+                    } else { e.to_string() }
+                })?
                 .ok_or_else(|| "playlist audio is unavailable".to_owned())?;
             self.reload();
             self.tracks

@@ -3183,7 +3183,11 @@ impl LibraryApp {
             }
             layout.pads[d] = (!deck.grid_open).then_some(grid.pads);
             // GRID shows the grid corrections in place of this deck's pads.
-            let reason = crate::grid_edit::disabled_reason(deck.track.as_ref()).map(str::to_owned);
+            let reason = self
+                .rekordbox_update
+                .write_pause()
+                .or_else(|| crate::grid_edit::disabled_reason(deck.track.as_ref()))
+                .map(str::to_owned);
             if deck.grid_open {
                 let mut buttons = [Rect::NOTHING; 5];
                 for (i, (icon, label, tip)) in [

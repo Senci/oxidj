@@ -18,6 +18,7 @@ mod imports;
 #[cfg(test)]
 mod keyboard_tests;
 mod library_rows;
+mod library_update_ui;
 mod mixer_view;
 mod native_session;
 mod overview_scale;

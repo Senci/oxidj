@@ -29,7 +29,9 @@ mod browse;
 mod edited_tags;
 mod imported_library;
 mod key_store;
+mod library_update;
 pub use edited_tags::usable_same_waveform;
+pub use library_update::{LibraryUpdateCounts, LibraryUpdateReview};
 pub mod pcm;
 mod tempo_store;
 mod waveform_store;
@@ -258,6 +260,12 @@ impl fmt::Display for CatalogError {
         match self {
             Self::Sqlite(error) => write!(f, "catalog database error: {error}"),
             Self::Migration(error) => write!(f, "catalog migration error: {error}"),
+            Self::UnsupportedSchema(version) if *version < SCHEMA_VERSION => {
+                write!(
+                    f,
+                    "catalog schema version {version} is older; open it in OxiDJ once to upgrade it"
+                )
+            }
             Self::UnsupportedSchema(version) => {
                 write!(
                     f,
@@ -982,6 +990,18 @@ impl Catalog {
             tracks.push(row?);
         }
         Ok(tracks)
+    }
+
+    /// Whether a location matches previously added audio, even if now missing
+    /// or ambiguous. Read-only; never materialize an audio reference here.
+    pub fn has_audio_reference_for_library_location(
+        &self,
+        location: &str,
+    ) -> Result<bool, CatalogError> {
+        Ok(!matches!(
+            self.local_track_for_library_location(location)?,
+            tempo_store::LocalMatch::NoMatch
+        ))
     }
 
     /// Audio-reference record (`tracks.id`) for an imported-library location.

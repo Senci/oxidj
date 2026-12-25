@@ -58,6 +58,9 @@ impl LibraryApp {
     }
 
     fn save_deck_grid(&mut self, deck: usize, action: usize) -> Result<(), String> {
+        if let Some(reason) = self.rekordbox_update.write_pause() {
+            return Err(reason.into());
+        }
         let d = &self.decks.decks[deck];
         if let Some(reason) = disabled_reason(d.track.as_ref()) {
             return Err(reason.into());

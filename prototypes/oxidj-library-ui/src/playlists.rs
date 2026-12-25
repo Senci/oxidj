@@ -202,6 +202,9 @@ impl LibraryApp {
     }
 
     fn catalog_file(&mut self) -> Result<&mut Catalog, String> {
+        if let Some(reason) = self.rekordbox_update.write_pause() {
+            return Err(reason.into());
+        }
         if !self.db_path.is_file() {
             return Err("the catalog is no longer available".to_owned());
         }
@@ -498,6 +501,10 @@ impl LibraryApp {
 
     /// Ctrl+Z and the Undo button.
     pub(crate) fn undo_playlist_edit(&mut self) {
+        if let Some(reason) = self.rekordbox_update.write_pause() {
+            self.notice = reason.into();
+            return;
+        }
         let Some(undo) = self.undo.take() else {
             return;
         };

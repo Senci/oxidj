@@ -145,6 +145,7 @@ impl From<&str> for SourceFailure {
     }
 }
 
+#[derive(Clone)]
 enum Request {
     Fence(Sender<()>),
     Analysis(Key, Sender<Result<(), String>>),
@@ -222,7 +223,15 @@ impl AnalysisSources {
     }
 }
 
+pub(crate) struct UpdateWritesGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl Drop for UpdateWritesGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 struct Worker {
+    closing: std::sync::Arc<std::sync::atomic::AtomicBool>,
     tx: Option<std::sync::Arc<Sender<Request>>>,
     rx: Receiver<Reply>,
     join: Option<std::thread::JoinHandle<()>>,
@@ -231,6 +240,7 @@ struct Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         // Close the queue, then finish accepted mutations on application exit.
+        self.closing.store(true, Ordering::Release);
         self.tx.take();
         if let Some(join) = self.join.take() {
             let _ = join.join();
@@ -249,6 +259,7 @@ struct UndoClear {
 
 #[derive(Default)]
 pub(crate) struct SavedCues {
+    update_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     worker: Option<Worker>,
     #[cfg(test)]
     test_replies: std::collections::VecDeque<Reply>,
@@ -433,6 +444,11 @@ fn execute(
 }
 
 impl SavedCues {
+    pub(crate) fn begin_update(&self) -> UpdateWritesGuard {
+        self.update_active.store(true, Ordering::Release);
+        UpdateWritesGuard(self.update_active.clone())
+    }
+
     #[cfg(test)]
     pub(crate) fn disconnect_for_test(&mut self) {
         self.worker.as_mut().unwrap().tx.take();
@@ -510,6 +526,9 @@ impl SavedCues {
             #[cfg(test)]
             let batch_gate = self.batch_gate.clone();
             let readonly = self.readonly;
+            let update_active = self.update_active.clone();
+            let closing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let worker_closing = closing.clone();
             #[cfg(test)]
             let source_checks = self.source_checks.clone();
             let join = std::thread::Builder::new()
@@ -732,8 +751,31 @@ impl SavedCues {
                             continue;
                         }
                         // Keep draining accepted writes even if the UI has closed.
-                        let _ =
-                            replies.send(execute(request, &mut rejected, &mut owners, readonly));
+                        // Retain the front request, including conditional ownership,
+                        // until a Rekordbox writer releases the lock. Never publish
+                        // a transient busy error or let a later clear overtake it.
+                        let mut grace = std::time::Instant::now();
+                        let mut closing_at = None;
+                        let reply = loop {
+                            let reply = execute(request.clone(), &mut rejected, &mut owners, readonly);
+                            let busy = match &reply {
+                                Reply::Changed(_, _, _, Err(e)) | Reply::Conditional(_, _, _, Err(e)) =>
+                                    e == "catalog database error: database is locked" || e == "catalog database error: database table is locked",
+                                _ => false,
+                            };
+                            if !busy { break reply; }
+                            let now = std::time::Instant::now();
+                            if update_active.load(Ordering::Acquire) { grace = now; }
+                            if worker_closing.load(Ordering::Acquire) {
+                                closing_at.get_or_insert(now);
+                            }
+                            if grace.elapsed() >= std::time::Duration::from_secs(5)
+                                || closing_at.is_some_and(|t: std::time::Instant| t.elapsed() >= std::time::Duration::from_secs(120)) {
+                                break reply;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(25));
+                        };
+                        let _ = replies.send(reply);
                         if batch_item {
                             batch
                                 .as_ref()
@@ -746,6 +788,7 @@ impl SavedCues {
                 })
                 .map_err(|e| e.to_string())?;
             self.worker = Some(Worker {
+                closing,
                 tx: Some(std::sync::Arc::new(tx)),
                 rx,
                 join: Some(join),
@@ -1326,5 +1369,176 @@ impl LibraryApp {
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
+    }
+}
+#[cfg(test)]
+mod update_lock_tests {
+    use super::*;
+
+    #[test]
+    fn update_scale_1331_changed_children_through_real_cue_worker() {
+        use oxidj_library::{LibraryBeat, LibrarySnapshot, LibraryTrack, VendorWaveform};
+        let root = std::env::temp_dir().join(format!("oxidj-app-cue-scale-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db_path = root.join("library.sqlite");
+        let mut catalog = Catalog::open(&db_path).unwrap();
+        let mut source = LibrarySnapshot {
+            tracks: (0..1331)
+                .map(|i| LibraryTrack {
+                    title: "before".into(),
+                    location: format!("/Contents/{i}.mp3"),
+                    beat_grid: (0..1000)
+                        .map(|j| LibraryBeat {
+                            time_ms: j * 500,
+                            tempo_hundredths_bpm: 12000,
+                            beat_in_bar: (j % 4 + 1) as u8,
+                        })
+                        .collect(),
+                    vendor_waveforms: vec![VendorWaveform::RekordboxDetail(vec![[5, 1]; 1000])],
+                    ..Default::default()
+                })
+                .collect(),
+            roots: vec![],
+        };
+        catalog.import_library(&source).unwrap();
+        let audio = root.join("own.wav");
+        std::fs::write(&audio, b"synthetic own audio").unwrap();
+        let sha = oxidj_library::file_sha256(&audio).unwrap();
+        let id = catalog
+            .insert_track("seed", &audio.display().to_string(), sha.0, sha.1)
+            .unwrap()
+            .id;
+        for t in &mut source.tracks {
+            t.title = "after".into();
+            for beat in &mut t.beat_grid {
+                beat.time_ms += 1;
+            }
+            t.vendor_waveforms = vec![VendorWaveform::RekordboxDetail(vec![[6, 2]; 1000])];
+        }
+        let review = catalog.review_library_update(&source).unwrap();
+        let cues = SavedCues::new(false);
+        let active = cues.begin_update();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = stop.clone();
+        let key = Key {
+            db: db_path.clone(),
+            id: id.as_u64(),
+            source: sha.0,
+            path: audio,
+        };
+        let writer = std::thread::spawn(move || {
+            let mut cues = cues;
+            let mut count = 0;
+            while !done.load(Ordering::Acquire) {
+                cues.send(Request::Change(
+                    key.clone(),
+                    count as usize % 8,
+                    Some(count * 100),
+                    u64::from(count),
+                ))
+                .unwrap();
+                count += 1;
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            let (tx, rx) = mpsc::channel();
+            cues.send(Request::Fence(tx)).unwrap();
+            rx.recv_timeout(std::time::Duration::from_secs(120))
+                .unwrap();
+            for _ in 0..count {
+                match cues.worker.as_ref().unwrap().rx.recv().unwrap() {
+                    Reply::Changed(_, _, _, Ok(())) => {}
+                    Reply::Changed(_, _, _, Err(e)) => panic!("real cue worker save failed: {e}"),
+                    _ => panic!("unexpected reply"),
+                }
+            }
+            count
+        });
+        let mut locked = None;
+        catalog
+            .apply_library_update_checked(
+                &review,
+                &[],
+                || Catalog::backup_for_library_update(&db_path, &root.join("copy.sqlite"), &review),
+                || {
+                    locked = Some(std::time::Instant::now());
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let lock_elapsed = locked.unwrap().elapsed();
+        drop(active);
+        stop.store(true, Ordering::Release);
+        let count = writer.join().unwrap();
+        assert!(count > 5);
+        let reopened = Catalog::open_read_only(&db_path).unwrap();
+        for i in count.saturating_sub(8)..count {
+            assert_eq!(
+                reopened.hot_cue(id, sha.0, (i % 8 + 1) as u8).unwrap(),
+                Some(i * 100)
+            );
+        }
+        assert_eq!(reopened.library_snapshot().unwrap(), source);
+        eprintln!(
+            "1331 changed beats/waveforms, real cue FIFO at 200ms: {count} saved, 0 failed; reopened verified; mutation lock {lock_elapsed:?}"
+        );
+        drop(reopened);
+        drop(catalog);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn update_lock_retries_fifo_and_shutdown_flushes_accepted_cues() {
+        let root =
+            std::env::temp_dir().join(format!("oxidj-cue-update-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = root.join("library.sqlite");
+        let audio = root.join("track.wav");
+        std::fs::write(&audio, b"synthetic source").unwrap();
+        let mut catalog = Catalog::open(&db).unwrap();
+        let source = oxidj_library::file_sha256(&audio).unwrap();
+        let id = catalog
+            .insert_track("seed", &audio.display().to_string(), source.0, source.1)
+            .unwrap()
+            .id;
+        let key = Key {
+            db: db.clone(),
+            id: id.as_u64(),
+            source: source.0,
+            path: audio,
+        };
+        let mut cues = SavedCues::new(false);
+        let update = cues.begin_update();
+        let (fence, ready) = mpsc::channel();
+        cues.send(Request::Fence(fence)).unwrap();
+        ready.recv().unwrap();
+        let lock = rusqlite::Connection::open(&db).unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        cues.send(Request::Change(key.clone(), 6, Some(100), 0))
+            .unwrap();
+        cues.send(Request::Change(key.clone(), 7, None, 1)).unwrap();
+        cues.send(Request::Change(key, 7, Some(300), 2)).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(6));
+            lock.execute_batch("COMMIT").unwrap();
+            drop(update);
+        });
+        drop(cues); // immediate app exit must finish accepted FIFO writes
+        release.join().unwrap();
+        assert_eq!(
+            Catalog::open_read_only(&db)
+                .unwrap()
+                .hot_cue(id, source.0, 7)
+                .unwrap(),
+            Some(100)
+        );
+        assert_eq!(
+            Catalog::open_read_only(&db)
+                .unwrap()
+                .hot_cue(id, source.0, 8)
+                .unwrap(),
+            Some(300)
+        );
+        drop(catalog);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -1,5 +1,34 @@
 # Project Status
 
+## Update from Rekordbox (v35) — independently approved
+
+`feature/update-from-rekordbox-v35`, task `t_9acb3dd0`: library merge, CLI preview
+and apply, and background app review with per-playlist replacement choices.
+No deletion or schema change; imported identities/positions and all OxiDJ
+preparation are kept. Stale imported state/source refuses; ordinary cue/grid/key/
+analysis work does not invalidate review. Verified owned safety copy precedes
+the atomic transaction. Repeat source is a no-op.
+Lead-requested rework removes all update-path backup sleep loops and long write
+reservations; review now warns about imported cues that disappear and older
+exports. Copy/receipt retain private mode; dead owned stages are reclaimed.
+Rework writes only changed details/cues/beats and individual waveform kinds,
+staging values before the writer lock. All 1,331 changed titles in a 1.169 GB
+synthetic library: zero child writes, lock 1.218 s, apply including copy 11.330 s;
+50 concurrent raw cue saves succeed. All 1,331 songs with changed beats/waveforms
+(52.78 MB fixture) through the real app cue FIFO: release mutation lock 2.485 s,
+37 saves succeed; debug lock 6.774 s, 196 saves succeed despite the normal five-second
+SQLite timeout. FIFO retries during update and flushes accepted saves at shutdown
+(120 s closing ceiling). Grid/playlist writes pause with a reason, never waiting
+for the lock on the frame thread. Widgets prove locked pad→immediate close→restart,
+nonblocking frame, new-unlinked-only audio notice and never-added folder guidance.
+Focused library 19, application 8 and update widgets 5; final gates on the card.
+These are synthetic measurements, not full CLI latency, real-library proof or an SLA.
+Preparation saved after the copy snapshot stays in the library, not in the copy.
+Lead check on a private real-size copy, everything changed: apply 31.0 s, 92 cue saves,
+0 failed, longest wait 10.35 s on a busy machine, so the app's retry is required.
+Original real library, Rekordbox app, physical output, USB and other platforms NOT RUN.
+Approved at `abf0257`; not installed. [Rules and evidence](../docs/milestones/v35-update-from-rekordbox/README.md).
+
 ## Export saved hot cues (v34) — independently approved
 
 `feature/export-saved-cues-v34`, task `t_d181ec40`: CLI and app now always add
