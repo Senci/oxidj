@@ -77,6 +77,106 @@ fn bad() -> CatalogError {
     CatalogError::InvalidRecord("stored tempo grid is invalid")
 }
 
+// Resolve the whole cue set, not individual slots. Call inside the same immediate
+// transaction as a write so a concurrent editor cannot change the holder set.
+pub(crate) fn cue_holders(
+    conn: &rusqlite::Connection,
+    key: i64,
+    source: &[u8; 32],
+) -> Result<Vec<i64>, CatalogError> {
+    let mut statement = conn.prepare("SELECT t.id FROM tracks t WHERE t.sha256=?2 AND t.byte_length=(SELECT byte_length FROM tracks WHERE id=?1 AND sha256=?2) ORDER BY t.id")?;
+    let ids = statement
+        .query_map(rusqlite::params![key, source.as_slice()], |r| {
+            r.get::<_, i64>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut holders = Vec::new();
+    for id in &ids {
+        let mut stmt = conn.prepare("SELECT slot,position_ms FROM track_hot_cues WHERE track_id=?1 AND source_sha256=?2 ORDER BY slot")?;
+        let cues = stmt
+            .query_map(rusqlite::params![id, source.as_slice()], |r| {
+                Ok((r.get::<_, u8>(0)?, r.get::<_, u32>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if !cues.is_empty() {
+            holders.push((*id, cues));
+        }
+    }
+    if holders.is_empty() {
+        return Ok(vec![ids[0]]);
+    }
+    if holders.iter().all(|(_, cues)| *cues == holders[0].1) {
+        return Ok(holders.into_iter().map(|(id, _)| id).collect());
+    }
+    Ok(vec![
+        holders
+            .iter()
+            .find(|(id, _)| *id == key)
+            .unwrap_or(&holders[0])
+            .0,
+    ])
+}
+
+pub(crate) fn correction_holders(
+    conn: &rusqlite::Connection,
+    key: i64,
+    source: &[u8; 32],
+    for_write: bool,
+) -> Result<Vec<i64>, CatalogError> {
+    let mut stmt = conn.prepare("SELECT t.id,c.beat_one_ms FROM tracks t LEFT JOIN track_grid_corrections c ON c.track_id=t.id AND c.source_sha256=?2 WHERE t.sha256=?2 AND t.byte_length=(SELECT byte_length FROM tracks WHERE id=?1 AND sha256=?2) ORDER BY t.id")?;
+    let rows = stmt
+        .query_map(rusqlite::params![key, source.as_slice()], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<f64>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let holders: Vec<_> = rows
+        .iter()
+        .filter_map(|(id, v)| v.map(|value| (*id, value)))
+        .collect();
+    if holders.is_empty() {
+        if for_write {
+            let owner = conn.query_row("SELECT t.id FROM tracks t WHERE t.sha256=?2 AND t.byte_length=(SELECT byte_length FROM tracks WHERE id=?1 AND sha256=?2) AND NOT EXISTS(SELECT 1 FROM track_grid_corrections c WHERE c.track_id=t.id AND c.source_sha256<>?2) ORDER BY t.id LIMIT 1", rusqlite::params![key, source.as_slice()], |r| r.get(0)).optional()?;
+            return Ok(vec![owner.unwrap_or(key)]);
+        }
+        return Ok(rows.first().map(|r| vec![r.0]).unwrap_or_default());
+    }
+    if holders.iter().all(|(_, v)| *v == holders[0].1) {
+        return Ok(holders.iter().map(|(id, _)| *id).collect());
+    }
+    Ok(vec![
+        holders
+            .iter()
+            .find(|(id, _)| *id == key)
+            .unwrap_or(&holders[0])
+            .0,
+    ])
+}
+
+fn cue_write_holders(
+    conn: &rusqlite::Connection,
+    key: i64,
+    slot: u8,
+    source: &[u8; 32],
+) -> Result<Vec<i64>, CatalogError> {
+    let holders = cue_holders(conn, key, source)?;
+    let Some(&first) = holders.first() else {
+        return Ok(holders);
+    };
+    let has_cues: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM track_hot_cues WHERE track_id=?1 AND source_sha256=?2)",
+        rusqlite::params![first, source.as_slice()],
+        |r| r.get(0),
+    )?;
+    if has_cues {
+        return Ok(holders);
+    }
+    let owner = conn.query_row("SELECT t.id FROM tracks t WHERE t.sha256=?2 AND t.byte_length=(SELECT byte_length FROM tracks WHERE id=?1 AND sha256=?2) AND NOT EXISTS(SELECT 1 FROM track_hot_cues c WHERE c.track_id=t.id AND c.slot=?3 AND c.source_sha256<>?2) ORDER BY t.id LIMIT 1", rusqlite::params![key, source.as_slice(), slot], |r| r.get(0)).optional()?.unwrap_or(key);
+    Ok(vec![owner])
+}
+
 impl Catalog {
     /// Save a hot cue for a catalog source and slot (milliseconds).
     pub fn set_hot_cue(
@@ -101,7 +201,9 @@ impl Catalog {
         if !known {
             return Err(CatalogError::InvalidRecord("missing or stale track"));
         }
-        tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256", rusqlite::params![key, slot, position_ms, source.as_slice()])?;
+        for owner in cue_write_holders(&tx, key, slot, &source)? {
+            tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256", rusqlite::params![owner, slot, position_ms, source.as_slice()])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -130,12 +232,15 @@ impl Catalog {
         if !known {
             return Err(CatalogError::InvalidRecord("missing or stale track"));
         }
+        let holders = cue_write_holders(&tx, key, slot, &source)?;
         let existing = tx.query_row(
             "SELECT position_ms FROM track_hot_cues WHERE track_id=?1 AND slot=?2 AND source_sha256=?3",
-            rusqlite::params![key, slot, source.as_slice()], |r| r.get(0),
+            rusqlite::params![holders[0], slot, source.as_slice()], |r| r.get(0),
         ).optional()?;
         if existing.is_none() {
-            tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256", rusqlite::params![key, slot, position_ms, source.as_slice()])?;
+            for owner in holders {
+                tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256", rusqlite::params![owner, slot, position_ms, source.as_slice()])?;
+            }
         }
         tx.commit()?;
         Ok(existing)
@@ -147,9 +252,14 @@ impl Catalog {
         id: TrackId,
         source: [u8; 32],
     ) -> Result<[Option<u32>; 8], CatalogError> {
-        let mut stmt = self.connection.prepare("SELECT c.slot,c.position_ms FROM track_hot_cues c JOIN tracks t ON t.id=c.track_id WHERE c.track_id=?1 AND c.source_sha256=?2 AND t.sha256=?2")?;
-        let mut rows = stmt.query(rusqlite::params![track_key(id)?, source.as_slice()])?;
         let mut pads = [None; 8];
+        let tx = self.connection.unchecked_transaction()?;
+        let holders = cue_holders(&tx, track_key(id)?, &source)?;
+        let Some(owner) = holders.first() else {
+            return Ok(pads);
+        };
+        let mut stmt = tx.prepare("SELECT c.slot,c.position_ms FROM track_hot_cues c JOIN tracks t ON t.id=c.track_id WHERE c.track_id=?1 AND c.source_sha256=?2 AND t.sha256=?2")?;
+        let mut rows = stmt.query(rusqlite::params![owner, source.as_slice()])?;
         while let Some(row) = rows.next()? {
             let slot: u8 = row.get(0)?;
             if !(1..=8).contains(&slot) {
@@ -170,7 +280,7 @@ impl Catalog {
         if !(1..=8).contains(&slot) {
             return Err(CatalogError::InvalidRecord("invalid hot cue slot"));
         }
-        Ok(self.connection.query_row("SELECT c.position_ms FROM track_hot_cues c JOIN tracks t ON t.id=c.track_id WHERE c.track_id=?1 AND c.slot=?2 AND c.source_sha256=?3 AND t.sha256=?3", rusqlite::params![track_key(id)?, slot, source.as_slice()], |r| r.get(0)).optional()?)
+        Ok(self.hot_cues(id, source)?[usize::from(slot - 1)])
     }
     /// Remove only a cue belonging to the current source identity.
     pub fn remove_hot_cue(
@@ -186,7 +296,10 @@ impl Catalog {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let count = tx.execute("DELETE FROM track_hot_cues WHERE track_id=?1 AND slot=?2 AND source_sha256=?3 AND EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND sha256=?3)", rusqlite::params![key, slot, source.as_slice()])?;
+        let mut count = 0;
+        for owner in cue_holders(&tx, key, &source)? {
+            count += tx.execute("DELETE FROM track_hot_cues WHERE track_id=?1 AND slot=?2 AND source_sha256=?3 AND EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND sha256=?3)", rusqlite::params![owner, slot, source.as_slice()])?;
+        }
         tx.commit()?;
         Ok(count != 0)
     }
@@ -229,7 +342,9 @@ impl Catalog {
                 "computed grid has no steady fit",
             ));
         }
-        tx.execute("INSERT INTO track_grid_corrections(track_id,source_sha256,beat_one_ms) VALUES(?1,?2,?3) ON CONFLICT(track_id) DO UPDATE SET source_sha256=excluded.source_sha256,beat_one_ms=excluded.beat_one_ms", rusqlite::params![key, source.as_slice(), time])?;
+        for owner in correction_holders(&tx, key, &source, true)? {
+            tx.execute("INSERT INTO track_grid_corrections(track_id,source_sha256,beat_one_ms) VALUES(?1,?2,?3) ON CONFLICT(track_id) DO UPDATE SET source_sha256=excluded.source_sha256,beat_one_ms=excluded.beat_one_ms", rusqlite::params![owner, source.as_slice(), time])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -240,7 +355,15 @@ impl Catalog {
         id: TrackId,
         source: [u8; 32],
     ) -> Result<Option<f64>, CatalogError> {
-        Ok(self.connection.query_row("SELECT c.beat_one_ms FROM track_grid_corrections c JOIN tracks t ON t.id=c.track_id JOIN track_tempo_grids g ON g.track_id=c.track_id WHERE c.track_id=?1 AND c.source_sha256=?2 AND t.sha256=?2 AND g.source_sha256=?2", rusqlite::params![track_key(id)?, source.as_slice()], |r| r.get(0)).optional()?)
+        let key = track_key(id)?;
+        let tx = self.connection.unchecked_transaction()?;
+        let Some(owner) = correction_holders(&tx, key, &source, false)?
+            .first()
+            .copied()
+        else {
+            return Ok(None);
+        };
+        Ok(tx.query_row("SELECT c.beat_one_ms FROM track_grid_corrections c JOIN tracks t ON t.id=?1 JOIN track_tempo_grids g ON g.track_id=t.id WHERE c.track_id=?2 AND c.source_sha256=?3 AND t.sha256=?3 AND g.source_sha256=?3", rusqlite::params![key, owner, source.as_slice()], |r| r.get(0)).optional()?)
     }
 
     /// Delete the correction for a source identity.
@@ -252,7 +375,10 @@ impl Catalog {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let count = tx.execute("DELETE FROM track_grid_corrections WHERE track_id=?1 AND source_sha256=?2 AND EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND sha256=?2)", rusqlite::params![track_key(id)?, source.as_slice()])?;
+        let mut count = 0;
+        for owner in correction_holders(&tx, track_key(id)?, &source, false)? {
+            count += tx.execute("DELETE FROM track_grid_corrections WHERE track_id=?1 AND source_sha256=?2 AND EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND sha256=?2)", rusqlite::params![owner, source.as_slice()])?;
+        }
         tx.commit()?;
         Ok(count != 0)
     }
@@ -1053,6 +1179,112 @@ mod tests {
     }
 
     #[test]
+    fn identical_copy_reads_and_edits_existing_cue_holder_after_restart() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c
+            .insert_track("op-a", "/mount-a/song", [7; 32], 10)
+            .unwrap();
+        let b = c
+            .insert_track("op-b", "/mount-b/song", [7; 32], 10)
+            .unwrap();
+        c.set_hot_cue(a.id, [7; 32], 1, 123).unwrap();
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(123));
+        c.set_hot_cue(b.id, [7; 32], 2, 456).unwrap();
+        drop(c);
+        let c = Catalog::open(&path).unwrap();
+        assert_eq!(
+            c.hot_cues(a.id, [7; 32]).unwrap()[..2],
+            [Some(123), Some(456)]
+        );
+        assert_eq!(
+            c.hot_cues(b.id, [7; 32]).unwrap()[..2],
+            [Some(123), Some(456)]
+        );
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn cue_holders_preserve_conflicts_and_delete_equal_copies_together() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("a", "/a", [7; 32], 10).unwrap();
+        let b = c.insert_track("b", "/b", [7; 32], 10).unwrap();
+        let other = c.insert_track("c", "/c", [7; 32], 11).unwrap();
+        for (id, value) in [(a.id, 100), (b.id, 200), (other.id, 300)] {
+            c.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,?2,?3)", rusqlite::params![track_key(id).unwrap(), value, [7_u8; 32].as_slice()]).unwrap();
+        }
+        assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), Some(100));
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(200));
+        c.set_hot_cue(b.id, [7; 32], 2, 400).unwrap();
+        assert_eq!(c.hot_cue(a.id, [7; 32], 2).unwrap(), None);
+        assert_eq!(c.hot_cue(other.id, [7; 32], 1).unwrap(), Some(300));
+        c.connection
+            .execute(
+                "DELETE FROM track_hot_cues WHERE track_id=?1 AND slot=2",
+                [track_key(b.id).unwrap()],
+            )
+            .unwrap();
+        c.connection
+            .execute(
+                "UPDATE track_hot_cues SET position_ms=100 WHERE track_id=?1",
+                [track_key(b.id).unwrap()],
+            )
+            .unwrap();
+        assert!(c.remove_hot_cue(a.id, [7; 32], 1).unwrap());
+        drop(c);
+        let c = Catalog::open(&path).unwrap();
+        assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), None);
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), None);
+        assert_eq!(c.hot_cue(other.id, [7; 32], 1).unwrap(), Some(300));
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn cue_write_skips_stale_lowest_owner() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("stale-a", "/stale-a", [7; 32], 10).unwrap();
+        let b = c.insert_track("stale-b", "/stale-b", [7; 32], 10).unwrap();
+        c.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,100,?2)", rusqlite::params![track_key(a.id).unwrap(), [8_u8; 32].as_slice()]).unwrap();
+        c.set_hot_cue(b.id, [7; 32], 1, 200).unwrap();
+        let saved: (u32, Vec<u8>) = c
+            .connection
+            .query_row(
+                "SELECT position_ms,source_sha256 FROM track_hot_cues WHERE track_id=?1 AND slot=1",
+                [track_key(a.id).unwrap()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(saved, (100, vec![8_u8; 32]));
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(200));
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn cue_write_replaces_stale_slot_on_loaded_copy_when_no_safe_owner() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("a", "/a", [7; 32], 10).unwrap();
+        c.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,100,?2)", rusqlite::params![track_key(a.id).unwrap(), [8_u8; 32].as_slice()]).unwrap();
+        c.set_hot_cue(a.id, [7; 32], 1, 200).unwrap();
+        let saved: (u32, Vec<u8>) = c
+            .connection
+            .query_row(
+                "SELECT position_ms,source_sha256 FROM track_hot_cues WHERE track_id=?1 AND slot=1",
+                [track_key(a.id).unwrap()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(saved, (200, vec![7_u8; 32]));
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn saved_hot_cues_are_source_bound_and_support_slot_replacement_and_removal() {
         let path = db();
         let mut c = Catalog::open(&path).unwrap();
@@ -1256,6 +1488,156 @@ mod tests {
             drop(c);
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    #[test]
+    fn competing_duplicate_conditional_inserts_resolve_under_write_lock() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("race-a", "/race-a", [7; 32], 10).unwrap();
+        let b = c.insert_track("race-b", "/race-b", [7; 32], 10).unwrap();
+        drop(c);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let threads: Vec<_> = [(a.id, 100), (b.id, 200)]
+            .into_iter()
+            .map(|(id, value)| {
+                let path = path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let mut db = Catalog::open(path).unwrap();
+                    barrier.wait();
+                    db.set_hot_cue_if_empty(id, [7; 32], 1, value).unwrap()
+                })
+            })
+            .collect();
+        let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|v| v.is_none()).count(), 1);
+        let c = Catalog::open(&path).unwrap();
+        let saved = c.hot_cue(a.id, [7; 32], 1).unwrap().unwrap();
+        assert!(saved == 100 || saved == 200);
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(saved));
+        assert!(results.contains(&Some(saved)));
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn shared_cue_conditional_undo_and_multi_holder_rollback() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("ua", "/ua", [7; 32], 10).unwrap();
+        let b = c.insert_track("ub", "/ub", [7; 32], 10).unwrap();
+        for id in [a.id, b.id] {
+            c.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,100,?2)", rusqlite::params![track_key(id).unwrap(), [7_u8;32].as_slice()]).unwrap();
+        }
+        assert_eq!(
+            c.set_hot_cue_if_empty(b.id, [7; 32], 1, 200).unwrap(),
+            Some(100)
+        );
+        c.connection.execute_batch(&format!("CREATE TRIGGER fail_second BEFORE UPDATE ON track_hot_cues WHEN NEW.track_id={} BEGIN SELECT RAISE(ABORT,'injected'); END;", track_key(b.id).unwrap())).unwrap();
+        assert!(c.set_hot_cue(a.id, [7; 32], 1, 300).is_err());
+        assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), Some(100));
+        assert_eq!(c.hot_cue(b.id, [7; 32], 1).unwrap(), Some(100));
+        c.connection
+            .execute_batch("DROP TRIGGER fail_second")
+            .unwrap();
+        assert!(c.remove_hot_cue(b.id, [7; 32], 1).unwrap());
+        assert_eq!(c.set_hot_cue_if_empty(b.id, [7; 32], 1, 100).unwrap(), None);
+        assert_eq!(c.hot_cue(a.id, [7; 32], 1).unwrap(), Some(100));
+        c.set_hot_cue(a.id, [7; 32], 1, 400).unwrap();
+        assert_eq!(
+            c.set_hot_cue_if_empty(b.id, [7; 32], 1, 100).unwrap(),
+            Some(400)
+        );
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn correction_conflicts_stale_selection_and_atomic_updates() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("ca", "/ca", [7; 32], 10).unwrap();
+        let b = c.insert_track("cb", "/cb", [7; 32], 10).unwrap();
+        let d = c.insert_track("cd", "/cd", [7; 32], 10).unwrap();
+        let steady = TempoGrid::new(
+            120.0,
+            (0..140).map(|i| 225 + i * 500).collect(),
+            0.9,
+            "test",
+        )
+        .unwrap();
+        for id in [a.id, b.id, d.id] {
+            c.store_computed_beat_grid(id, [7; 32], BASIS, &steady)
+                .unwrap();
+        }
+        c.connection
+            .execute(
+                "INSERT INTO track_grid_corrections VALUES(?1,?2,99)",
+                rusqlite::params![track_key(a.id).unwrap(), [8_u8; 32].as_slice()],
+            )
+            .unwrap();
+        c.set_grid_correction(d.id, [7; 32], 100.0).unwrap();
+        let stale: Vec<u8> = c
+            .connection
+            .query_row(
+                "SELECT source_sha256 FROM track_grid_corrections WHERE track_id=?1",
+                [track_key(a.id).unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stale, vec![8; 32]);
+        c.connection
+            .execute(
+                "INSERT INTO track_grid_corrections VALUES(?1,?2,200)",
+                rusqlite::params![track_key(d.id).unwrap(), [7_u8; 32].as_slice()],
+            )
+            .unwrap();
+        assert_eq!(c.grid_correction(a.id, [7; 32]).unwrap(), Some(100.0));
+        assert_eq!(c.grid_correction(d.id, [7; 32]).unwrap(), Some(200.0));
+        c.set_grid_correction(d.id, [7; 32], 300.0).unwrap();
+        assert_eq!(c.grid_correction(b.id, [7; 32]).unwrap(), Some(100.0));
+        c.connection
+            .execute(
+                "UPDATE track_grid_corrections SET beat_one_ms=100 WHERE track_id=?1",
+                [track_key(d.id).unwrap()],
+            )
+            .unwrap();
+        c.connection.execute_batch(&format!("CREATE TRIGGER fail_grid BEFORE UPDATE ON track_grid_corrections WHEN NEW.track_id={} BEGIN SELECT RAISE(ABORT,'injected'); END;", track_key(d.id).unwrap())).unwrap();
+        assert!(c.set_grid_correction(b.id, [7; 32], 400.0).is_err());
+        assert_eq!(c.grid_correction(b.id, [7; 32]).unwrap(), Some(100.0));
+        c.connection
+            .execute_batch("DROP TRIGGER fail_grid")
+            .unwrap();
+        assert!(c.reset_grid_correction(d.id, [7; 32]).unwrap());
+        assert_eq!(c.grid_correction(b.id, [7; 32]).unwrap(), None);
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn identical_copy_reads_and_updates_correction_holder() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("ga", "/ga", [7; 32], 10).unwrap();
+        let b = c.insert_track("gb", "/gb", [7; 32], 10).unwrap();
+        let steady = TempoGrid::new(
+            120.0,
+            (0..140).map(|i| 225 + i * 500).collect(),
+            0.9,
+            "test",
+        )
+        .unwrap();
+        for id in [a.id, b.id] {
+            c.store_computed_beat_grid(id, [7; 32], BASIS, &steady)
+                .unwrap();
+        }
+        c.set_grid_correction(a.id, [7; 32], 100.0).unwrap();
+        assert_eq!(c.grid_correction(b.id, [7; 32]).unwrap(), Some(100.0));
+        c.set_grid_correction(b.id, [7; 32], 200.0).unwrap();
+        assert_eq!(c.grid_correction(a.id, [7; 32]).unwrap(), Some(200.0));
+        drop(c);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

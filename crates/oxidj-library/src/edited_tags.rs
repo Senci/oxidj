@@ -126,7 +126,12 @@ impl Catalog {
             .as_ref()
             .is_some_and(|old| candidate.is_some_and(|new| usable_same_waveform(old, new)));
         if !same {
-            let prepared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM track_hot_cues WHERE track_id=?1) OR EXISTS(SELECT 1 FROM track_grid_corrections WHERE track_id=?1)", [id], |r| r.get(0))?;
+            let local_prepared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM track_hot_cues WHERE track_id=?1) OR EXISTS(SELECT 1 FROM track_grid_corrections WHERE track_id=?1)", [id], |r| r.get(0))?;
+            let cue_owner = crate::tempo_store::cue_holders(&tx, id, &expected.sha256)?;
+            let correction_owner =
+                crate::tempo_store::correction_holders(&tx, id, &expected.sha256, false)?;
+            let shared_prepared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM track_hot_cues WHERE track_id=?1 AND source_sha256=?3) OR EXISTS(SELECT 1 FROM track_grid_corrections WHERE track_id=?2 AND source_sha256=?3)", params![cue_owner.first(), correction_owner.first(), expected.sha256.as_slice()], |r| r.get(0))?;
+            let prepared = local_prepared || shared_prepared;
             if prepared || !allow_unprepared {
                 return Err(CatalogError::SourceCheck(if stored.is_none() {
                     "OxiDJ cannot check whether the audio changed, because this track was never analysed."
@@ -144,6 +149,18 @@ impl Catalog {
             }
         }
         check_stamp()?;
+        if same {
+            let owners = crate::tempo_store::cue_holders(&tx, id, &expected.sha256)?;
+            let local: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM track_hot_cues WHERE track_id=?1 AND source_sha256=?2)", params![id, expected.sha256.as_slice()], |r| r.get(0))?;
+            if !local && let Some(&owner) = owners.first() {
+                tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) SELECT ?1,slot,position_ms,source_sha256 FROM track_hot_cues WHERE track_id=?2 AND source_sha256=?3 ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256 WHERE track_hot_cues.source_sha256<>?4", params![id, owner, expected.sha256.as_slice(), digest.as_slice()])?;
+            }
+            let owners = crate::tempo_store::correction_holders(&tx, id, &expected.sha256, false)?;
+            let local: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM track_grid_corrections WHERE track_id=?1 AND source_sha256=?2)", params![id, expected.sha256.as_slice()], |r| r.get(0))?;
+            if !local && let Some(&owner) = owners.first() {
+                tx.execute("INSERT INTO track_grid_corrections(track_id,source_sha256,beat_one_ms) SELECT ?1,source_sha256,beat_one_ms FROM track_grid_corrections WHERE track_id=?2 AND source_sha256=?3 ON CONFLICT(track_id) DO UPDATE SET source_sha256=excluded.source_sha256,beat_one_ms=excluded.beat_one_ms WHERE track_grid_corrections.source_sha256<>?4", params![id, owner, expected.sha256.as_slice(), digest.as_slice()])?;
+            }
+        }
         for table in STORES {
             if same {
                 tx.execute(
@@ -230,6 +247,101 @@ mod tests {
         let (new, length) = crate::file_sha256(&path).unwrap();
         (root, db, track, new, length)
     }
+    #[test]
+    fn retagging_duplicate_copies_effective_cues_before_identity_move() {
+        let (root, mut db, track, _, _) = setup();
+        let path = root.path().join("duplicate.wav");
+        std::fs::write(&path, b"old").unwrap();
+        let copy = db
+            .insert_track(
+                "copy",
+                path.to_str().unwrap(),
+                track.sha256,
+                track.byte_length,
+            )
+            .unwrap();
+        db.store_waveform(copy.id, copy.sha256, &peaks()).unwrap();
+        std::fs::write(&path, b"new duplicate tags").unwrap();
+        let (new, length) = crate::file_sha256(&path).unwrap();
+        assert!(
+            db.reconcile_source(&copy, new, length, Some(&peaks()), false)
+                .unwrap()
+        );
+        assert_eq!(db.hot_cue(copy.id, new, 1).unwrap(), Some(200));
+        assert_eq!(db.hot_cue(track.id, track.sha256, 1).unwrap(), Some(200));
+    }
+
+    #[test]
+    fn duplicate_with_shared_preparation_refuses_unproven_replacement() {
+        let (root, mut db, track, _, _) = setup();
+        let path = root.path().join("duplicate.wav");
+        std::fs::write(&path, b"old").unwrap();
+        let copy = db
+            .insert_track(
+                "copy",
+                path.to_str().unwrap(),
+                track.sha256,
+                track.byte_length,
+            )
+            .unwrap();
+        db.store_waveform(copy.id, copy.sha256, &peaks()).unwrap();
+        std::fs::write(&path, b"different audio").unwrap();
+        let (new, length) = crate::file_sha256(&path).unwrap();
+        assert!(db.reconcile_source(&copy, new, length, None, true).is_err());
+        assert_eq!(db.read_track(copy.id).unwrap().unwrap(), copy);
+        assert_eq!(db.hot_cue(copy.id, copy.sha256, 1).unwrap(), Some(200));
+    }
+
+    #[test]
+    fn duplicate_retag_preserves_shared_correction_and_rolls_back() {
+        let (root, mut db, track, _, _) = setup();
+        let path = root.path().join("duplicate.wav");
+        std::fs::write(&path, b"old").unwrap();
+        let copy = db
+            .insert_track(
+                "copy",
+                path.to_str().unwrap(),
+                track.sha256,
+                track.byte_length,
+            )
+            .unwrap();
+        db.store_waveform(copy.id, copy.sha256, &peaks()).unwrap();
+        db.connection.execute("INSERT INTO track_grid_corrections(track_id,source_sha256,beat_one_ms) VALUES(?1,?2,125.5)", params![i64::try_from(track.id.as_u64()).unwrap(), track.sha256.as_slice()]).unwrap();
+        std::fs::write(&path, b"new duplicate tags").unwrap();
+        let (new, length) = crate::file_sha256(&path).unwrap();
+        db.connection.execute_batch("CREATE TRIGGER fail_copy BEFORE UPDATE ON tracks BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
+        assert!(
+            db.reconcile_source(&copy, new, length, Some(&peaks()), false)
+                .is_err()
+        );
+        let count: i64 = db
+            .connection
+            .query_row(
+                "SELECT count(*) FROM track_grid_corrections WHERE track_id=?1",
+                [i64::try_from(copy.id.as_u64()).unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        db.connection
+            .execute_batch("DROP TRIGGER fail_copy")
+            .unwrap();
+        assert!(
+            db.reconcile_source(&copy, new, length, Some(&peaks()), false)
+                .unwrap()
+        );
+        let row: (Vec<u8>, f64) = db
+            .connection
+            .query_row(
+                "SELECT source_sha256,beat_one_ms FROM track_grid_corrections WHERE track_id=?1",
+                [i64::try_from(copy.id.as_u64()).unwrap()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (new.to_vec(), 125.5));
+        assert_eq!(db.hot_cue(copy.id, new, 1).unwrap(), Some(200));
+    }
+
     #[test]
     fn transaction_moves_cues_and_current_results_without_changing_operation_receipts() {
         let (_root, mut db, track, new, length) = setup();
