@@ -90,6 +90,21 @@ fn reload_retains_copy_groups_and_all_playlist_identities() {
 }
 
 #[test]
+fn single_copy_details_do_not_repeat_locations() {
+    let (root, db) = catalog_root("single-location-details");
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.app.selected = Some(shell.app.rows.catalog[0].id.unwrap());
+    let output = shell.settle();
+    let painted: Vec<_> = texts(&output).into_iter().map(|(text, _)| text).collect();
+    assert!(
+        !painted.iter().any(|text| text == "Locations"),
+        "{painted:?}"
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn load_missing_catalog_copy_uses_available_identical_copy() {
     let (root, db) = catalog_root("load-identical");
     let original = root.join("audio/tone-a.wav");

@@ -1287,12 +1287,14 @@ impl LibraryApp {
         if let Some(group) = self
             .track_groups
             .iter()
-            .find(|g| g.copies.iter().any(|c| c.track.id == item.track.id))
+            .find(|g| g.copies.len() > 1 && g.copies.iter().any(|c| c.track.id == item.track.id))
         {
             SectionHeading { title: "Locations" }.show(ui, tokens);
             for copy in &group.copies {
                 let (state, _) = availability_status(copy.availability);
-                ui.label(format!("{state} — {}", copy.track.path));
+                let label = format!("{state} — {}", copy.track.path);
+                ui.add(egui::Label::new(&label).truncate())
+                    .on_hover_text(label);
             }
         }
         self.show_imported_cues(ui, &item, tokens);
