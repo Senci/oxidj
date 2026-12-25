@@ -9,6 +9,148 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 #[test]
+fn saved_hot_cues_cli_report_and_independent_xml_cover_imported_and_own_tracks() {
+    use oxidj_library::{
+        Catalog, FileTags, LibraryCue, LibraryNode, LibrarySnapshot, LibraryTrack, PlaylistTrack,
+    };
+    let dir = scratch();
+    let catalog = dir.join("catalog.sqlite");
+    let mut db = Catalog::open(&catalog).unwrap();
+    db.import_library(&LibrarySnapshot {
+        tracks: vec![LibraryTrack {
+            title: "Imported".into(),
+            location: "file://localhost/Contents/A.wav".into(),
+            duration_seconds: 60,
+            cues: vec![
+                LibraryCue {
+                    hot_cue: Some(1),
+                    start_ms: 111,
+                    end_ms: None,
+                    name: "Imported".into(),
+                    colour: None,
+                },
+                LibraryCue {
+                    hot_cue: Some(3),
+                    start_ms: 333,
+                    end_ms: Some(999),
+                    name: "Loop".into(),
+                    colour: Some([10, 20, 30]),
+                },
+                LibraryCue {
+                    hot_cue: None,
+                    start_ms: 444,
+                    end_ms: None,
+                    name: "Memory".into(),
+                    colour: None,
+                },
+            ],
+            ..Default::default()
+        }],
+        roots: vec![LibraryNode::Playlist {
+            name: "Imported set".into(),
+            members: vec![0, 0],
+        }],
+    })
+    .unwrap();
+    let linked = db
+        .insert_track("linked", "/missing/Contents/A.wav", [1; 32], 10)
+        .unwrap()
+        .id;
+    for (slot, ms) in [(1, 1000), (2, 1234), (3, 3000)] {
+        db.set_hot_cue(linked, [1; 32], slot, ms).unwrap();
+    }
+    let own = db
+        .insert_track("own", "/else/own.wav", [2; 32], 10)
+        .unwrap()
+        .id;
+    db.set_hot_cue(own, [2; 32], 8, 8765).unwrap();
+    db.create_playlist_with_tracks(
+        "Own set",
+        &[PlaylistTrack::Catalog {
+            id: own,
+            sha256: [2; 32],
+            metadata: FileTags::default(),
+        }],
+        None,
+    )
+    .unwrap();
+    drop(db);
+    let before = std::fs::read(&catalog).unwrap();
+    let xml = dir.join("cues.xml");
+    let result = export_with(&catalog, &xml, &[]);
+    assert!(result.status.success(), "{result:?}");
+    assert!(stdout(&result).contains("SavedHotCues: 2 on 2 tracks; 2 held back by imported marks; 0 songs with differing copies\n"),"{}",stdout(&result));
+    let decoded = decode(&std::fs::read(&xml).unwrap());
+    assert_eq!(
+        decoded.children[0],
+        vec![
+            (
+                "POSITION_MARK".into(),
+                vec![
+                    ("Name".into(), "Imported".into()),
+                    ("Type".into(), "0".into()),
+                    ("Start".into(), "0.111".into()),
+                    ("Num".into(), "0".into())
+                ]
+            ),
+            (
+                "POSITION_MARK".into(),
+                vec![
+                    ("Name".into(), "Loop".into()),
+                    ("Type".into(), "4".into()),
+                    ("Start".into(), "0.333".into()),
+                    ("End".into(), "0.999".into()),
+                    ("Num".into(), "2".into()),
+                    ("Red".into(), "10".into()),
+                    ("Green".into(), "20".into()),
+                    ("Blue".into(), "30".into())
+                ]
+            ),
+            (
+                "POSITION_MARK".into(),
+                vec![
+                    ("Name".into(), "Memory".into()),
+                    ("Type".into(), "0".into()),
+                    ("Start".into(), "0.444".into()),
+                    ("Num".into(), "-1".into())
+                ]
+            ),
+            (
+                "POSITION_MARK".into(),
+                vec![
+                    ("Name".into(), "".into()),
+                    ("Type".into(), "0".into()),
+                    ("Start".into(), "1.234".into()),
+                    ("Num".into(), "1".into())
+                ]
+            ),
+        ]
+    );
+    assert_eq!(
+        decoded.children[1],
+        vec![(
+            "POSITION_MARK".into(),
+            vec![
+                ("Name".into(), "".into()),
+                ("Type".into(), "0".into()),
+                ("Start".into(), "8.765".into()),
+                ("Num".into(), "7".into())
+            ]
+        )]
+    );
+    let drive = dir.join("drive.xml");
+    let result = export_with(&catalog, &drive, &["--drive", "D"]);
+    assert!(result.status.success(), "{result:?}");
+    assert!(stdout(&result).contains("SavedHotCues: 1 on 1 tracks; 2 held back by imported marks; 0 songs with differing copies\n"));
+    assert_eq!(
+        decode(&std::fs::read(drive).unwrap()).children,
+        vec![decoded.children[0].clone()]
+    );
+    assert_eq!(std::fs::read(&catalog).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn imported_only_export_bytes_are_frozen_for_folder_playlist_work() {
     let dir = scratch();
     let catalog = dir.join("catalog.sqlite");

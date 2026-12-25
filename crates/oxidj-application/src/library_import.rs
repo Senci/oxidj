@@ -1571,13 +1571,13 @@ fn omit_export_tracks(snapshot: &mut LibrarySnapshot, omitted: &HashSet<usize>) 
         .collect();
 }
 
-/// Export a catalog's imported library as a NEW Rekordbox XML file, without edits.
+/// Export the catalog library as NEW Rekordbox XML, including current saved hot cues.
+/// Imported marks win occupied slots; all imported metadata remains unchanged.
 /// The bytes are re-parsed and verified before publication; nothing is written on
 /// failure and an existing output is never replaced. `drive` qualifies device-relative
 /// locations for Windows Rekordbox (see [`drive_qualified_location`]).
 /// `computed_grids` (opt-in) writes OxiDJ's computed grid for tracks without a
-/// vendor grid (see [`ComputedGridDecision`]); when `false` the bytes are
-/// exactly those of a plain export.
+/// vendor grid (see [`ComputedGridDecision`]); saved hot cues are always included.
 pub fn export_library_xml(
     catalog: impl AsRef<Path>,
     output: impl AsRef<Path>,
@@ -1810,6 +1810,192 @@ mod tests {
     }
 
     #[test]
+    fn saved_cue_export_preserves_imported_marks_and_catalog_and_no_cue_bytes() {
+        let dir = std::env::temp_dir().join(format!(
+            "oxidj-export-marks-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("catalog.sqlite");
+        let mut catalog = Catalog::open(&path).unwrap();
+        let snapshot = LibrarySnapshot {
+            tracks: vec![LibraryTrack {
+                title: "A".into(),
+                duration_seconds: 30,
+                location: "file://localhost/Contents/a.wav".into(),
+                cues: vec![
+                    oxidj_library::LibraryCue {
+                        hot_cue: Some(3),
+                        start_ms: 3456,
+                        end_ms: Some(4567),
+                        name: "Loop & colour".into(),
+                        colour: Some([1, 2, 3]),
+                    },
+                    oxidj_library::LibraryCue {
+                        hot_cue: None,
+                        start_ms: 100,
+                        end_ms: None,
+                        name: "Memory".into(),
+                        colour: None,
+                    },
+                    oxidj_library::LibraryCue {
+                        hot_cue: Some(1),
+                        start_ms: 123,
+                        end_ms: None,
+                        name: "Imported".into(),
+                        colour: None,
+                    },
+                ],
+                ..Default::default()
+            }],
+            roots: vec![LibraryNode::Playlist {
+                name: "P".into(),
+                members: vec![0, 0],
+            }],
+        };
+        catalog.import_library(&snapshot).unwrap();
+        let id = catalog
+            .insert_track("fixture", "/missing/Contents/a.wav", [1; 32], 10)
+            .unwrap()
+            .id;
+        drop(catalog);
+        let before = std::fs::read(&path).unwrap();
+        let plain = dir.join("plain.xml");
+        let report = export_library_xml(&path, &plain, None, false).unwrap();
+        let (tracks, roots) = xml_library(&snapshot, None).unwrap();
+        assert_eq!(
+            std::fs::read(&plain).unwrap(),
+            oxidj_rekordbox::write_library_xml(&tracks, &roots).unwrap()
+        );
+        assert_eq!(
+            (
+                report.saved_cues_written,
+                report.saved_cue_tracks,
+                report.saved_cues_held_back,
+                report.saved_cue_conflicts
+            ),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let mut catalog = Catalog::open(&path).unwrap();
+        for (slot, ms) in [(1, 1000), (2, 1234), (3, 3000), (8, 8765)] {
+            catalog.set_hot_cue(id, [1; 32], slot, ms).unwrap();
+        }
+        drop(catalog);
+        let before = std::fs::read(&path).unwrap();
+        let output = dir.join("cues.xml");
+        let report = export_library_xml(&path, &output, None, false).unwrap();
+        assert_eq!(
+            (
+                report.saved_cues_written,
+                report.saved_cue_tracks,
+                report.saved_cues_held_back,
+                report.saved_cue_conflicts
+            ),
+            (2, 1, 2, 0)
+        );
+        let xml = std::fs::read_to_string(&output).unwrap();
+        // Every pre-existing mark is byte-identical and in its original order.
+        let plain = std::fs::read_to_string(&plain).unwrap();
+        let marks = |s: &str| {
+            s.lines()
+                .filter(|l| l.contains("<POSITION_MARK "))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let actual = marks(&xml);
+        assert_eq!(&actual[..3], marks(&plain));
+        assert!(actual[3].contains("Name=\"\" Type=\"0\" Start=\"1.234\" Num=\"1\"/>"));
+        assert!(actual[4].contains("Name=\"\" Type=\"0\" Start=\"8.765\" Num=\"7\"/>"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(
+            Catalog::open_read_only(&path)
+                .unwrap()
+                .library_snapshot()
+                .unwrap(),
+            snapshot
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn own_track_exports_peer_cues_and_drive_omission_counts_nothing() {
+        use oxidj_library::{FileTags, PlaylistTrack};
+        let dir = std::env::temp_dir().join(format!(
+            "oxidj-export-own-cues-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("catalog.sqlite");
+        let mut catalog = Catalog::open(&path).unwrap();
+        let peer = catalog
+            .insert_track("peer", "/missing/peer.wav", [7; 32], 10)
+            .unwrap()
+            .id;
+        let own = catalog
+            .insert_track("own", "/missing/own.wav", [7; 32], 10)
+            .unwrap()
+            .id;
+        catalog.set_hot_cue(peer, [7; 32], 4, 4567).unwrap();
+        catalog
+            .create_playlist_with_tracks(
+                "Own",
+                &[PlaylistTrack::Catalog {
+                    id: own,
+                    sha256: [7; 32],
+                    metadata: FileTags::default(),
+                }],
+                None,
+            )
+            .unwrap();
+        drop(catalog);
+        let before = std::fs::read(&path).unwrap();
+        let output = dir.join("own.xml");
+        let r = export_library_xml(&path, &output, None, false).unwrap();
+        assert_eq!(
+            (
+                r.saved_cues_written,
+                r.saved_cue_tracks,
+                r.saved_cues_held_back,
+                r.saved_cue_conflicts
+            ),
+            (1, 1, 0, 0)
+        );
+        assert!(
+            std::fs::read_to_string(output)
+                .unwrap()
+                .contains("Start=\"4.567\" Num=\"3\"")
+        );
+        let output = dir.join("omitted.xml");
+        let r = export_library_xml(&path, &output, DriveLetter::parse("D"), false).unwrap();
+        assert_eq!(
+            (
+                r.saved_cues_written,
+                r.saved_cue_tracks,
+                r.saved_cues_held_back,
+                r.saved_cue_conflicts
+            ),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(r.left_out_tracks.len(), 1);
+        assert!(
+            !std::fs::read_to_string(output)
+                .unwrap()
+                .contains("<POSITION_MARK")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn export_writes_saved_hot_cue_for_imported_track() {
         let dir = std::env::temp_dir().join(format!(
             "oxidj-export-saved-cue-{}-{}",
@@ -1822,11 +2008,14 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("catalog.sqlite");
         let mut catalog = Catalog::open(&path).unwrap();
-        let id = catalog
-            .insert_track("fixture", "/m/Contents/a.wav", [1; 32], 1)
+        let holder = catalog
+            .insert_track("holder", "/else/peer.wav", [1; 32], 1)
             .unwrap()
             .id;
-        catalog.set_hot_cue(id, [1; 32], 2, 1234).unwrap();
+        catalog
+            .insert_track("fixture", "/m/Contents/a.wav", [1; 32], 1)
+            .unwrap();
+        catalog.set_hot_cue(holder, [1; 32], 2, 1234).unwrap();
         catalog
             .import_library(&LibrarySnapshot {
                 tracks: vec![LibraryTrack {

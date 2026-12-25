@@ -276,6 +276,65 @@ fn grid_correction_realigns_running_sync_when_follower_or_master_is_edited() {
 }
 
 #[test]
+fn saved_cue_pad_exports_through_real_app_button_and_reports_plain_words() {
+    let (root, mut h) = correction_harness();
+    let a = track_of(h.app.catalog.as_ref().unwrap(), "a.wav").track;
+    h.app
+        .catalog
+        .as_mut()
+        .unwrap()
+        .import_library(&LibrarySnapshot {
+            tracks: vec![LibraryTrack {
+                title: "Synthetic".into(),
+                location: oxidj_application::location_uri(&a.path).0,
+                duration_seconds: 90,
+                ..Default::default()
+            }],
+            roots: vec![],
+        })
+        .unwrap();
+    h.wait_cues();
+    h.seek(0, 2345.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    assert_eq!(
+        h.app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cue(a.id, a.sha256, 4)
+            .unwrap(),
+        Some(2345)
+    );
+    let output = root.join("pad-export.xml");
+    h.app.catalog_export_open = true;
+    h.app.catalog_export_path = output.display().to_string();
+    let out = h.settle();
+    let b = node(&out, "Export catalog XML").bounds().unwrap();
+    h.click(egui::pos2(
+        ((b.x0 + b.x1) / 2.0) as f32,
+        ((b.y0 + b.y1) / 2.0) as f32,
+    ));
+    assert!(
+        h.app.notice.contains("1 hot cue on 1 track exported."),
+        "{}",
+        h.app.notice
+    );
+    assert!(
+        !h.app.notice.contains("held back") && !h.app.notice.contains("differing copies"),
+        "{}",
+        h.app.notice
+    );
+    let xml = std::fs::read_to_string(output).unwrap();
+    assert!(
+        xml.contains("<POSITION_MARK Name=\"\" Type=\"0\" Start=\"2.345\" Num=\"3\"/>"),
+        "{xml}"
+    );
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn grid_correction_exports_through_real_app_button() {
     let (root, mut h) = correction_harness();
     let track = h

@@ -1037,7 +1037,39 @@ impl LibraryApp {
                     report.counts.playlists,
                     report.counts.memberships,
                 );
-                self.notice += &format!(" {} hot cues on {} tracks exported; {} held back by imported marks; {} songs have differing copies.", report.saved_cues_written, report.saved_cue_tracks, report.saved_cues_held_back, report.saved_cue_conflicts);
+                if report.saved_cues_written > 0 {
+                    let cue = if report.saved_cues_written == 1 {
+                        "cue"
+                    } else {
+                        "cues"
+                    };
+                    let track = if report.saved_cue_tracks == 1 {
+                        "track"
+                    } else {
+                        "tracks"
+                    };
+                    self.notice += &format!(
+                        " {} hot {cue} on {} {track} exported.",
+                        report.saved_cues_written, report.saved_cue_tracks
+                    );
+                }
+                if report.saved_cues_held_back > 0 {
+                    self.notice += &format!(
+                        " {} kept back: Rekordbox already uses that pad.",
+                        report.saved_cues_held_back
+                    );
+                }
+                if report.saved_cue_conflicts > 0 {
+                    if report.saved_cue_conflicts == 1 {
+                        self.notice +=
+                            " 1 song has different cues in its copies; the first copy's were used.";
+                    } else {
+                        self.notice += &format!(
+                            " {} songs have different cues in their copies; cues from the first copy were used.",
+                            report.saved_cue_conflicts
+                        );
+                    }
+                }
                 if report.key_suggestions_not_exported > 0 {
                     self.notice += &format!(
                         " {} OxiDJ key suggestions kept local, not exported.",

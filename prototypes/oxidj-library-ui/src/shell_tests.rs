@@ -1192,6 +1192,148 @@ fn more_menu_offers_catalog_xml_export() {
 }
 
 #[test]
+fn saved_cue_export_counts_distinct_songs_and_uses_linked_holders() {
+    use oxidj_library::{FileTags, PlaylistTrack};
+    let (root, db) = catalog_root("cue-export-copies");
+    let mut c = Catalog::open(&db).unwrap();
+    let lower = c
+        .insert_track("lower", "/missing/other.wav", [7; 32], 10)
+        .unwrap()
+        .id;
+    let a = c
+        .insert_track("a", "/missing/Contents/a.wav", [7; 32], 10)
+        .unwrap()
+        .id;
+    let b = c
+        .insert_track("b", "/missing/Contents/b.wav", [7; 32], 10)
+        .unwrap()
+        .id;
+    let own = c
+        .insert_track("own", "/missing/own.wav", [7; 32], 10)
+        .unwrap()
+        .id;
+    let stale = c
+        .insert_track("stale", "/missing/Contents/stale.wav", [8; 32], 10)
+        .unwrap()
+        .id;
+    let a_peer = c
+        .insert_track("a-peer", "/other/Contents/a.wav", [7; 32], 10)
+        .unwrap()
+        .id;
+    c.import_library(&LibrarySnapshot {
+        tracks: vec![
+            LibraryTrack {
+                title: "A".into(),
+                location: "file://localhost/Contents/a.wav".into(),
+                duration_seconds: 10,
+                ..Default::default()
+            },
+            LibraryTrack {
+                title: "B".into(),
+                location: "file://localhost/Contents/b.wav".into(),
+                duration_seconds: 10,
+                ..Default::default()
+            },
+            LibraryTrack {
+                title: "Stale".into(),
+                location: "file://localhost/Contents/stale.wav".into(),
+                duration_seconds: 10,
+                ..Default::default()
+            },
+        ],
+        roots: vec![],
+    })
+    .unwrap();
+    c.create_playlist_with_tracks(
+        "Own",
+        &[PlaylistTrack::Catalog {
+            id: own,
+            sha256: [7; 32],
+            metadata: FileTags::default(),
+        }],
+        None,
+    )
+    .unwrap();
+    drop(c);
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    for (id, value) in [
+        (lower, 1000),
+        (a, 2000),
+        (b, 3000),
+        (own, 4000),
+        (stale, 5000),
+        (a_peer, 2500),
+    ] {
+        sql.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,?2,?3)",rusqlite::params![id.as_u64() as i64,value,[7_u8;32].as_slice()]).unwrap();
+    }
+    drop(sql);
+    let before = std::fs::read(&db).unwrap();
+    let output = root.join("copies.xml");
+    let r = oxidj_application::export_library_xml(&db, &output, None, false).unwrap();
+    assert_eq!(
+        (
+            r.saved_cues_written,
+            r.saved_cue_tracks,
+            r.saved_cue_conflicts
+        ),
+        (3, 3, 1)
+    );
+    let xml = std::fs::read_to_string(&output).unwrap();
+    let starts: Vec<_> = xml
+        .lines()
+        .filter(|l| l.contains("<POSITION_MARK"))
+        .collect();
+    assert_eq!(starts.len(), 3);
+    assert!(starts[0].contains("Start=\"2.000\""));
+    assert!(starts[1].contains("Start=\"3.000\""));
+    assert!(starts[2].contains("Start=\"4.000\""));
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    let mut shell = Shell::new(&db, 1440.0);
+    let out = open_export(&mut shell);
+    shell.app.catalog_export_path = root.join("app.xml").display().to_string();
+    shell.click(find(&nodes(&out), "Export catalog XML").2.center());
+    assert!(
+        shell
+            .app
+            .notice
+            .contains("3 hot cues on 3 tracks exported."),
+        "{}",
+        shell.app.notice
+    );
+    assert!(
+        shell
+            .app
+            .notice
+            .contains("1 song has different cues in its copies; the first copy's were used."),
+        "{}",
+        shell.app.notice
+    );
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    for position in [0, 1] {
+        sql.execute("INSERT INTO library_cues(track_position,position,hot_cue,start_ms,end_ms,name) VALUES(?1,0,1,123,456,'Imported loop')",[position]).unwrap();
+    }
+    drop(sql);
+    let out = open_export(&mut shell);
+    shell.app.catalog_export_path = root.join("held.xml").display().to_string();
+    shell.click(find(&nodes(&out), "Export catalog XML").2.center());
+    assert!(
+        shell.app.notice.contains("1 hot cue on 1 track exported."),
+        "{}",
+        shell.app.notice
+    );
+    assert!(
+        shell
+            .app
+            .notice
+            .contains("2 kept back: Rekordbox already uses that pad."),
+        "{}",
+        shell.app.notice
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn catalog_export_ui_action_writes_imported_library() {
     let (root, db) = catalog_root("catalog-export-success");
     let snapshot = LibrarySnapshot {
@@ -1270,6 +1412,13 @@ assert tree(actual) != want
         check.status.success(),
         "{}",
         String::from_utf8_lossy(&check.stderr)
+    );
+    assert!(
+        !shell.app.notice.contains("hot cue")
+            && !shell.app.notice.contains("kept back")
+            && !shell.app.notice.contains("different cues"),
+        "{}",
+        shell.app.notice
     );
     let drive_output = root.join("drive.xml");
     shell.app.catalog_export_path = drive_output.display().to_string();

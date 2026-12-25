@@ -225,10 +225,17 @@ impl Catalog {
                     .or_insert([None; 8])[usize::from(slot - 1)] = Some(row.get(4)?);
             }
         }
+        let conflicts: HashMap<_, _> = groups
+            .iter()
+            .map(|(song, holders)| {
+                let first = holders.first_key_value().expect("nonempty holders").1;
+                (*song, holders.values().any(|cues| cues != first))
+            })
+            .collect();
         let mut result = HashMap::new();
         for (id, song) in songs {
             if let Some(holders) = groups.get(&song) {
-                let (&first_id, first) = holders.first_key_value().expect("nonempty holders");
+                let (&first_id, _) = holders.first_key_value().expect("nonempty holders");
                 let holder = if holders.contains_key(&id) {
                     id
                 } else {
@@ -240,7 +247,7 @@ impl Catalog {
                         cues: holders[&holder],
                         holder,
                         song,
-                        differing_copies: holders.values().any(|cues| cues != first),
+                        differing_copies: conflicts[&song],
                     },
                 );
             }
