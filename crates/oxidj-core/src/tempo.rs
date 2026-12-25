@@ -9,6 +9,25 @@ use core::fmt;
 /// Most beats a grid may hold: 4 hours at 400 BPM. Analysers stay far below.
 pub const MAX_BEATS: usize = 4 * 60 * 400;
 
+/// Smallest absolute speed change that reaches a target BPM, also considering
+/// half and double time. `range` is a fraction (e.g. 0.06 for six percent).
+pub fn matching_tempo_change(song: f64, target: f64, range: f64) -> Option<f64> {
+    if !song.is_finite()
+        || song <= 0.0
+        || !target.is_finite()
+        || target <= 0.0
+        || !range.is_finite()
+        || range < 0.0
+    {
+        return None;
+    }
+    [0.5, 1.0, 2.0]
+        .into_iter()
+        .map(|factor| (target / (song * factor) - 1.0).abs())
+        .filter(|change| *change <= range + 1e-12)
+        .min_by(f64::total_cmp)
+}
+
 /// A track's tempo and beat grid.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TempoGrid {
@@ -286,6 +305,14 @@ mod tests {
             steady_grid(&TempoGrid::new(120.0, changed, 0.9, "test").unwrap()),
             None
         );
+    }
+
+    #[test]
+    fn matching_tempo_allows_half_double_and_the_range_edge() {
+        assert_eq!(matching_tempo_change(60.0, 120.0, 0.06), Some(0.0));
+        assert_eq!(matching_tempo_change(240.0, 120.0, 0.06), Some(0.0));
+        assert!(matching_tempo_change(100.0, 106.0, 0.06).is_some());
+        assert!(matching_tempo_change(100.0, 106.01, 0.06).is_none());
     }
 
     #[test]

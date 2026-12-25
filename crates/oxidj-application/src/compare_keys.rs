@@ -22,7 +22,7 @@ impl KeyComparison {
 
 /// Imported Camelot labels and common major/minor note spellings. Only for
 /// comparison: never normalizes, edits or exports an imported value.
-fn imported_key(text: &str) -> Option<Key> {
+pub fn imported_key(text: &str) -> Option<Key> {
     let normalized = text
         .trim()
         .replace('♯', "#")
@@ -49,6 +49,24 @@ fn imported_key(text: &str) -> Option<Key> {
         }
     }
     None
+}
+
+/// Rank two compatible Camelot keys: zero for identical, one for a neighbour.
+pub fn matching_key_rank(a: Key, b: Key) -> Option<u8> {
+    let parts = |key: Key| {
+        let label = key.camelot()?;
+        let (number, mode) = label.split_at(label.len() - 1);
+        Some((number.parse::<u8>().ok()?, mode))
+    };
+    let (a, am) = parts(a)?;
+    let (b, bm) = parts(b)?;
+    if a == b && am == bm {
+        Some(0)
+    } else if (a == b && am != bm) || (am == bm && matches!((b + 12 - a) % 12, 1 | 11)) {
+        Some(1)
+    } else {
+        None
+    }
 }
 
 fn classify(report: &mut KeyComparison, imported: Option<Key>, suggested: Option<Key>) {
@@ -144,6 +162,16 @@ pub fn compare_catalog_keys(db: impl AsRef<Path>) -> Result<KeyComparison, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn matching_keys_wrap_and_distinguish_same_key_from_neighbours() {
+        let parse = |s| imported_key(s).unwrap();
+        assert_eq!(matching_key_rank(parse("12A"), parse("12A")), Some(0));
+        assert_eq!(matching_key_rank(parse("12A"), parse("1A")), Some(1));
+        assert_eq!(matching_key_rank(parse("1A"), parse("12A")), Some(1));
+        assert_eq!(matching_key_rank(parse("12A"), parse("12B")), Some(1));
+        assert_eq!(matching_key_rank(parse("12A"), parse("2A")), None);
+        assert_eq!(matching_key_rank(parse("Db minor"), parse("12A")), Some(0));
+    }
     #[test]
     fn comparison_names_and_relations_cover_the_whole_wheel() {
         for t in 0..12 {
