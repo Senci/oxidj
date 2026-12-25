@@ -480,8 +480,14 @@ impl Catalog {
     ) -> Result<LibraryComputedGrid, CatalogError> {
         Ok(match self.local_track_for_library_location(location)? {
             LocalMatch::Found(id) => match self.computed_beat_grid(id)? {
-                Some(stored) => LibraryComputedGrid::Found(stored),
-                None => {
+                Some(stored)
+                    if self
+                        .read_track(id)?
+                        .is_some_and(|track| track.sha256 == stored.source_sha256) =>
+                {
+                    LibraryComputedGrid::Found(stored)
+                }
+                _ => {
                     let suffix = if self.own_track_for_location(location)?.is_some() {
                         LibraryComputedGrid::NotAnalyzed
                     } else {
@@ -1069,6 +1075,36 @@ mod tests {
         }
         drop(catalog);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn export_ignores_stale_exact_grid_and_uses_current_identical_copy() {
+        let path = db();
+        let mut catalog = Catalog::open(&path).unwrap();
+        let exact = catalog
+            .insert_track("stale", "/Contents/song.wav", [7; 32], 10)
+            .unwrap();
+        catalog
+            .store_computed_beat_grid(exact.id, [7; 32], BASIS, &grid(100.0))
+            .unwrap();
+        catalog
+            .connection
+            .execute(
+                "UPDATE tracks SET sha256=?1 WHERE id=?2",
+                rusqlite::params![[8_u8; 32].as_slice(), track_key(exact.id).unwrap()],
+            )
+            .unwrap();
+        let peer = catalog
+            .insert_track("peer", "/m/Contents/song.wav", [8; 32], 10)
+            .unwrap();
+        catalog
+            .store_computed_beat_grid(peer.id, [8; 32], BASIS, &grid(128.0))
+            .unwrap();
+        assert!(
+            matches!(catalog.computed_beat_grid_for_library_location("/Contents/song.wav").unwrap(), LibraryComputedGrid::Found(g) if g.grid == grid(128.0))
+        );
+        drop(catalog);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
