@@ -198,6 +198,11 @@ pub struct LibraryExportReport {
     /// Stored confident suggestions associated with exported tracks. Local-only:
     /// this count never changes the serialized XML and does not read media.
     pub key_suggestions_not_exported: usize,
+    /// Saved cues written, tracks with written cues, imported-slot collisions and conflicting songs.
+    pub saved_cues_written: usize,
+    pub saved_cue_tracks: usize,
+    pub saved_cues_held_back: usize,
+    pub saved_cue_conflicts: usize,
 }
 
 /// Below this analyser confidence a computed grid is not exported; the same
@@ -1593,7 +1598,7 @@ pub fn export_library_xml(
         .library_positions()
         .map_err(|e| LibraryWorkflowError(e.to_string()))?;
     let mut suggestions = HashSet::new();
-    for (id, position) in links {
+    for (&id, &position) in &links {
         if let Some(saved) = opened
             .track_key(id)
             .map_err(|e| LibraryWorkflowError(e.to_string()))?
@@ -1643,6 +1648,89 @@ pub fn export_library_xml(
             track.duration_seconds = duration.round().clamp(1.0, f64::from(u32::MAX)) as u32;
         }
     }
+    let (
+        mut saved_cues_written,
+        mut saved_cue_tracks,
+        mut saved_cues_held_back,
+        mut saved_cue_conflicts,
+    ) = (0, 0, 0, 0);
+    let saved = opened
+        .all_current_hot_cues()
+        .map_err(|e| LibraryWorkflowError(e.to_string()))?;
+    if !saved.is_empty() {
+        let tracks = opened
+            .list_tracks()
+            .map_err(|e| LibraryWorkflowError(e.to_string()))?;
+        let own = opened
+            .own_track_ids()
+            .map_err(|e| LibraryWorkflowError(e.to_string()))?;
+        let mut group_by_id = HashMap::new();
+        let mut holders: HashMap<_, Vec<_>> = HashMap::new();
+        for track in &tracks {
+            let key = (track.sha256, track.byte_length);
+            group_by_id.insert(track.id, key);
+            if let Some(cues) = saved.get(&track.id) {
+                holders.entry(key).or_default().push((track.id, *cues));
+            }
+        }
+        for values in holders.values_mut() {
+            values.sort_by_key(|(id, _)| id.as_u64());
+        }
+        let mut linked: HashMap<usize, Vec<_>> = HashMap::new();
+        for (id, position) in &links {
+            if let Some(key) = group_by_id.get(id)
+                && let Some(values) = holders.get(key)
+            {
+                linked
+                    .entry(*position)
+                    .or_default()
+                    .extend(values.iter().copied());
+            }
+        }
+        for (position, track) in snapshot.tracks.iter_mut().enumerate() {
+            if omitted.contains(&position) {
+                continue;
+            }
+            let selected = if let Some(id) = own.get(&order[position]) {
+                saved.get(id).copied()
+            } else {
+                linked.get_mut(&order[position]).and_then(|values| {
+                    values.sort_by_key(|(id, _)| id.as_u64());
+                    if let Some((_, first)) = values.first()
+                        && values.iter().any(|(_, cues)| cues != first)
+                    {
+                        saved_cue_conflicts += 1;
+                    }
+                    values.first().map(|(_, cues)| *cues)
+                })
+            };
+            if let Some(cues) = selected {
+                let mut written = false;
+                for (slot, ms) in cues.into_iter().enumerate() {
+                    if let Some(ms) = ms {
+                        if track
+                            .cues
+                            .iter()
+                            .any(|cue| cue.hot_cue == Some(slot as u32 + 1))
+                        {
+                            saved_cues_held_back += 1;
+                        } else {
+                            track.cues.push(oxidj_library::LibraryCue {
+                                hot_cue: Some(slot as u32 + 1),
+                                start_ms: ms,
+                                end_ms: None,
+                                name: String::new(),
+                                colour: None,
+                            });
+                            saved_cues_written += 1;
+                            written = true;
+                        }
+                    }
+                }
+                saved_cue_tracks += usize::from(written);
+            }
+        }
+    }
     let decisions = add_selected_computed_grids(&opened, &mut snapshot, |p| {
         !omitted.contains(&p) && (computed_grids || own_positions.contains(&p))
     })?;
@@ -1686,6 +1774,10 @@ pub fn export_library_xml(
         left_out_tracks,
         export_device_unknown: drive.is_some() && !own_positions.is_empty() && root.is_none(),
         key_suggestions_not_exported,
+        saved_cues_written,
+        saved_cue_tracks,
+        saved_cues_held_back,
+        saved_cue_conflicts,
     })
 }
 
@@ -1730,6 +1822,49 @@ mod tests {
                 sort_order: 1,
             }],
         }
+    }
+
+    #[test]
+    fn export_writes_saved_hot_cue_for_imported_track() {
+        let dir = std::env::temp_dir().join(format!(
+            "oxidj-export-saved-cue-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("catalog.sqlite");
+        let mut catalog = Catalog::open(&path).unwrap();
+        let id = catalog
+            .insert_track("fixture", "/m/Contents/a.wav", [1; 32], 1)
+            .unwrap()
+            .id;
+        catalog.set_hot_cue(id, [1; 32], 2, 1234).unwrap();
+        catalog
+            .import_library(&LibrarySnapshot {
+                tracks: vec![LibraryTrack {
+                    title: "A".into(),
+                    duration_seconds: 30,
+                    location: "file://localhost/Contents/a.wav".into(),
+                    ..LibraryTrack::default()
+                }],
+                roots: vec![LibraryNode::Playlist {
+                    name: "P".into(),
+                    members: vec![0],
+                }],
+            })
+            .unwrap();
+        drop(catalog);
+        let output = dir.join("export.xml");
+        export_library_xml(&path, &output, None, false).unwrap();
+        let xml = std::fs::read_to_string(output).unwrap();
+        assert!(
+            xml.contains("<POSITION_MARK Name=\"\" Type=\"0\" Start=\"1.234\" Num=\"1\"/>"),
+            "{xml}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

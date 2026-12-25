@@ -1037,6 +1037,7 @@ impl LibraryApp {
                     report.counts.playlists,
                     report.counts.memberships,
                 );
+                self.notice += &format!(" {} hot cues on {} tracks exported; {} held back by imported marks; {} songs have differing copies.", report.saved_cues_written, report.saved_cue_tracks, report.saved_cues_held_back, report.saved_cue_conflicts);
                 if report.key_suggestions_not_exported > 0 {
                     self.notice += &format!(
                         " {} OxiDJ key suggestions kept local, not exported.",
