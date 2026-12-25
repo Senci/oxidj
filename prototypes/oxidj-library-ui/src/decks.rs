@@ -238,6 +238,7 @@ pub(crate) struct DeckTrack {
 }
 
 impl DeckTrack {
+    #[cfg(test)]
     pub(crate) fn read(catalog: Option<&Catalog>, item: &TrackDetails) -> Self {
         Self::read_with_position(catalog, item, None)
     }
