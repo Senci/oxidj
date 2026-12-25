@@ -1,4 +1,4 @@
-# One row per song (v33) — in progress
+# One row per song (v33) — ready for review, pending final gate
 
 The library groups catalog references by **both** SHA-256 and byte length on reload. It does not delete references or change the catalog format. A group is available if any copy is available. Imported playlists retain their entries, order and counts, even when entries point to identical audio. Rekordbox metadata takes precedence over file tags and filenames. Details shows the locations and their availability for groups with multiple copies.
 
@@ -16,4 +16,4 @@ A qualifying v32 tag edit changes that copy's digest and makes it leave the iden
 
 ## Verification and limits
 
-Synthetic widget and catalog checks cover grouped selection, playlist Add/Undo, missing-copy analysis, remount selection, and conflicting cues across restart. A 4,000-song synthetic fixture with three copies per song verifies grouped row counts and stable row/group storage across a frame; it does not instrument SQLite queries. The ci-full run on e393510 failed in seven UI tests; fixes and a final clean run remain pending, as does independent review. Captures are lead-owned. No real library was accessed by this implementation run.
+Synthetic widget and catalog checks cover grouped selection, playlist Add/Undo, missing-copy analysis, remount selection, and conflicting cues across restart. A 4,000-song fixture with three copies per song verifies grouped row counts and stable row/group storage while catalog tables are renamed; a reload fails as a control. This does not detect silently ignored SQL attempts. Imported-position resolution builds a bulk position map on deck and Details loads, not per frame; its USB latency has not been measured. The full synthetic UI suite on `112d317` passed (534 passed, four ignored); the earlier ci-full on `e393510` failed, and the final clean-commit ci-full and independent review remain pending. Captures are lead-owned. No real library was accessed by this implementation run.
