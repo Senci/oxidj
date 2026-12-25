@@ -1,12 +1,12 @@
 # MVP Milestones
 
-## Matching songs v36 — in progress
+Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
+
+## Matching songs v36 — independently approved
 
 The Fits deck filter suggests songs by tempo and key, not a promise that songs
-mix well. Final acceptance and independent review remain open.
+mix well. Approved at `ac6f300`; the full gate passed twice.
 [Rules and limits](../docs/milestones/v36-matching-songs/README.md).
-
-Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
 
 ## Update from Rekordbox v35 — independently approved
 
