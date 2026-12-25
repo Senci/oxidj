@@ -208,6 +208,8 @@ fn pad_colour(n: usize, cue: Option<&LibraryCue>) -> Color32 {
 /// A track loaded on a deck (read once, on load).
 pub(crate) struct DeckTrack {
     pub(crate) id: u64,
+    pub(crate) imported_position: Option<usize>,
+    pub(crate) imported_location: Option<String>,
     pub(crate) name: String,
     /// Imported key.
     pub(crate) key: Option<String>,
@@ -237,7 +239,15 @@ pub(crate) struct DeckTrack {
 
 impl DeckTrack {
     pub(crate) fn read(catalog: Option<&Catalog>, item: &TrackDetails) -> Self {
-        let loaded = Loaded::read(catalog, item);
+        Self::read_with_position(catalog, item, None)
+    }
+
+    pub(crate) fn read_with_position(
+        catalog: Option<&Catalog>,
+        item: &TrackDetails,
+        imported_position: Option<usize>,
+    ) -> Self {
+        let loaded = Loaded::read_with_position(catalog, item, imported_position);
         let peaks = loaded.computed.ok().flatten();
         let (grid, grid_error) = match loaded.grid {
             Ok(grid) => (grid, None),
@@ -278,6 +288,8 @@ impl DeckTrack {
         let loudest = peaks.as_ref().map_or(1.0, loudest_extent);
         Self {
             id: item.track.id.as_u64(),
+            imported_position,
+            imported_location: None,
             name: std::path::Path::new(&item.track.path)
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -2034,6 +2046,15 @@ impl LibraryApp {
 
     /// Load catalog track `id` onto `deck` (0 = A).
     pub(crate) fn load_deck(&mut self, deck: usize, id: u64) {
+        self.load_deck_with_position(deck, id, None);
+    }
+
+    pub(crate) fn load_deck_with_position(
+        &mut self,
+        deck: usize,
+        id: u64,
+        imported_position: Option<usize>,
+    ) {
         self.pump_saved_cues(None);
         let Some(requested) = self.tracks.iter().find(|t| t.track.id.as_u64() == id) else {
             return;
@@ -2062,8 +2083,21 @@ impl LibraryApp {
             })
             .unwrap_or(requested);
         let id = item.track.id.as_u64();
-        let mut track = DeckTrack::read(self.catalog.as_ref().ok(), item);
-        track.name_from(self.row_of(id));
+        let mut track =
+            DeckTrack::read_with_position(self.catalog.as_ref().ok(), item, imported_position);
+        track.imported_location = imported_position.and_then(|p| {
+            self.imported_navigation
+                .as_ref()
+                .ok()?
+                .tracks
+                .get(p)
+                .map(|t| t.location.clone())
+        });
+        track.name_from(
+            imported_position
+                .and_then(|p| self.rows.imported.get(p))
+                .or_else(|| self.row_of(id)),
+        );
         self.sync_artwork_settings();
         self.notice = format!("Loaded {} to deck {}", track.name, DECKS[deck]);
         self.decks.decks[deck].load(track);
@@ -2100,8 +2134,22 @@ impl LibraryApp {
             if self.decks.decks[d].track.as_ref().unwrap().source_sha256 != item.track.sha256 {
                 continue;
             }
-            let mut track = DeckTrack::read(self.catalog.as_ref().ok(), item);
-            track.name_from(self.row_of(id));
+            let previous = self.decks.decks[d].track.as_ref().unwrap();
+            let imported_position = previous.imported_position.filter(|&p| {
+                self.imported_navigation
+                    .as_ref()
+                    .ok()
+                    .and_then(|n| n.tracks.get(p))
+                    .is_some_and(|t| Some(&t.location) == previous.imported_location.as_ref())
+            });
+            let mut track =
+                DeckTrack::read_with_position(self.catalog.as_ref().ok(), item, imported_position);
+            track.imported_location = imported_position.and(previous.imported_location.clone());
+            track.name_from(
+                imported_position
+                    .and_then(|p| self.rows.imported.get(p))
+                    .or_else(|| self.row_of(id)),
+            );
             self.decks.decks[d].track = Some(track);
             self.start_saved_cues(d, false);
         }

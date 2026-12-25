@@ -178,6 +178,14 @@ impl WaveformPrefs {
 impl Loaded {
     /// Read `item`'s computed peaks, vendor waveforms, beat grid and tempo.
     pub(crate) fn read(catalog: Option<&Catalog>, item: &TrackDetails) -> Self {
+        Self::read_with_position(catalog, item, None)
+    }
+
+    pub(crate) fn read_with_position(
+        catalog: Option<&Catalog>,
+        item: &TrackDetails,
+        imported: Option<usize>,
+    ) -> Self {
         let id = item.track.id.as_u64();
         let unavailable = || "catalog unavailable".to_string();
         let computed =
@@ -192,8 +200,9 @@ impl Loaded {
                     Err(e) => Err(e.to_string()),
                 });
         let (uri, _) = oxidj_application::location_uri(&item.track.path);
-        let position =
-            catalog.and_then(|db| db.imported_position_for_track(item.track.id).ok().flatten());
+        let position = imported.or_else(|| {
+            catalog.and_then(|db| db.imported_position_for_track(item.track.id).ok().flatten())
+        });
         let vendor = catalog.ok_or_else(unavailable).and_then(|db| {
             position
                 .map_or_else(

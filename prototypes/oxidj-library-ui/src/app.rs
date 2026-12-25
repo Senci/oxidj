@@ -829,7 +829,7 @@ impl LibraryApp {
                 .ok_or_else(|| "resolved audio reference is unavailable".to_owned())
         })();
         match result {
-            Ok(id) => self.load_deck(deck, id),
+            Ok(id) => self.load_deck_with_position(deck, id, Some(member)),
             Err(error) => self.notice = format!("Playlist load refused: {error}"),
         }
     }

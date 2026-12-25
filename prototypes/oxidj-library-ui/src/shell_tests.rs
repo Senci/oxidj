@@ -381,6 +381,55 @@ fn imported_row_prefers_exact_available_copy() {
 }
 
 #[test]
+fn imported_playlist_member_keeps_its_own_cues_across_reload() {
+    let (root, db) = catalog_root("vendor-playlist-cues");
+    let source = root.join("audio/tone-a.wav");
+    let mut catalog = Catalog::open(&db).unwrap();
+    for (i, name) in ["one.wav", "two.wav"].iter().enumerate() {
+        let dir = root.join(format!("mount-{i}/Contents"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&source, dir.join(name)).unwrap();
+        catalog.import_audio_directory(&dir).unwrap();
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    let track = |name: &str, cue: &str| LibraryTrack {
+        title: cue.into(),
+        location: format!("/Contents/{name}"),
+        cues: vec![oxidj_library::LibraryCue {
+            hot_cue: Some(1),
+            start_ms: 100,
+            end_ms: None,
+            name: cue.into(),
+            colour: None,
+        }],
+        ..Default::default()
+    };
+    catalog
+        .import_library(&LibrarySnapshot {
+            tracks: vec![track("one.wav", "First"), track("two.wav", "Second")],
+            roots: vec![],
+        })
+        .unwrap();
+    drop(catalog);
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.settle();
+    shell.app.load_imported_member(1, 0);
+    let cue = || {
+        shell.app.decks.decks[0].track.as_ref().unwrap().cues[0]
+            .name
+            .clone()
+    };
+    assert_eq!(cue(), "Second");
+    shell.app.reload();
+    assert_eq!(
+        shell.app.decks.decks[0].track.as_ref().unwrap().cues[0].name,
+        "Second"
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn imported_playlist_row_resolves_identical_mount_copies() {
     let (root, db) = catalog_root("identical-playlist");
     let source = root.join("audio/tone-a.wav");
