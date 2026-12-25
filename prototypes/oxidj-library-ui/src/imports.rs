@@ -185,6 +185,7 @@ impl LibraryApp {
             || self.waveform_job.is_some()
             || self.tempo_job.is_some()
             || self.pdb_job.is_some()
+            || self.rekordbox_update.job.is_some()
     }
 
     /// Running work for the status bar: text, done, total (0 while files are
@@ -221,6 +222,8 @@ impl LibraryApp {
         } else if self.tempo_job.is_some() {
             let (done, total, stop) = read(&self.tempo_progress);
             Some(("Analyzing tracks", done, total, stop))
+        } else if let Some(label) = self.rekordbox_update.progress() {
+            Some((label, 0, 0, Stop::Never))
         } else if self.pdb_job.is_some() {
             Some(("Importing Rekordbox library", 0, 0, Stop::Never))
         } else {
@@ -757,7 +760,7 @@ impl LibraryApp {
     // ----------------------------------------------------------- Rekordbox
 
     /// A labelled path line with a Browse button; true when it was pressed.
-    fn path_row(
+    pub(crate) fn path_row(
         ui: &mut egui::Ui,
         tokens: theme::ColorTokens,
         label: &str,

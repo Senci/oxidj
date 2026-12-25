@@ -68,6 +68,7 @@ pub(crate) struct LibraryApp {
     pub(crate) secondary_hex: String,
     pub(crate) accent_error: Option<String>,
     pub(crate) xml_path: String,
+    pub(crate) rekordbox_update: crate::library_update_ui::UpdateUi,
     pub(crate) pdb_import_open: bool,
     pub(crate) pdb_source_path: String,
     pub(crate) pdb_destination_path: String,
@@ -363,6 +364,7 @@ impl LibraryApp {
             pdb_import_open: false,
             pdb_source_path: String::new(),
             pdb_destination_path: String::new(),
+            rekordbox_update: Default::default(),
             pdb_pending: None,
             pdb_job: None,
             #[cfg(test)]

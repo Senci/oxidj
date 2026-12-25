@@ -94,6 +94,7 @@ impl LibraryApp {
         self.pump_tags(ctx);
         self.pump_tempo_job(ctx);
         self.pump_pdb_import(ctx);
+        self.pump_rekordbox_update(ctx);
         self.theme.apply(self.custom_tokens, ctx);
         let tokens = self.active_tokens();
         self.shell = ShellLayout::default();
@@ -169,6 +170,7 @@ impl LibraryApp {
         self.show_waveform_demo_window(ctx);
         self.xml_preview_window(ctx, tokens);
         self.pdb_import_window(ctx, tokens);
+        self.rekordbox_update_window(ctx, tokens);
         self.catalog_export_window(ctx, tokens);
         self.playlist_dialogs(ctx, tokens);
         self.shortcuts_dialog(ctx, tokens);
