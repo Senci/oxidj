@@ -2083,6 +2083,37 @@ fn saved_cues_repeated_shift_clear_on_empty_pad_preserves_undo() {
 }
 
 #[test]
+fn saved_cues_identical_copies_sync_both_decks() {
+    let (root, mut h) = fresh("saved-cue-copy-sync", 20.0);
+    let original = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+    let copy = root.join("copy.wav");
+    std::fs::copy(&original.path, &copy).unwrap();
+    let peer = h
+        .app
+        .catalog
+        .as_mut()
+        .unwrap()
+        .insert_track(
+            "copy-sync",
+            copy.to_str().unwrap(),
+            original.sha256,
+            original.byte_length,
+        )
+        .unwrap();
+    h.app.reload();
+    h.app.load_deck(0, original.id.as_u64());
+    h.app.load_deck(1, peer.id.as_u64());
+    h.wait_audio();
+    h.wait_cues();
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    assert_eq!(h.deck(1).pads[3], Some(5_000.0));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn saved_cues_same_track_edits_follow_event_order_not_deck_order() {
     let (root, mut h) = fresh("saved-cue-event-order", 20.0);
     h.select_and_load("a-120.wav", egui::Key::A);
