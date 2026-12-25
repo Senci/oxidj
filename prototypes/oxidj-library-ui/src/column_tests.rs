@@ -285,6 +285,38 @@ fn fits_deck_filters_the_production_playlist() {
 }
 
 #[test]
+fn matching_ten_thousand_rows_production_frame_timing() {
+    let (root, db) = catalog_root("matching-10k");
+    let tracks = Catalog::open_read_only(&db).unwrap().list_tracks().unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.app.load_deck(0, tracks[0].id.as_u64());
+    let track = shell.app.decks.decks[0].track.as_mut().unwrap();
+    track.computed_bpm = Some(120.0);
+    track.key = Some("12A".into());
+    let mut row = shell.app.rows.catalog[0].clone();
+    row.bpm = Some(120.0);
+    row.key = Some("1A".into());
+    shell.app.rows.catalog = (0..10_000)
+        .map(|i| {
+            let mut row = row.clone();
+            row.id = Some(1_000_000 + i);
+            row
+        })
+        .collect();
+    shell.app.rows.generation += 1;
+    shell.app.toggle_fit_deck();
+    let start = std::time::Instant::now();
+    shell.frame(vec![], Default::default());
+    eprintln!(
+        "10,000 synthetic matching rows, production frame build: {:?}",
+        start.elapsed()
+    );
+    assert_eq!(shell.app.fits_deck, Some(0));
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn column_drag_resize_visibility_restart_and_row_selection_in_both_tables() {
     for playlist in [false, true] {
         let (root, db) = catalog_root(if playlist {
