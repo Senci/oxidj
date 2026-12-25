@@ -165,6 +165,10 @@ pub enum Command {
     LoopOut {
         deck: usize,
     },
+    /// Leave an active loop without ever closing a new one; play state is kept.
+    LeaveLoop {
+        deck: usize,
+    },
     /// Halve (0.5) or double (2.0) the active loop from its start.
     LoopScale {
         deck: usize,
@@ -220,6 +224,7 @@ impl Command {
             | Self::RecallLoop { deck, .. }
             | Self::LoopIn { deck }
             | Self::LoopOut { deck }
+            | Self::LeaveLoop { deck }
             | Self::LoopScale { deck, .. }
             | Self::Gain { deck, .. }
             | Self::Speed { deck, .. }
@@ -551,6 +556,7 @@ impl DeckState {
                 | Command::Speed { .. }
                 | Command::LoopIn { .. }
                 | Command::LoopOut { .. }
+                | Command::LeaveLoop { .. }
                 | Command::KeyLock { .. }
         ) {
             self.primed = false;
@@ -661,6 +667,11 @@ impl DeckState {
                     && self.pos - start >= self.min_loop()
                 {
                     self.loop_range = Some((start, self.pos));
+                }
+            }
+            Command::LeaveLoop { .. } => {
+                if self.loop_range.take().is_some() {
+                    self.primed = false;
                 }
             }
             Command::LoopScale { factor, .. } => {

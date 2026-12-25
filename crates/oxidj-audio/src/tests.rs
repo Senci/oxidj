@@ -605,6 +605,40 @@ fn saved_loop_recall_is_atomic_exact_at_block_edge_and_keeps_pause() {
 }
 
 #[test]
+fn leave_loop_is_idempotent_after_out_and_keeps_transport() {
+    for keylock in [false, true] {
+        let (mut e, mut r) = setup(100_000);
+        e.send(Command::KeyLock {
+            deck: 0,
+            on: keylock,
+        });
+        e.send(Command::RecallLoop {
+            deck: 0,
+            start: 1000.0,
+            end: 10000.0,
+        });
+        e.send(Command::TogglePlay { deck: 0 });
+        render(&mut r, 1000);
+        e.send(Command::LoopOut { deck: 0 });
+        e.send(Command::LeaveLoop { deck: 0 });
+        e.send(Command::LeaveLoop { deck: 0 });
+        e.send(Command::Seek {
+            deck: 0,
+            frame: 12000.0,
+        });
+        render(&mut r, 100);
+        assert_eq!(e.deck(0).loop_range, None);
+        assert!(e.deck(0).playing && e.deck(0).frame >= 12000.0);
+        e.send(Command::TogglePlay { deck: 0 });
+        render(&mut r, 1);
+        let pos = e.deck(0).frame;
+        e.send(Command::LeaveLoop { deck: 0 });
+        render(&mut r, 1);
+        assert_eq!((e.deck(0).frame, e.deck(0).playing), (pos, false));
+    }
+}
+
+#[test]
 fn saved_loop_recall_refuses_invalid_ranges_without_changing_transport() {
     let (mut e, mut r) = setup(100_000);
     e.send(Command::RecallLoop {

@@ -1,6 +1,6 @@
 # Project Status
 
-## Saved loops (v38) — stage 1 implemented, not yet reviewed
+## Saved loops (v38) — stages 1–2 implemented, not yet reviewed
 
 Task `t_538a6343`, branch `feature/saved-loops-v38`, based on `d9601b7`.
 Format 15 preserves v14 cue rows and adds optional end/name/colour, with range
@@ -11,9 +11,16 @@ The audio callback accepts one atomic `RecallLoop` command, retains play state,
 tempo and key lock, and refuses invalid ranges without changing transport.
 Focused audio recall tests: 3 passed; RT probe: 1,500 renders, zero Rust
 alloc/free events and zero heap changes. Library tests: 234 passed.
-Stage 2 remains: replace the app worker's temporary position-only adapter with
-full pad values, save/recall/toggle loops, whole-value undo and waveform/UI marks.
-Stage 3 remains: separate loop export counts, CLI/widget acceptance, milestone
+Stage 2 replaces the worker/session/undo/pad values with full saved marks.
+Empty pads capture active loops; loop pads recall/toggle, cue pads leave loops,
+and manual scaling/OUT never edit saved ranges. Imported loops stay read-only.
+Five production-widget regressions pass, including restart, both decks, identical
+copies, full metadata undo and accessible names/length/labels. Loop regions use
+the shared detail/overview painter. FIFO busy retry/shutdown passes with complete
+loop metadata. Full UI run: 568 passed, one stale accessible-name assertion failed,
+four ignored; corrected layout assertion passes focused revalidation. Stage 3's
+final full gate must revalidate the whole tree.
+Stage 3 remains: separate loop export counts, CLI acceptance, milestone
 and public documentation, final full gate and independent review. This feature
 is not installed; older OxiDJ versions cannot open format 15 after upgrade.
 

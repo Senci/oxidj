@@ -31,20 +31,20 @@ fn each_deck_waits_for_its_own_load_even_when_other_deck_is_verified() {
     let mut held = HeldCues::new(&mut h);
     h.tap(egui::Key::Escape);
     h.select_and_load("a-120.wav", egui::Key::B);
-    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
-    assert_eq!(h.deck(1).pads[3], None);
+    assert_eq!(h.deck(0).pad_ms(3), Some(5_000.0));
+    assert_eq!(h.deck(1).pad_ms(3), None);
     // An ordinary refresh must not clear the new deck's outstanding check.
     h.app.reload();
     h.settle();
-    assert_eq!(h.deck(1).pads[3], None);
+    assert_eq!(h.deck(1).pad_ms(3), None);
     h.seek(1, 7_000.0);
     h.click(h.layout().pads[1].unwrap()[4].center());
-    assert_eq!(h.deck(1).pads[4], Some(7_000.0));
+    assert_eq!(h.deck(1).pad_ms(4), Some(7_000.0));
     held.release();
     h.wait_cues();
     for d in 0..2 {
-        assert_eq!(h.deck(d).pads[3], Some(5_000.0));
-        assert_eq!(h.deck(d).pads[4], Some(7_000.0));
+        assert_eq!(h.deck(d).pad_ms(3), Some(5_000.0));
+        assert_eq!(h.deck(d).pad_ms(4), Some(7_000.0));
     }
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
@@ -64,19 +64,19 @@ fn pending_conflict_clear_and_undo_never_leak_to_verified_deck() {
         h.tap(egui::Key::Tab); // Keyboard pad actions now target deck B.
         h.seek(1, 7_000.0);
         h.click(h.layout().pads[1].unwrap()[3].center());
-        assert_eq!(h.deck(1).pads[3], Some(7_000.0));
-        assert_eq!(h.deck(0).pads[3], existing.map(f64::from));
+        assert_eq!(h.deck(1).pad_ms(3), Some(7_000.0));
+        assert_eq!(h.deck(0).pad_ms(3), existing.map(f64::from));
         h.key(egui::Key::Num4, egui::Modifiers::SHIFT);
-        assert_eq!(h.deck(1).pads[3], None);
-        assert_eq!(h.deck(0).pads[3], existing.map(f64::from));
+        assert_eq!(h.deck(1).pad_ms(3), None);
+        assert_eq!(h.deck(0).pad_ms(3), existing.map(f64::from));
         h.key(egui::Key::Z, ctrl());
-        assert_eq!(h.deck(1).pads[3], Some(7_000.0));
-        assert_eq!(h.deck(0).pads[3], existing.map(f64::from));
+        assert_eq!(h.deck(1).pad_ms(3), Some(7_000.0));
+        assert_eq!(h.deck(0).pad_ms(3), existing.map(f64::from));
         held.release();
         h.wait_cues();
         for d in 0..2 {
             assert_eq!(
-                h.deck(d).pads[3],
+                h.deck(d).pad_ms(3),
                 Some(f64::from(existing.unwrap_or(7_000)))
             );
         }
@@ -95,11 +95,11 @@ fn refused_conditional_cue_stays_on_its_originating_deck() {
     h.select_and_load("a-120.wav", egui::Key::B);
     h.seek(1, 7_000.0);
     h.click(h.layout().pads[1].unwrap()[3].center());
-    assert_eq!(h.deck(0).pads[3], None);
+    assert_eq!(h.deck(0).pad_ms(3), None);
     held.release();
     h.wait_cues();
-    assert_eq!(h.deck(0).pads[3], None);
-    assert_eq!(h.deck(1).pads[3], Some(7_000.0));
+    assert_eq!(h.deck(0).pad_ms(3), None);
+    assert_eq!(h.deck(1).pad_ms(3), Some(7_000.0));
     assert!(
         h.deck(1)
             .saved_cues
@@ -121,10 +121,10 @@ fn stopped_worker_releases_awaiting_and_restores_cached_pads() {
     h.wait_cues();
     let mut held = HeldCues::new(&mut h);
     h.tap(egui::Key::F5);
-    assert_eq!(h.deck(0).pads[3], None);
+    assert_eq!(h.deck(0).pad_ms(3), None);
     h.app.saved_cues.disconnect_replies();
     h.settle();
-    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(h.deck(0).pad_ms(3), Some(5_000.0));
     assert!(
         h.deck(0)
             .saved_cues
@@ -148,17 +148,17 @@ fn f5_hides_cached_pads_until_its_own_check_finishes() {
     let mut held = HeldCues::new(&mut h);
     h.tap(egui::Key::F5);
     for d in 0..2 {
-        assert_eq!(h.deck(d).pads[3], None);
-        assert_eq!(h.deck(d).pads[0], Some(2_000.0));
+        assert_eq!(h.deck(d).pad_ms(3), None);
+        assert_eq!(h.deck(d).pad_ms(0), Some(2_000.0));
     }
     h.seek(0, 7_000.0);
     h.click(h.layout().pads[0].unwrap()[4].center());
-    assert_eq!(h.deck(0).pads[4], Some(7_000.0));
+    assert_eq!(h.deck(0).pad_ms(4), Some(7_000.0));
     held.release();
     h.wait_cues();
     for d in 0..2 {
-        assert_eq!(h.deck(d).pads[3], Some(5_000.0));
-        assert_eq!(h.deck(d).pads[4], Some(7_000.0));
+        assert_eq!(h.deck(d).pad_ms(3), Some(5_000.0));
+        assert_eq!(h.deck(d).pad_ms(4), Some(7_000.0));
     }
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
@@ -172,10 +172,10 @@ fn queued_conditional_press_survives_track_replacement() {
     h.seek(0, 7_000.0);
     h.click(h.layout().pads[0].unwrap()[3].center());
     h.select_and_load("b-124.wav", egui::Key::A);
-    assert_eq!(h.deck(0).pads[3], None);
+    assert_eq!(h.deck(0).pad_ms(3), None);
     held.release();
     h.wait_cues();
-    assert_eq!(h.deck(0).pads[3], None);
+    assert_eq!(h.deck(0).pad_ms(3), None);
     assert_eq!(saved(&h, "a-120.wav", 4), Some(7_000));
     assert_eq!(saved(&h, "b-124.wav", 4), None);
     drop(h);
@@ -203,10 +203,10 @@ fn first_load_reply_cannot_verify_a_replacement_load() {
     first.release();
     wait_worker_took_gate(&h);
     h.settle();
-    assert_eq!(h.deck(0).pads[3], None, "A's reply must not verify B");
+    assert_eq!(h.deck(0).pad_ms(3), None, "A's reply must not verify B");
     second.release();
     h.wait_cues();
-    assert_eq!(h.deck(0).pads[3], Some(6_000.0));
+    assert_eq!(h.deck(0).pad_ms(3), Some(6_000.0));
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -242,12 +242,12 @@ fn pending_set_clear_and_undo_preserve_discovered_cues() {
             h.select_and_load("a-120.wav", egui::Key::A);
             h.seek(0, 7_000.0);
             h.click(h.layout().pads[0].unwrap()[3].center());
-            assert_eq!(h.deck(0).pads[3], Some(7_000.0));
+            assert_eq!(h.deck(0).pad_ms(3), Some(7_000.0));
             h.key(egui::Key::Num4, egui::Modifiers::SHIFT);
-            assert_eq!(h.deck(0).pads[3], None);
+            assert_eq!(h.deck(0).pad_ms(3), None);
             if undo {
                 h.key(egui::Key::Z, ctrl());
-                assert_eq!(h.deck(0).pads[3], Some(7_000.0));
+                assert_eq!(h.deck(0).pad_ms(3), Some(7_000.0));
             }
             held.release();
             h.wait_cues();
@@ -257,7 +257,7 @@ fn pending_set_clear_and_undo_preserve_discovered_cues() {
                 expected,
                 "existing={existing:?}, undo={undo}"
             );
-            assert_eq!(h.deck(0).pads[3], expected.map(f64::from));
+            assert_eq!(h.deck(0).pad_ms(3), expected.map(f64::from));
             drop(h);
             std::fs::remove_dir_all(root).unwrap();
         }
@@ -274,7 +274,7 @@ fn failed_file_check_still_reads_catalog_cues() {
     std::fs::remove_file(root.join("audio/a-120.wav")).unwrap();
     held.release();
     h.wait_cues();
-    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(h.deck(0).pad_ms(3), Some(5_000.0));
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -290,7 +290,7 @@ fn readonly_pending_press_keeps_the_discovered_saved_cue() {
     h.click(h.layout().pads[0].unwrap()[3].center());
     held.release();
     h.wait_cues();
-    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(h.deck(0).pad_ms(3), Some(5_000.0));
     assert_eq!(saved(&h, "a-120.wav", 4), Some(5_000));
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
@@ -319,7 +319,7 @@ fn clear_and_undo_after_load_reply_still_use_conditional_ownership() {
         h.wait_cues();
         assert_eq!(saved(&h, "a-120.wav", 4), Some(existing.unwrap_or(7_000)));
         assert_eq!(
-            h.deck(0).pads[3],
+            h.deck(0).pad_ms(3),
             Some(f64::from(existing.unwrap_or(7_000)))
         );
         drop(h);
@@ -339,12 +339,12 @@ fn pending_press_does_not_overwrite_saved_cue() {
     let mut held = HeldCues::new(&mut h);
     h.tap(egui::Key::Escape);
     h.select_and_load("a-120.wav", egui::Key::B);
-    let before_press = h.deck(1).pads[3];
+    let before_press = h.deck(1).pad_ms(3);
     h.seek(1, 7_000.0);
     h.click(h.layout().pads[1].unwrap()[3].center());
     held.release();
     h.wait_cues();
-    let actual = h.deck(1).pads[3];
+    let actual = h.deck(1).pad_ms(3);
     let saved = h
         .app
         .catalog
@@ -376,7 +376,7 @@ fn changed_audio_never_gets_cached_pad_while_verification_pending() {
     h.tap(egui::Key::Escape);
     h.select_and_load("a-120.wav", egui::Key::B);
     assert!(h.deck(1).ready());
-    let actual = h.deck(1).pads[3];
+    let actual = h.deck(1).pad_ms(3);
     held.release();
     h.wait_cues();
     drop(held);
