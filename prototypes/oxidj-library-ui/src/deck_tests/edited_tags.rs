@@ -1,6 +1,76 @@
 //! Real encoded files, real production widgets, fresh-app restart.
 
 #[test]
+fn edited_tags_add_folder_summary_survives_batch_done_during_reload() {
+    for waveform_first in [true, false] {
+        let (root, db, old) = fixture(&format!("nested-summary-{waveform_first}"), "flac");
+        retag(Path::new(&old.path), "Retagged existing file", false);
+        std::fs::write(root.join("audio/new.flac"), FLAC).unwrap();
+        let mut h = Harness::new(db);
+        let mut cues = HeldCues::new(&mut h);
+        let waveform_gate =
+            (!waveform_first).then(|| std::sync::Arc::new(std::sync::Barrier::new(2)));
+        h.app.waveform_gate = waveform_gate.clone();
+        h.app.import_root = root.join("audio").to_string_lossy().into_owned();
+        h.key(
+            egui::Key::O,
+            egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        );
+        click_named(&mut h, "Add this folder");
+        let deadline = std::time::Instant::now() + ASYNC_TEST_TIMEOUT;
+        while h.app.import_job.is_some() || (waveform_first && h.app.waveform_job.is_some()) {
+            assert!(std::time::Instant::now() < deadline, "import finishes");
+            h.settle();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cues.release();
+        h.app
+            .saved_cues
+            .batch_done_during_reload(ASYNC_TEST_TIMEOUT);
+        h.settle();
+        assert!(
+            h.app.notice.starts_with("Import: 1 track added"),
+            "{}",
+            h.app.notice
+        );
+        assert!(
+            h.app
+                .notice
+                .contains("1 kept, 0 changed audio, 0 could not check"),
+            "{}",
+            h.app.notice
+        );
+        if let Some(gate) = waveform_gate {
+            gate.wait();
+        }
+        wait_jobs(&mut h);
+        assert!(
+            h.app.notice.starts_with("Import: 1 track added"),
+            "{}",
+            h.app.notice
+        );
+        assert!(
+            h.app
+                .notice
+                .contains("1 kept, 0 changed audio, 0 could not check"),
+            "{}",
+            h.app.notice
+        );
+        assert!(
+            h.app.notice.contains("1 waveform ready"),
+            "{}",
+            h.app.notice
+        );
+        drop(h);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn edited_tags_add_folder_keeps_import_and_tag_counts_in_both_completion_orders() {
     for tags_first in [true, false] {
         let (root, db, old) = fixture(&format!("mixed-summary-{tags_first}"), "flac");
@@ -24,7 +94,7 @@ fn edited_tags_add_folder_keeps_import_and_tag_counts_in_both_completion_orders(
             },
         );
         click_named(&mut h, "Add this folder");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        let deadline = std::time::Instant::now() + ASYNC_TEST_TIMEOUT;
         loop {
             h.settle();
             let import_done = h.app.import_job.is_none();
@@ -102,7 +172,7 @@ fn edited_tags_exit_discards_batch_but_drains_accepted_cue() {
     }
     let mut held = HeldCues::new(&mut h);
     h.tap(egui::Key::F5);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + ASYNC_TEST_TIMEOUT;
     while h.app.saved_cues.gate.lock().unwrap().is_some() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -135,7 +205,7 @@ fn edited_tags_already_current_catalog_does_not_count_as_kept() {
     retag(Path::new(&old.path), "Moved elsewhere", false);
     let mut held = HeldCues::new(&mut h);
     h.app.check_track_sources(&[old.id.as_u64()]);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + ASYNC_TEST_TIMEOUT;
     while h.app.saved_cues.gate.lock().unwrap().is_some() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -200,7 +270,7 @@ fn edited_tags_deck_load_and_cue_preempt_batch_and_stop_never_drops_deck_load() 
     let mut h = Harness::new(db);
     let mut first = HeldCues::new(&mut h);
     h.tap(egui::Key::F5);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + ASYNC_TEST_TIMEOUT;
     while h.app.saved_cues.gate.lock().unwrap().is_some() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -212,7 +282,7 @@ fn edited_tags_deck_load_and_cue_preempt_batch_and_stop_never_drops_deck_load() 
     *h.app.saved_cues.batch_gate.lock().unwrap() = Some(barrier.clone());
     let mut rest = HeldCues(Some(barrier));
     first.release();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    let deadline = std::time::Instant::now() + ASYNC_TEST_TIMEOUT;
     loop {
         h.settle();
         let saved = h
@@ -703,7 +773,7 @@ fn edited_tags_encoded_widgets_keep_preparation_and_restart() {
         h.tap(egui::Key::F5);
         wait_jobs(&mut h);
         assert_eq!(h.app.rows.catalog[0].title, "Cover title");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + ASYNC_TEST_TIMEOUT;
         while h.deck(0).art.is_loading() {
             assert!(std::time::Instant::now() < deadline);
             h.settle();
@@ -904,7 +974,7 @@ fn edited_tags_loaded_names_refresh_without_resetting_decks() {
         h.app.rows.tag_gate = Some(gate.clone());
         let mut held = HeldCues(Some(gate));
         h.tap(egui::Key::F5);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + ASYNC_TEST_TIMEOUT;
         while h.app.busy() || !h.app.saved_cues.is_idle() {
             h.settle();
             assert!(std::time::Instant::now() < deadline);
@@ -955,7 +1025,7 @@ fn edited_tags_analyze_inflight_move_keeps_pad_edits_across_restart() {
     let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
     h.app.tempo_step_gate = Some(gate.clone());
     click_named(&mut h, "Analyze selected tracks: BPM, grid and key");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + ASYNC_TEST_TIMEOUT;
     while h
         .app
         .tempo_progress

@@ -891,7 +891,7 @@ fn deck_catalog_with_bpm(root: &Path, seconds: f32, bpm: f64) -> PathBuf {
 
 // Hang guard, not a performance assertion: shared-machine decode/check jobs
 // may be starved by unrelated projects while widget frames remain responsive.
-const ASYNC_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+pub(super) const ASYNC_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 mod edited_tags;
 mod verification_regression;

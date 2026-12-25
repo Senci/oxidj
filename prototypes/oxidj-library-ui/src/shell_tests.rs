@@ -1253,7 +1253,7 @@ fn import_references_queues_new_tracks_and_reloads_waveforms_on_completion() {
         shell.app.waveform_job.is_none(),
         "same-waveform imports are not queued for recomputation"
     );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + super::deck_tests::ASYNC_TEST_TIMEOUT;
     while shell.app.saved_cues.source_progress.is_some() {
         assert!(
             std::time::Instant::now() < deadline,

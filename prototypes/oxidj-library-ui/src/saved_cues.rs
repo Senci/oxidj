@@ -250,6 +250,10 @@ struct UndoClear {
 #[derive(Default)]
 pub(crate) struct SavedCues {
     worker: Option<Worker>,
+    #[cfg(test)]
+    test_replies: std::collections::VecDeque<Reply>,
+    #[cfg(test)]
+    reply_before_reload: Option<Reply>,
     sessions: HashMap<Key, Session>,
     pending: usize,
     pub(crate) source_progress: Option<std::sync::Arc<crate::imports::Progress>>,
@@ -461,6 +465,29 @@ impl SavedCues {
     #[cfg(test)]
     pub(crate) fn is_idle(&self) -> bool {
         self.pending == 0
+    }
+
+    /// Hold a real BatchDone until the outer drain has finished. The nested
+    /// reload pump then receives it at the exact race boundary, without sleeps.
+    #[cfg(test)]
+    pub(crate) fn batch_done_during_reload(&mut self, timeout: std::time::Duration) {
+        let worker = self.worker.as_ref().unwrap();
+        loop {
+            let reply = worker
+                .rx
+                .recv_timeout(timeout)
+                .expect("source batch finishes");
+            if matches!(reply, Reply::BatchDone(_)) {
+                self.reply_before_reload = Some(reply);
+                break;
+            }
+            self.test_replies.push_back(reply);
+        }
+        assert!(
+            self.test_replies
+                .iter()
+                .any(|r| matches!(r, Reply::Rebound(..)))
+        );
     }
 
     #[cfg(test)]
@@ -1008,7 +1035,15 @@ impl LibraryApp {
         let mut batch_summary = None;
         let mut import_batch_done = false;
         while let Some(worker) = &self.saved_cues.worker {
-            let reply = match worker.rx.try_recv() {
+            #[cfg(test)]
+            let next = self
+                .saved_cues
+                .test_replies
+                .pop_front()
+                .map_or_else(|| worker.rx.try_recv(), Ok);
+            #[cfg(not(test))]
+            let next = worker.rx.try_recv();
+            let reply = match next {
                 Ok(reply) => reply,
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -1215,10 +1250,17 @@ impl LibraryApp {
             self.saved_cues.apply(&key, &mut self.decks.decks);
         }
         if source_rebound || source_replaced {
-            self.reload();
+            #[cfg(test)]
+            if let Some(reply) = self.saved_cues.reply_before_reload.take() {
+                self.saved_cues.test_replies.push_back(reply);
+            }
             if source_rebound {
                 self.notice = "Tags changed; cues, grid, BPM and key were kept.".into();
             }
+            // reload -> refresh_decks can drain BatchDone reentrantly. Publish
+            // the fallback notice first so a completed import summary wins;
+            // any reload error must also remain visible.
+            self.reload();
         }
         if let Some(summary) = batch_summary {
             if import_batch_done && self.waveform_job.is_some() {
