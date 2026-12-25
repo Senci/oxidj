@@ -11,7 +11,9 @@ fn ctrl() -> egui::Modifiers {
 fn saved(h: &Harness, name: &str, slot: u8) -> Option<u32> {
     let c = h.app.catalog.as_ref().unwrap();
     let t = track_of(c, name).track;
-    c.hot_cue(t.id, t.sha256, slot).unwrap()
+    c.hot_cue(t.id, t.sha256, slot)
+        .unwrap()
+        .map(|cue| cue.start_ms)
 }
 
 fn seed(h: &mut Harness, name: &str, ms: u32) {
@@ -223,7 +225,7 @@ fn queued_conditional_press_is_drained_on_app_close() {
     drop(h);
     let c = Catalog::open(&db).unwrap();
     let t = track_of(&c, "a-120.wav").track;
-    assert_eq!(c.hot_cue(t.id, t.sha256, 4).unwrap(), Some(7_000));
+    assert_eq!(c.hot_cue(t.id, t.sha256, 4).unwrap(), Some(7_000.into()));
     drop(c);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -356,7 +358,7 @@ fn pending_press_does_not_overwrite_saved_cue() {
     std::fs::remove_dir_all(root).unwrap();
     assert_eq!(before_press, None, "unverified saved cue must be hidden");
     assert_eq!(actual, Some(5_000.0));
-    assert_eq!(saved, Some(5_000));
+    assert_eq!(saved, Some(5_000.into()));
     assert_eq!(notice, "Pad 4 already had a saved hot cue; kept it");
 }
 

@@ -151,6 +151,13 @@ pub enum Command {
         deck: usize,
         frame: f64,
     },
+    /// Atomically recall a saved loop: seek to start and activate [start, end),
+    /// preserving play/preview, speed and key lock. Invalid ranges do nothing.
+    RecallLoop {
+        deck: usize,
+        start: f64,
+        end: f64,
+    },
     LoopIn {
         deck: usize,
     },
@@ -210,6 +217,7 @@ impl Command {
             | Self::CueDown { deck }
             | Self::CueUp { deck }
             | Self::Seek { deck, .. }
+            | Self::RecallLoop { deck, .. }
             | Self::LoopIn { deck }
             | Self::LoopOut { deck }
             | Self::LoopScale { deck, .. }
@@ -526,6 +534,15 @@ impl DeckState {
     }
 
     fn apply_command(&mut self, command: Command) {
+        if let Command::RecallLoop { start, end, .. } = command
+            && (!start.is_finite()
+                || !end.is_finite()
+                || start < 0.0
+                || end > self.frames()
+                || end - start < self.min_loop())
+        {
+            return;
+        }
         // Every jump or start restarts the stretch history; tempo, gain and
         // loop edges at the current position do not.
         if !matches!(
@@ -628,6 +645,11 @@ impl DeckState {
                         self.previewing = false;
                     }
                 }
+            }
+            Command::RecallLoop { start, end, .. } => {
+                self.pos = start;
+                self.loop_in = Some(start);
+                self.loop_range = Some((start, end));
             }
             Command::LoopIn { .. } => self.loop_in = Some(self.pos),
             Command::LoopOut { .. } => {

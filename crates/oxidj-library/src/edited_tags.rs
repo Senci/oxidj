@@ -167,7 +167,7 @@ impl Catalog {
             let owners = crate::tempo_store::cue_holders(&tx, id, &expected.sha256)?;
             let local: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM track_hot_cues WHERE track_id=?1 AND source_sha256=?2)", params![id, expected.sha256.as_slice()], |r| r.get(0))?;
             if !local && let Some(&owner) = owners.first() {
-                tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) SELECT ?1,slot,position_ms,source_sha256 FROM track_hot_cues WHERE track_id=?2 AND source_sha256=?3 ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256 WHERE track_hot_cues.source_sha256<>?4", params![id, owner, expected.sha256.as_slice(), digest.as_slice()])?;
+                tx.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256,end_ms,name,red,green,blue) SELECT ?1,slot,position_ms,source_sha256,end_ms,name,red,green,blue FROM track_hot_cues WHERE track_id=?2 AND source_sha256=?3 ON CONFLICT(track_id,slot) DO UPDATE SET position_ms=excluded.position_ms,source_sha256=excluded.source_sha256,end_ms=excluded.end_ms,name=excluded.name,red=excluded.red,green=excluded.green,blue=excluded.blue WHERE track_hot_cues.source_sha256<>?4", params![id, owner, expected.sha256.as_slice(), digest.as_slice()])?;
             }
             let owners = crate::tempo_store::correction_holders(&tx, id, &expected.sha256, false)?;
             let local: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM track_grid_corrections WHERE track_id=?1 AND source_sha256=?2)", params![id, expected.sha256.as_slice()], |r| r.get(0))?;
@@ -308,7 +308,7 @@ mod tests {
             db.reconcile_source(&copy, new, length, Some(&peaks()), false)
                 .unwrap()
         );
-        assert_eq!(db.hot_cue(copy.id, new, 1).unwrap(), Some(200));
+        assert_eq!(db.hot_cue(copy.id, new, 1).unwrap(), Some(200.into()));
         assert_eq!(db.computed_beat_grid(copy.id).unwrap().unwrap().grid, grid);
         assert_eq!(db.grid_correction(copy.id, new).unwrap(), Some(125.5));
         assert_eq!(db.computed_tempos().unwrap()[&copy.id].0, 120.0);
@@ -504,8 +504,43 @@ mod tests {
             db.reconcile_source(&copy, new, length, Some(&peaks()), false)
                 .unwrap()
         );
-        assert_eq!(db.hot_cue(copy.id, new, 1).unwrap(), Some(200));
-        assert_eq!(db.hot_cue(track.id, track.sha256, 1).unwrap(), Some(200));
+        assert_eq!(db.hot_cue(copy.id, new, 1).unwrap(), Some(200.into()));
+        assert_eq!(
+            db.hot_cue(track.id, track.sha256, 1).unwrap(),
+            Some(200.into())
+        );
+    }
+
+    #[test]
+    fn retagging_duplicate_preserves_complete_saved_loop() {
+        let (root, mut db, track, _, _) = setup();
+        let cue = crate::SavedHotCue {
+            start_ms: 200,
+            end_ms: Some(1200),
+            name: Some("Full metadata".into()),
+            colour: Some([7, 8, 9]),
+        };
+        db.set_hot_cue(track.id, track.sha256, 1, cue.clone())
+            .unwrap();
+        let path = root.path().join("duplicate.wav");
+        std::fs::write(&path, b"old").unwrap();
+        let copy = db
+            .insert_track(
+                "loop-copy",
+                path.to_str().unwrap(),
+                track.sha256,
+                track.byte_length,
+            )
+            .unwrap();
+        db.store_waveform(copy.id, copy.sha256, &peaks()).unwrap();
+        std::fs::write(&path, b"new duplicate tags").unwrap();
+        let (new, length) = crate::file_sha256(&path).unwrap();
+        assert!(
+            db.reconcile_source(&copy, new, length, Some(&peaks()), false)
+                .unwrap()
+        );
+        assert_eq!(db.hot_cue(copy.id, new, 1).unwrap(), Some(cue.clone()));
+        assert_eq!(db.hot_cue(track.id, track.sha256, 1).unwrap(), Some(cue));
     }
 
     #[test]
@@ -526,7 +561,10 @@ mod tests {
         let (new, length) = crate::file_sha256(&path).unwrap();
         assert!(db.reconcile_source(&copy, new, length, None, true).is_err());
         assert_eq!(db.read_track(copy.id).unwrap().unwrap(), copy);
-        assert_eq!(db.hot_cue(copy.id, copy.sha256, 1).unwrap(), Some(200));
+        assert_eq!(
+            db.hot_cue(copy.id, copy.sha256, 1).unwrap(),
+            Some(200.into())
+        );
     }
 
     #[test]
@@ -576,7 +614,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, (new.to_vec(), 125.5));
-        assert_eq!(db.hot_cue(copy.id, new, 1).unwrap(), Some(200));
+        assert_eq!(db.hot_cue(copy.id, new, 1).unwrap(), Some(200.into()));
     }
 
     #[test]
@@ -611,7 +649,7 @@ mod tests {
         );
         assert_eq!(db.computed_beat_grid(track.id).unwrap().unwrap().grid, grid);
         assert_eq!(db.computed_tempos().unwrap()[&track.id].0, 123.0);
-        assert_eq!(db.hot_cues(track.id, new).unwrap()[0], Some(200));
+        assert_eq!(db.hot_cues(track.id, new).unwrap()[0], Some(200.into()));
         assert_eq!(
             db.read_waveform(track.id).unwrap().unwrap().source_sha256,
             new
@@ -639,7 +677,10 @@ mod tests {
             db.read_waveform(track.id).unwrap().unwrap().source_sha256,
             track.sha256
         );
-        assert_eq!(db.hot_cues(track.id, track.sha256).unwrap()[0], Some(200));
+        assert_eq!(
+            db.hot_cues(track.id, track.sha256).unwrap()[0],
+            Some(200.into())
+        );
     }
     #[test]
     fn changed_again_or_no_proof_never_writes_preparation() {
@@ -671,7 +712,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             other.hot_cues(track.id, new).unwrap()[..2],
-            [Some(200), Some(400)]
+            [Some(200.into()), Some(400.into())]
         );
         assert!(other.set_hot_cue(track.id, track.sha256, 3, 600).is_err());
     }
@@ -696,7 +737,7 @@ mod tests {
         assert_eq!(db.read_track(track.id).unwrap().unwrap(), track);
         assert_eq!(
             db.hot_cues(track.id, track.sha256).unwrap()[..2],
-            [Some(200), Some(400)]
+            [Some(200.into()), Some(400.into())]
         );
     }
     #[test]
@@ -734,7 +775,10 @@ mod tests {
             Err(CatalogError::UnsupportedSchema(13))
         ));
         assert_eq!(db.read_track(track.id).unwrap().unwrap(), track);
-        assert_eq!(db.hot_cues(track.id, track.sha256).unwrap()[0], Some(200));
+        assert_eq!(
+            db.hot_cues(track.id, track.sha256).unwrap()[0],
+            Some(200.into())
+        );
     }
     #[test]
     fn unusable_or_mismatched_waveforms_fail_closed() {

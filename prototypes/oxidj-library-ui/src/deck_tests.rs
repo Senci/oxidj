@@ -304,7 +304,7 @@ fn saved_cue_pad_exports_through_real_app_button_and_reports_plain_words() {
             .unwrap()
             .hot_cue(a.id, a.sha256, 4)
             .unwrap(),
-        Some(2345)
+        Some(2345.into())
     );
     let output = root.join("pad-export.xml");
     h.app.catalog_export_open = true;
@@ -1877,7 +1877,7 @@ fn edited_tags_f5_keeps_real_pad_and_source_identity() {
             .unwrap()
             .hot_cues(old.id, new.sha256)
             .unwrap()[3],
-        Some(5_000)
+        Some(5_000.into())
     );
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
@@ -1893,7 +1893,7 @@ fn saved_cues_real_pad_survives_application_restart() {
     let catalog = Catalog::open(&db).unwrap();
     let track = track_of(&catalog, "a-120.wav").track;
     let start = std::time::Instant::now();
-    while catalog.hot_cue(track.id, track.sha256, 4).unwrap() != Some(5_000)
+    while catalog.hot_cue(track.id, track.sha256, 4).unwrap() != Some(5_000.into())
         && start.elapsed().as_secs() < 3
     {
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1901,7 +1901,7 @@ fn saved_cues_real_pad_survives_application_restart() {
     }
     assert_eq!(
         catalog.hot_cue(track.id, track.sha256, 4).unwrap(),
-        Some(5_000)
+        Some(5_000.into())
     );
     drop(catalog);
     drop(h);
@@ -1976,7 +1976,7 @@ fn saved_cues_clear_ctrl_z_restores_real_pad_and_preserves_playlist_undo() {
     let track = track_of(&catalog, "a-120.wav").track;
     assert_eq!(
         catalog.hot_cue(track.id, track.sha256, 4).unwrap(),
-        Some(5_000)
+        Some(5_000.into())
     );
     drop(catalog);
     drop(h);
@@ -2034,7 +2034,7 @@ fn saved_cues_writes_survive_source_removal_after_load() {
             .unwrap()
             .hot_cue(track.id, track.sha256, 4)
             .unwrap(),
-        Some(5_000)
+        Some(5_000.into())
     );
     h.clear_pad_menu(0, 3);
     h.wait_cues();
@@ -2118,7 +2118,7 @@ fn saved_cues_playlist_refresh_keeps_cues_when_audio_disappears() {
             .unwrap()
             .hot_cue(track.id, track.sha256, 4)
             .unwrap(),
-        Some(5_000)
+        Some(5_000.into())
     );
     h.clear_pad_menu(0, 3);
     h.wait_cues();
@@ -2156,7 +2156,7 @@ fn saved_cues_repeated_shift_clear_on_empty_pad_preserves_undo() {
             .unwrap()
             .hot_cue(track.id, track.sha256, 4)
             .unwrap(),
-        Some(5_000)
+        Some(5_000.into())
     );
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
@@ -2403,7 +2403,7 @@ fn saved_cues_retry_failed_slots_and_clear_warning_on_success() {
             .unwrap()
             .hot_cue(track.id, track.sha256, 4)
             .unwrap(),
-        Some(5_000)
+        Some(5_000.into())
     );
     assert_eq!(
         h.app
@@ -2412,7 +2412,7 @@ fn saved_cues_retry_failed_slots_and_clear_warning_on_success() {
             .unwrap()
             .hot_cue(track.id, track.sha256, 5)
             .unwrap(),
-        Some(7_000)
+        Some(7_000.into())
     );
     assert!(h.deck(0).saved_cues.note.is_none());
     drop(sql);
@@ -2462,7 +2462,7 @@ fn saved_cues_failed_writes_remain_session_only_and_do_not_claim_success() {
     let track = track_of(&catalog, "a-120.wav").track;
     assert_eq!(
         catalog.hot_cue(track.id, track.sha256, 4).unwrap(),
-        Some(5_000)
+        Some(5_000.into())
     );
     assert_eq!(catalog.hot_cue(track.id, track.sha256, 5).unwrap(), None);
     drop(catalog);
@@ -2557,7 +2557,7 @@ fn saved_cues_same_process_reload_rejects_cached_cues_after_source_change() {
             .unwrap()
             .hot_cue(track.id, track.sha256, 4)
             .unwrap(),
-        Some(5_000)
+        Some(5_000.into())
     );
     assert_eq!(
         h.app
@@ -2597,11 +2597,11 @@ fn saved_cues_hash_mismatch_refuses_restore_and_write_without_losing_session_edi
     let track = track_of(&catalog, "a-120.wav").track;
     assert_eq!(
         catalog.hot_cue(track.id, track.sha256, 4).unwrap(),
-        Some(5_000)
+        Some(5_000.into())
     );
     assert_eq!(
         catalog.hot_cue(track.id, track.sha256, 5).unwrap(),
-        Some(7_000)
+        Some(7_000.into())
     );
     drop(catalog);
     drop(h);
@@ -2693,7 +2693,7 @@ fn saved_cues_and_background_waveform_analysis_share_catalog_without_blocking_fr
             .unwrap()
             .hot_cue(track.id, track.sha256, 4)
             .unwrap(),
-        Some(captured.round() as u32)
+        Some((captured.round() as u32).into())
     );
     drop(lock);
     drop(h);
@@ -2762,11 +2762,11 @@ fn saved_cues_held_worker_preserves_edits_clears_and_replacement_identity() {
     let catalog = Catalog::open(&h.app.db_path).unwrap();
     assert_eq!(
         catalog.hot_cue(track.id, track.sha256, 4).unwrap(),
-        Some(4_500)
+        Some(4_500.into())
     );
     assert_eq!(
         catalog.hot_cue(track.id, track.sha256, 5).unwrap(),
-        Some(7_000)
+        Some(7_000.into())
     );
     drop(catalog);
     drop(held);

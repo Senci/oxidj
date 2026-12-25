@@ -690,7 +690,7 @@ fn update_widget_busy_stale_and_default_keep_preserve_loaded_transport() {
             .unwrap()
             .hot_cue(track.id, track.sha256, 8)
             .unwrap(),
-        Some(expected_pad as u32)
+        Some((expected_pad as u32).into())
     );
     drop(restarted);
     std::fs::remove_dir_all(root).unwrap();
@@ -763,7 +763,7 @@ fn update_widget_locked_pad_then_immediate_close_flushes_without_blocking_frame(
             .unwrap()
             .hot_cue(track.id, track.sha256, 8)
             .unwrap(),
-        Some(pad as u32)
+        Some((pad as u32).into())
     );
     // Update worker may still be copying; its completion is independent of UI.
     let start = std::time::Instant::now();

@@ -1691,11 +1691,11 @@ pub fn export_library_xml(
                 .iter()
                 .filter_map(|id| saved.get(id).map(|set| (*id, set)))
                 .min_by_key(|(id, set)| (set.holder != *id, set.holder.as_u64()))
-                .map(|(_, set)| set.cues);
+                .map(|(_, set)| set.cues.clone());
             if let Some(cues) = selected {
                 let mut written = false;
-                for (slot, ms) in cues.into_iter().enumerate() {
-                    if let Some(ms) = ms {
+                for (slot, cue) in cues.into_iter().enumerate() {
+                    if let Some(cue) = cue {
                         if track
                             .cues
                             .iter()
@@ -1705,10 +1705,10 @@ pub fn export_library_xml(
                         } else {
                             track.cues.push(oxidj_library::LibraryCue {
                                 hot_cue: Some(slot as u32 + 1),
-                                start_ms: ms,
-                                end_ms: None,
-                                name: String::new(),
-                                colour: None,
+                                start_ms: cue.start_ms,
+                                end_ms: cue.end_ms,
+                                name: cue.name.unwrap_or_default(),
+                                colour: cue.colour,
                             });
                             saved_cues_written += 1;
                             written = true;

@@ -48,11 +48,12 @@ pub use imported_library::{
 pub use key_store::StoredKey;
 pub use oxidj_core::TrackId;
 pub use tempo_store::{
-    EffectiveHotCues, LibraryComputedGrid, StoredBeatGrid, TEMPO_GRID_FORMAT_VERSION, TempoBasis,
+    EffectiveHotCues, LibraryComputedGrid, SavedHotCue, StoredBeatGrid, TEMPO_GRID_FORMAT_VERSION,
+    TempoBasis,
 };
 pub use waveform_store::{StoredWaveform, VendorWaveform, WAVEFORM_FORMAT_VERSION};
 
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 const MIGRATION_LIST: &[M<'static>] = &[
     M::up(
         "CREATE TABLE tracks (\
@@ -237,6 +238,15 @@ const MIGRATION_LIST: &[M<'static>] = &[
             source_sha256 BLOB NOT NULL CHECK (length(source_sha256) = 32),\
             key_code INTEGER CHECK (key_code BETWEEN 0 AND 23)\
         );",
+    ),
+    // Saved loops and optional pad metadata. ALTER preserves every cue and source.
+    M::up(
+        "ALTER TABLE track_hot_cues ADD COLUMN end_ms INTEGER CHECK (end_ms > position_ms);\
+         ALTER TABLE track_hot_cues ADD COLUMN name TEXT;\
+         ALTER TABLE track_hot_cues ADD COLUMN red INTEGER CHECK (red BETWEEN 0 AND 255);\
+         ALTER TABLE track_hot_cues ADD COLUMN green INTEGER CHECK (green BETWEEN 0 AND 255);\
+         ALTER TABLE track_hot_cues ADD COLUMN blue INTEGER CHECK (blue BETWEEN 0 AND 255)\
+           CHECK ((red IS NULL) = (green IS NULL) AND (green IS NULL) = (blue IS NULL));",
     ),
 ];
 const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRATION_LIST);
@@ -520,6 +530,9 @@ impl Catalog {
                     "SELECT track_id,algorithm,source_sha256,key_code FROM track_keys LIMIT 0",
                 )?;
             }
+        }
+        if version >= 15 {
+            connection.prepare("SELECT end_ms,name,red,green,blue FROM track_hot_cues LIMIT 0")?;
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;
         let journal_mode: String =
@@ -1136,9 +1149,9 @@ impl Catalog {
         id: Option<i64>,
     ) -> Result<std::collections::HashMap<oxidj_core::TrackId, PreparationConflicts>, CatalogError>
     {
-        type CopyPreparation = (oxidj_core::TrackId, Vec<(u8, u32)>, Option<f64>);
+        type CopyPreparation = (oxidj_core::TrackId, Vec<(u8, SavedHotCue)>, Option<f64>);
         let mut stmt = self.connection.prepare(
-            "SELECT t.id,t.sha256,t.byte_length,h.slot,h.position_ms,c.beat_one_ms \
+            "SELECT t.id,t.sha256,t.byte_length,h.slot,h.position_ms,h.end_ms,h.name,h.red,h.green,h.blue,c.beat_one_ms \
              FROM tracks t LEFT JOIN track_hot_cues h ON h.track_id=t.id AND h.source_sha256=t.sha256 \
              LEFT JOIN track_grid_corrections c ON c.track_id=t.id AND c.source_sha256=t.sha256 \
              WHERE ?1 IS NULL OR (t.sha256=(SELECT sha256 FROM tracks WHERE id=?1) \
@@ -1157,14 +1170,14 @@ impl Catalog {
             let key = (row.get(1)?, row.get(2)?);
             let entries = groups.entry(key).or_default();
             if entries.last().is_none_or(|entry| entry.0 != id) {
-                entries.push((id, Vec::new(), row.get(5)?));
+                entries.push((id, Vec::new(), row.get(10)?));
             }
             if let Some(slot) = row.get::<_, Option<u8>>(3)? {
                 entries
                     .last_mut()
                     .expect("entry just inserted")
                     .1
-                    .push((slot, row.get(4)?));
+                    .push((slot, tempo_store::read_cue(row, 4)?));
             }
         }
         let mut result = std::collections::HashMap::new();
@@ -1424,6 +1437,21 @@ fn validate_database(path: &Path) -> Result<(), CatalogError> {
     )?;
     connection.prepare(
         "SELECT operation_id, track_id, path, sha256, byte_length FROM operations LIMIT 0",
+    )?;
+    validate_table_columns(
+        &connection,
+        "track_hot_cues",
+        &[
+            ("track_id", "INTEGER"),
+            ("slot", "INTEGER"),
+            ("position_ms", "INTEGER"),
+            ("source_sha256", "BLOB"),
+            ("end_ms", "INTEGER"),
+            ("name", "TEXT"),
+            ("red", "INTEGER"),
+            ("green", "INTEGER"),
+            ("blue", "INTEGER"),
+        ],
     )?;
     validate_catalog_write_contract(&connection)?;
     Ok(())

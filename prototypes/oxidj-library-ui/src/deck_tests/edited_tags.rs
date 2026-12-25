@@ -190,7 +190,10 @@ fn edited_tags_exit_discards_batch_but_drains_accepted_cue() {
     );
     let c = Catalog::open(&db).unwrap();
     let peer = track_of(&c, "peer-0.flac").track;
-    assert_eq!(c.hot_cues(peer.id, peer.sha256).unwrap()[4], Some(2000));
+    assert_eq!(
+        c.hot_cues(peer.id, peer.sha256).unwrap()[4],
+        Some(2000.into())
+    );
     for t in peers {
         assert_eq!(c.read_track(t.id).unwrap().unwrap(), t);
     }
@@ -293,8 +296,9 @@ fn edited_tags_deck_load_and_cue_preempt_batch_and_stop_never_drops_deck_load() 
             .as_ref()
             .unwrap()
             .hot_cues(peer.id, peer.sha256)
-            .unwrap()[4];
-        if saved == Some(2000) && h.deck(1).pads[1] == Some(1000.0) {
+            .unwrap()[4]
+            .clone();
+        if saved == Some(2000.into()) && h.deck(1).pads[1] == Some(1000.0) {
             break;
         }
         assert!(
@@ -459,7 +463,7 @@ fn edited_tags_other_deck_save_survives_and_batch_stop_is_real_widget() {
             .unwrap()
             .hot_cues(other.id, other.sha256)
             .unwrap()[4],
-        Some(2000)
+        Some(2000.into())
     );
     retag(Path::new(&old.path), "Stop before commit", true);
     retag(&other_path, "Not started", false);
@@ -701,7 +705,10 @@ fn edited_tags_unanalysed_copy_keeps_peer_preparation_after_restart() {
     let c = h.app.catalog.as_ref().unwrap();
     let updated = c.read_track(peer.id).unwrap().unwrap();
     assert_ne!(updated.sha256, original.sha256, "{}", h.app.notice);
-    assert_eq!(c.hot_cue(peer.id, updated.sha256, 4).unwrap(), Some(2000));
+    assert_eq!(
+        c.hot_cue(peer.id, updated.sha256, 4).unwrap(),
+        Some(2000.into())
+    );
     assert_eq!(
         c.grid_correction(peer.id, updated.sha256).unwrap(),
         Some(37.0)
@@ -761,7 +768,10 @@ fn edited_tags_own_waveform_keeps_peer_preparation_after_restart() {
     let c = h.app.catalog.as_ref().unwrap();
     let updated = c.read_track(peer.id).unwrap().unwrap();
     assert_ne!(updated.sha256, original.sha256, "{}", h.app.notice);
-    assert_eq!(c.hot_cue(peer.id, updated.sha256, 4).unwrap(), Some(2000));
+    assert_eq!(
+        c.hot_cue(peer.id, updated.sha256, 4).unwrap(),
+        Some(2000.into())
+    );
     assert_eq!(
         c.grid_correction(peer.id, updated.sha256).unwrap(),
         Some(37.0)
@@ -872,7 +882,10 @@ fn edited_tags_encoded_widgets_keep_preparation_and_restart() {
         let c = h.app.catalog.as_ref().unwrap();
         let current = c.read_track(old.id).unwrap().unwrap();
         assert_ne!(current.sha256, old.sha256, "{action}: {}", h.app.notice);
-        assert_eq!(c.hot_cues(old.id, current.sha256).unwrap()[3], Some(2000));
+        assert_eq!(
+            c.hot_cues(old.id, current.sha256).unwrap()[3],
+            Some(2000.into())
+        );
         assert_eq!(
             c.grid_correction(old.id, current.sha256).unwrap(),
             Some(37.0)
@@ -1050,7 +1063,7 @@ fn edited_tags_analyze_replacement_never_rebinds_loaded_audio_cues() {
             .unwrap()
             .hot_cues(old.id, current.sha256)
             .unwrap()[6],
-        Some(3500)
+        Some(3500.into())
     );
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
@@ -1196,7 +1209,7 @@ fn edited_tags_analyze_inflight_move_keeps_pad_edits_across_restart() {
     wait_jobs(&mut h);
     assert_eq!(
         pending[5],
-        Some(2500),
+        Some(2500.into()),
         "pad accepted after Analyze moved the digest must persist before Analyze completes"
     );
     assert_eq!(h.deck(0).pads[5], Some(2500.0));
@@ -1240,7 +1253,10 @@ fn edited_tags_cue_queued_during_check_is_not_lost_and_frames_progress() {
     h.wait_cues();
     let c = h.app.catalog.as_ref().unwrap();
     let current = c.read_track(old.id).unwrap().unwrap();
-    assert_eq!(c.hot_cues(old.id, current.sha256).unwrap()[5], Some(2500));
+    assert_eq!(
+        c.hot_cues(old.id, current.sha256).unwrap()[5],
+        Some(2500.into())
+    );
     assert_eq!(h.deck(0).pads[5], Some(2500.0));
     assert_eq!(h.deck(1).pads[5], Some(2500.0));
     h.key(

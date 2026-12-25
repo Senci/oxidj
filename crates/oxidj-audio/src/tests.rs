@@ -574,6 +574,67 @@ fn loop_wraps_sample_accurately_and_halve_double_exit() {
 }
 
 #[test]
+fn saved_loop_recall_is_atomic_exact_at_block_edge_and_keeps_pause() {
+    let (mut e, mut r) = setup(100_000);
+    e.send(Command::RecallLoop {
+        deck: 0,
+        start: 1000.0,
+        end: 2000.0,
+    });
+    render(&mut r, 17);
+    assert_eq!(
+        (e.deck(0).frame, e.deck(0).playing, e.deck(0).loop_range),
+        (1000.0, false, Some((1000.0, 2000.0)))
+    );
+    e.send(Command::TogglePlay { deck: 0 });
+    let out = render(&mut r, 1000);
+    assert_eq!(frame_of(out[0]).round(), 1000.0);
+    assert_eq!(frame_of(out[1998]).round(), 1999.0);
+    assert_eq!(e.deck(0).frame, 1000.0);
+    let out = render(&mut r, 1);
+    assert_eq!(frame_of(out[0]).round(), 1000.0);
+    e.send(Command::RecallLoop {
+        deck: 0,
+        start: 3000.0,
+        end: 4000.0,
+    });
+    let out = render(&mut r, 1);
+    assert_eq!(frame_of(out[0]).round(), 3000.0);
+    assert!(e.deck(0).playing);
+    assert_eq!(e.deck(0).loop_range, Some((3000.0, 4000.0)));
+}
+
+#[test]
+fn saved_loop_recall_refuses_invalid_ranges_without_changing_transport() {
+    let (mut e, mut r) = setup(100_000);
+    e.send(Command::RecallLoop {
+        deck: 0,
+        start: 1000.0,
+        end: 2000.0,
+    });
+    render(&mut r, 1);
+    for (start, end) in [
+        (0.0, 1.0),
+        (-1.0, 2000.0),
+        (2000.0, 1000.0),
+        (1000.0, 100001.0),
+        (f64::NAN, 2000.0),
+        (1000.0, f64::INFINITY),
+    ] {
+        e.send(Command::RecallLoop {
+            deck: 0,
+            start,
+            end,
+        });
+        render(&mut r, 1);
+        assert_eq!(
+            (e.deck(0).frame, e.deck(0).loop_range),
+            (1000.0, Some((1000.0, 2000.0)))
+        );
+    }
+}
+
+#[test]
 fn too_short_or_backwards_loop_is_refused() {
     let (mut e, mut r) = setup(100_000);
     e.send(Command::Seek {

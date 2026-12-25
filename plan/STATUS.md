@@ -1,5 +1,22 @@
 # Project Status
 
+## Saved loops (v38) — stage 1 implemented, not yet reviewed
+
+Task `t_538a6343`, branch `feature/saved-loops-v38`, based on `d9601b7`.
+Format 15 preserves v14 cue rows and adds optional end/name/colour, with range
+and RGB constraints. `SavedHotCue` carries full values through library reads,
+conditional writes, identical-copy selection/conflicts, edited-tag rebinding
+and export overlay. Backup/restore and migration refusal/rollback are covered.
+The audio callback accepts one atomic `RecallLoop` command, retains play state,
+tempo and key lock, and refuses invalid ranges without changing transport.
+Focused audio recall tests: 3 passed; RT probe: 1,500 renders, zero Rust
+alloc/free events and zero heap changes. Library tests: 234 passed.
+Stage 2 remains: replace the app worker's temporary position-only adapter with
+full pad values, save/recall/toggle loops, whole-value undo and waveform/UI marks.
+Stage 3 remains: separate loop export counts, CLI/widget acceptance, milestone
+and public documentation, final full gate and independent review. This feature
+is not installed; older OxiDJ versions cannot open format 15 after upgrade.
+
 ## Tidy playlists (v37) — independently approved
 
 Task `t_bca69ce9`, branch `feature/tidy-playlists-v37`: guarded tree edits and

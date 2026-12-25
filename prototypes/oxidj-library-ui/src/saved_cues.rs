@@ -337,6 +337,7 @@ fn execute(
                 };
                 catalog
                     .hot_cues(id, key.source)
+                    .map(|pads| pads.map(|cue| cue.map(|c| c.start_ms)))
                     .map_err(|e| LoadError::Other(e.to_string()))
             })();
             match &result {
@@ -356,6 +357,7 @@ fn execute(
                         TrackId::new(key.id)
                             .ok()
                             .and_then(|id| catalog.hot_cues(id, key.source).ok())
+                            .map(|pads| pads.map(|cue| cue.map(|c| c.start_ms)))
                     });
                     Err(match pads {
                         Some(pads) => LoadError::Unverified(error, pads),
@@ -379,6 +381,7 @@ fn execute(
                     let catalog = Catalog::open_read_only(&key.db).map_err(|e| e.to_string())?;
                     let existing = catalog
                         .hot_cue(id, key.source, (slot + 1) as u8)
+                        .map(|cue| cue.map(|c| c.start_ms))
                         .map_err(|e| e.to_string())?;
                     return if matches!(kind, ChangeKind::ClearIfOwn(_)) || existing.is_some() {
                         Ok(ConditionalResult::Occupied(existing))
@@ -393,7 +396,9 @@ fn execute(
                             .set_hot_cue_if_empty(id, key.source, (slot + 1) as u8, value.unwrap())
                             .map_err(|e| e.to_string())?
                         {
-                            Some(existing) => Ok(ConditionalResult::Occupied(Some(existing))),
+                            Some(existing) => {
+                                Ok(ConditionalResult::Occupied(Some(existing.start_ms)))
+                            }
                             None => {
                                 owners.insert((key.clone(), slot), order);
                                 Ok(ConditionalResult::Accepted(value))
@@ -410,6 +415,7 @@ fn execute(
                         } else {
                             let existing = catalog
                                 .hot_cue(id, key.source, (slot + 1) as u8)
+                                .map(|cue| cue.map(|c| c.start_ms))
                                 .map_err(|e| e.to_string())?;
                             Ok(ConditionalResult::Occupied(existing))
                         }
@@ -1474,7 +1480,7 @@ mod update_lock_tests {
         for i in count.saturating_sub(8)..count {
             assert_eq!(
                 reopened.hot_cue(id, sha.0, (i % 8 + 1) as u8).unwrap(),
-                Some(i * 100)
+                Some((i * 100).into())
             );
         }
         assert_eq!(reopened.library_snapshot().unwrap(), source);
@@ -1529,14 +1535,14 @@ mod update_lock_tests {
                 .unwrap()
                 .hot_cue(id, source.0, 7)
                 .unwrap(),
-            Some(100)
+            Some(100.into())
         );
         assert_eq!(
             Catalog::open_read_only(&db)
                 .unwrap()
                 .hot_cue(id, source.0, 8)
                 .unwrap(),
-            Some(300)
+            Some(300.into())
         );
         drop(catalog);
         std::fs::remove_dir_all(root).unwrap();

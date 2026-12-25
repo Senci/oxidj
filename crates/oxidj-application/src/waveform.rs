@@ -305,7 +305,10 @@ mod tests {
         let new = catalog.read_track(old.id).unwrap().unwrap();
         assert_eq!(new.sha256, oxidj_library::file_sha256(&path).unwrap().0);
         assert_ne!(new.sha256, old.sha256);
-        assert_eq!(catalog.hot_cues(old.id, new.sha256).unwrap()[0], Some(200));
+        assert_eq!(
+            catalog.hot_cues(old.id, new.sha256).unwrap()[0],
+            Some(200.into())
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
