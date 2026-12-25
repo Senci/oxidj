@@ -1828,6 +1828,19 @@ impl Catalog {
 
     /// Read the stored imported library back in stored order.
     pub fn library_snapshot(&self) -> Result<LibrarySnapshot, CatalogError> {
+        let (positions, snapshot) = self.library_snapshot_with_positions()?;
+        if positions.iter().enumerate().any(|(i, p)| i != *p) {
+            return Err(CatalogError::InvalidRecord(
+                "library track positions are not dense",
+            ));
+        }
+        Ok(snapshot)
+    }
+
+    pub(crate) fn library_snapshot_with_positions(
+        &self,
+    ) -> Result<(Vec<usize>, LibrarySnapshot), CatalogError> {
+        let mut positions = Vec::new();
         let mut statement = self.connection.prepare(
             "SELECT position,title,artist,album,tempo_hundredths_bpm,duration_seconds,location,\
              genre,label,musical_key,comments,date_added,year,bit_rate,sample_rate,file_size,\
@@ -1868,13 +1881,17 @@ impl Catalog {
         })?;
         for row in rows {
             let (position, track) = row?;
-            if position != to_i64(tracks.len())? {
-                return Err(CatalogError::InvalidRecord(
-                    "library track positions are not dense",
-                ));
-            }
+            positions.push(
+                usize::try_from(position)
+                    .map_err(|_| CatalogError::InvalidRecord("invalid track position"))?,
+            );
             tracks.push(track);
         }
+        let indices: std::collections::BTreeMap<_, _> = positions
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (*p as i64, i as i64))
+            .collect();
         fn dense(
             track: i64,
             position: i64,
@@ -1916,9 +1933,16 @@ impl Catalog {
         })?;
         for row in rows {
             let (track, position, beat) = row?;
-            dense(track, position, &mut tracks, true)?
-                .beat_grid
-                .push(beat);
+            dense(
+                *indices
+                    .get(&track)
+                    .ok_or(CatalogError::InvalidRecord("missing track"))?,
+                position,
+                &mut tracks,
+                true,
+            )?
+            .beat_grid
+            .push(beat);
         }
         let mut statement = self.connection.prepare(
             "SELECT track_position,position,hot_cue,start_ms,end_ms,name,red,green,blue \
@@ -1943,7 +1967,16 @@ impl Catalog {
         })?;
         for row in rows {
             let (track, position, cue) = row?;
-            dense(track, position, &mut tracks, false)?.cues.push(cue);
+            dense(
+                *indices
+                    .get(&track)
+                    .ok_or(CatalogError::InvalidRecord("missing track"))?,
+                position,
+                &mut tracks,
+                false,
+            )?
+            .cues
+            .push(cue);
         }
         let mut statement = self.connection.prepare(
             "SELECT track_position,kind,data FROM library_vendor_waveforms \
@@ -1959,9 +1992,9 @@ impl Catalog {
         for row in rows {
             let (track, kind, data) = row?;
             let waveform = VendorWaveform::decode(&kind, &data)?;
-            let slot = usize::try_from(track)
-                .ok()
-                .and_then(|t| tracks.get_mut(t))
+            let slot = indices
+                .get(&track)
+                .and_then(|t| tracks.get_mut(*t as usize))
                 .ok_or(CatalogError::InvalidRecord(
                     "vendor waveform references a missing track",
                 ))?;
@@ -1982,7 +2015,7 @@ impl Catalog {
             nodes: &[(i64, Option<i64>, String, bool)],
             parent: Option<i64>,
             statement: &mut rusqlite::Statement<'_>,
-            track_count: usize,
+            indices: &std::collections::BTreeMap<i64, i64>,
             depth: usize,
         ) -> Result<Vec<LibraryNode>, CatalogError> {
             if depth > 256 {
@@ -1993,18 +2026,17 @@ impl Catalog {
                 if *is_folder {
                     out.push(LibraryNode::Folder {
                         name: name.clone(),
-                        children: build(nodes, Some(*id), statement, track_count, depth + 1)?,
+                        children: build(nodes, Some(*id), statement, indices, depth + 1)?,
                     });
                 } else {
                     let members = statement
                         .query_map([id], |row| row.get::<_, i64>(0))?
                         .map(|value| {
-                            usize::try_from(value?)
-                                .ok()
-                                .filter(|&track| track < track_count)
-                                .ok_or(CatalogError::InvalidRecord(
+                            indices.get(&value?).map(|i| *i as usize).ok_or(
+                                CatalogError::InvalidRecord(
                                     "playlist member references a missing track",
-                                ))
+                                ),
+                            )
                         })
                         .collect::<Result<_, _>>()?;
                     out.push(LibraryNode::Playlist {
@@ -2015,8 +2047,8 @@ impl Catalog {
             }
             Ok(out)
         }
-        let roots = build(&nodes, None, &mut statement, tracks.len(), 0)?;
-        Ok(LibrarySnapshot { tracks, roots })
+        let roots = build(&nodes, None, &mut statement, &indices, 0)?;
+        Ok((positions, LibrarySnapshot { tracks, roots }))
     }
 
     /// Imported (vendor-derived) beat grid of the library track matched by

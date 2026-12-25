@@ -1678,6 +1678,9 @@ fn run_catalog(args: &[String]) -> i32 {
         eprintln!("error: catalog requires init, list, backup, or restore");
         return USAGE;
     };
+    if action == "update-library" {
+        return run_update_library(&args[1..]);
+    }
     if action == "import-library" {
         return run_import_library(&args[1..]);
     }
@@ -2091,6 +2094,51 @@ fn write_success_report(
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => OK,
         Err(error) => {
             eprintln!("error: {operation} succeeded but report failed: {error}");
+            DOMAIN
+        }
+    }
+}
+
+fn run_update_library(args: &[String]) -> i32 {
+    let (pdb, catalog, apply) = match args {
+        [p, src, c, db] if p == "--pdb" && c == "--catalog" => (src, db, false),
+        [p, src, c, db, a] if p == "--pdb" && c == "--catalog" && a == "--apply" => (src, db, true),
+        _ => {
+            eprintln!("error: expected catalog update-library --pdb SRC --catalog DB [--apply]");
+            return USAGE;
+        }
+    };
+    let result = (|| {
+        let review = oxidj_application::review_library_from_pdb(pdb, catalog)?;
+        let applied = if apply {
+            oxidj_application::apply_library_from_pdb(&review, &[])?
+        } else {
+            false
+        };
+        Ok::<_, oxidj_application::LibraryWorkflowError>((review, applied))
+    })();
+    match result {
+        Ok((review, applied)) => write_success_report("update-library", |out| {
+            let c = &review.library.counts;
+            for (name, value) in [
+                ("NewSongs", c.new_tracks),
+                ("ChangedSongs", c.changed_tracks),
+                ("MissingSongsKept", c.missing_tracks),
+                ("AmbiguousSongs", c.ambiguous_tracks),
+                ("NewPlaylists", c.new_playlists),
+                ("DifferingPlaylistsKept", c.changed_playlists),
+                ("AmbiguousPlaylists", c.ambiguous_playlists),
+            ] {
+                writeln!(out, "{name}: {value}")?;
+            }
+            writeln!(out, "Applied: {applied}")?;
+            if !review.library.has_changes(&[]) {
+                writeln!(out, "Nothing to update")?;
+            }
+            Ok(())
+        }),
+        Err(e) => {
+            eprintln!("error: update-library refused: {e}");
             DOMAIN
         }
     }
@@ -2518,6 +2566,7 @@ fn print_usage(to_stdout: bool) {
   rekordbox preview --xml <path>   Read-only Rekordbox XML preview
   rekordbox pdb-preview --pdb <path> Read-only legacy DeviceSQL PDB preview
   catalog import-library --pdb <src> --catalog <new> [--onelibrary-db <db> --key-stdin]   Import a PDB library into a new catalog (aggregate-only report)
+  catalog update-library --pdb <src> --catalog <db> [--apply]   Review/update the open library; differing playlists stay unchanged
   catalog list-library-tracks --catalog <db>   List exported XML TrackIDs, titles and artists as escaped TSV (PERSONAL METADATA: do not log or transmit)
   catalog create-library-playlist --catalog <db> --name <name> --track-ids <3,1,3>   Append an ordered root playlist in the catalog; IDs are exported XML TrackIDs, not audio/vendor IDs
   catalog append-library-playlist-members --catalog <db> --playlist-name <name> --track-ids <3,1>   Append ordered members to an exact root playlist

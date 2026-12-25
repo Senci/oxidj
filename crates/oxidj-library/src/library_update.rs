@@ -79,6 +79,18 @@ impl Catalog {
         playlists: &[Vec<String>],
         backup: impl FnOnce() -> Result<(), CatalogError>,
     ) -> Result<bool, CatalogError> {
+        self.apply_library_update_checked(review, playlists, backup, || Ok(()))
+    }
+
+    /// As above, with a final source check immediately before commit. An error
+    /// from either callback rolls back the complete update.
+    pub fn apply_library_update_checked(
+        &mut self,
+        review: &LibraryUpdateReview,
+        playlists: &[Vec<String>],
+        backup: impl FnOnce() -> Result<(), CatalogError>,
+        before_commit: impl FnOnce() -> Result<(), CatalogError>,
+    ) -> Result<bool, CatalogError> {
         if playlists
             .iter()
             .any(|p| !review.differing_playlists.contains(p))
@@ -203,6 +215,7 @@ impl Catalog {
                 }
             }
         }
+        before_commit()?;
         tx.commit()?;
         Ok(true)
     }
@@ -211,7 +224,7 @@ impl Catalog {
         source: &LibrarySnapshot,
     ) -> Result<LibraryUpdateReview, CatalogError> {
         let tx = self.connection.unchecked_transaction()?;
-        let before = self.library_snapshot()?;
+        let (positions, before) = self.library_snapshot_with_positions()?;
         let own = self
             .connection
             .prepare("SELECT track_position FROM library_own_tracks")?
@@ -223,7 +236,7 @@ impl Catalog {
             .tracks
             .iter()
             .enumerate()
-            .filter(|(i, _)| !own.contains(i))
+            .filter(|(i, _)| !own.contains(&positions[*i]))
         {
             if let Some(key) = location_key(&t.location) {
                 old.entry(key).or_default().push(i);
@@ -235,7 +248,7 @@ impl Catalog {
             }
         }
         let mut review = LibraryUpdateReview::default();
-        let mut next = before.tracks.len();
+        let mut next = positions.last().map_or(0, |p| p + 1);
         let mut mapping = vec![None; source.tracks.len()];
         for (incoming_index, t) in source.tracks.iter().enumerate() {
             let Some(key) = location_key(&t.location) else {
@@ -249,10 +262,10 @@ impl Catalog {
             }
             debug_assert_eq!(incoming[0], incoming_index);
             if let Some(&position) = existing.first() {
-                mapping[incoming[0]] = Some(position);
+                mapping[incoming[0]] = Some(positions[position]);
                 if before.tracks[position] != *t {
                     review.counts.changed_tracks += 1;
-                    review.tracks.push((position, t.clone()));
+                    review.tracks.push((positions[position], t.clone()));
                 }
             } else {
                 mapping[incoming[0]] = Some(next);
@@ -291,24 +304,27 @@ impl Catalog {
     }
 }
 
-// One streaming pass over each table, including local preparation and identities.
-// This binds concurrent writers without adding a revision column/schema migration.
+// Only imported state/identity affects the plan; local preparation may advance.
+// Every stream follows a primary key: never sort beat rows or waveform blobs.
+const STATE_TABLES: &[(&str, &str)] = &[
+    ("library_tracks", "position"),
+    ("library_beats", "track_position,position"),
+    ("library_cues", "track_position,position"),
+    ("library_vendor_waveforms", "track_position,kind"),
+    ("library_nodes", "id"),
+    ("library_members", "node_id,position"),
+    ("library_node_identity", "node_id"),
+    ("library_track_identity", "track_position"),
+    ("library_own_tracks", "track_position"),
+];
 fn state(c: &rusqlite::Connection) -> Result<[u8; 32], CatalogError> {
     let mut hash = Sha256::new();
-    let schema=c.prepare("SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")?
-        .query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
-    for (name, sql) in schema {
-        hash.update((name.len() as u64).to_le_bytes());
+    let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    hash.update(version.to_le_bytes());
+    for (name, key) in STATE_TABLES {
         hash.update(name.as_bytes());
-        hash.update(sql.as_bytes());
-        let quote = name.replace('"', "\"\"");
-        let mut stmt = c.prepare(&format!("SELECT * FROM \"{quote}\""))?;
+        let mut stmt = c.prepare(&format!("SELECT * FROM {name} ORDER BY {key}"))?;
         let count = stmt.column_count();
-        let order = (1..=count)
-            .map(|i| i.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        stmt = c.prepare(&format!("SELECT * FROM \"{quote}\" ORDER BY {order}"))?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             hash.update([0xff]);
@@ -635,10 +651,25 @@ mod tests {
 
     #[test]
     fn update_scale_1331_tracks_uses_indexed_child_deletes() {
-        let mut db = memory_catalog().unwrap();
+        let root = std::env::temp_dir().join(format!("oxidj-update-scale-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("library.sqlite");
+        let mut db = Catalog::open(&file).unwrap();
         let mut source = LibrarySnapshot {
             tracks: (0..1331)
-                .map(|i| song(&format!("/Contents/{i}.mp3"), "before"))
+                .map(|i| {
+                    let mut t = song(&format!("/Contents/{i}.mp3"), "before");
+                    t.beat_grid = (0..1000)
+                        .map(|j| crate::LibraryBeat {
+                            time_ms: j * 500,
+                            tempo_hundredths_bpm: 12000,
+                            beat_in_bar: (j % 4 + 1) as u8,
+                        })
+                        .collect();
+                    t.vendor_waveforms =
+                        vec![crate::VendorWaveform::RekordboxDetail(vec![[5, 1]; 1000])];
+                    t
+                })
                 .collect(),
             roots: vec![],
         };
@@ -648,10 +679,40 @@ mod tests {
         }
         let start = std::time::Instant::now();
         let review = db.review_library_update(&source).unwrap();
+        eprintln!("1331 songs / 1,331,000 beats review: {:?}", start.elapsed());
         assert_eq!(review.counts.changed_tracks, 1331);
-        db.apply_library_update(&review, &[], || Ok(())).unwrap();
-        eprintln!("1331-track review+apply: {:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        db.apply_library_update(&review, &[], || {
+            let start = std::time::Instant::now();
+            let copy = root.join("backup.sqlite");
+            Catalog::backup_from(&file, &copy)?;
+            Catalog::open_read_only(&copy)?.verify_library_update_review(&review)?;
+            eprintln!("1331-song verified copy: {:?}", start.elapsed());
+            Ok(())
+        })
+        .unwrap();
+        eprintln!(
+            "1331-song apply (including staging + copy): {:?}",
+            start.elapsed()
+        );
         assert_eq!(db.library_snapshot().unwrap(), source);
+        for (table, key) in STATE_TABLES {
+            let mut query = db
+                .connection
+                .prepare(&format!(
+                    "EXPLAIN QUERY PLAN SELECT * FROM {table} ORDER BY {key}"
+                ))
+                .unwrap();
+            let details = query
+                .query_map([], |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert!(
+                details.iter().all(|d| !d.contains("TEMP B-TREE")),
+                "{details:?}"
+            );
+        }
         for table in ["library_beats", "library_cues", "library_vendor_waveforms"] {
             let detail: String = db
                 .connection
@@ -664,6 +725,8 @@ mod tests {
             assert!(detail.contains("SEARCH"), "{detail}");
             assert!(!detail.contains("SCAN"), "{detail}");
         }
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -772,7 +835,7 @@ mod tests {
     }
 
     #[test]
-    fn update_stale_review_refuses_before_copy_even_for_unrelated_work() {
+    fn update_accepts_and_preserves_concurrent_local_preparation() {
         let mut db = memory_catalog().unwrap();
         db.import_library(&LibrarySnapshot {
             tracks: vec![song("/a", "a")],
@@ -785,17 +848,87 @@ mod tests {
                 roots: vec![],
             })
             .unwrap();
-        db.connection
-            .execute(
-                "INSERT INTO tracks(id,path,sha256,byte_length) VALUES(1,'own',zeroblob(32),5)",
-                [],
-            )
+        db.connection.execute_batch("INSERT INTO tracks VALUES(1,'own',zeroblob(32),5);
+            INSERT INTO track_hot_cues VALUES(1,1,234,zeroblob(32));
+            INSERT INTO track_grid_corrections VALUES(1,zeroblob(32),123.0);
+            INSERT INTO track_keys VALUES(1,'test',zeroblob(32),1);
+            INSERT INTO track_tempo_grids VALUES(1,1,'test',12000,0.9,48000,1000,60,180,zeroblob(32),zeroblob(8));").unwrap();
+        db.apply_library_update(&review, &[], || Ok(())).unwrap();
+        assert_eq!(db.library_snapshot().unwrap().tracks[0].title, "changed");
+        for table in [
+            "tracks",
+            "track_hot_cues",
+            "track_grid_corrections",
+            "track_keys",
+            "track_tempo_grids",
+        ] {
+            assert_eq!(
+                db.connection
+                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn update_stale_imported_row_or_playlist_refuses_before_copy() {
+        for sql in [
+            "UPDATE library_tracks SET title='edited'",
+            "INSERT INTO library_nodes VALUES(1,NULL,0,'new',1)",
+        ] {
+            let mut db = memory_catalog().unwrap();
+            db.import_library(&LibrarySnapshot {
+                tracks: vec![song("/a", "a")],
+                roots: vec![],
+            })
             .unwrap();
-        assert!(
-            db.apply_library_update(&review, &[], || panic!("stale must not copy"))
-                .is_err()
+            let review = db
+                .review_library_update(&LibrarySnapshot {
+                    tracks: vec![song("/a", "changed")],
+                    roots: vec![],
+                })
+                .unwrap();
+            db.connection.execute_batch(sql).unwrap();
+            assert!(
+                db.apply_library_update(&review, &[], || panic!("stale must not copy"))
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn update_keeps_real_positions_with_gaps_and_appends_after_maximum() {
+        let mut db = memory_catalog().unwrap();
+        db.import_library(&LibrarySnapshot {
+            tracks: vec![song("/a", "a"), song("/b", "b")],
+            roots: vec![],
+        })
+        .unwrap();
+        db.connection.execute_batch("UPDATE library_tracks SET position=7 WHERE position=1; UPDATE library_track_identity SET track_position=7 WHERE track_position=1").unwrap();
+        let source = LibrarySnapshot {
+            tracks: vec![song("/b", "changed"), song("/c", "new")],
+            roots: vec![LibraryNode::Playlist {
+                name: "mix".into(),
+                members: vec![0, 1],
+            }],
+        };
+        let review = db.review_library_update(&source).unwrap();
+        db.apply_library_update(&review, &[], || Ok(())).unwrap();
+        let rows = db
+            .connection
+            .prepare("SELECT position,title FROM library_tracks ORDER BY position")
+            .unwrap()
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![(0, "a".into()), (7, "changed".into()), (8, "new".into())]
         );
-        assert_eq!(db.library_snapshot().unwrap().tracks[0].title, "a");
+        assert_eq!(stored_nodes(&db.connection).unwrap()[0].members, vec![7, 8]);
     }
 
     #[test]
