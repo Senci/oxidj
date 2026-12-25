@@ -381,6 +381,80 @@ fn imported_row_prefers_exact_available_copy() {
 }
 
 #[test]
+fn available_copy_without_contents_inherits_vendor_preparation_and_metadata() {
+    let (root, db) = catalog_root("vendor-peer-missing");
+    let source = root.join("audio/tone-a.wav");
+    let dir = root.join("usb/Contents");
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = dir.join("song.wav");
+    std::fs::copy(&source, &missing).unwrap();
+    let mut catalog = Catalog::open(&db).unwrap();
+    catalog.import_audio_directory(&dir).unwrap();
+    catalog
+        .import_library(&LibrarySnapshot {
+            tracks: vec![LibraryTrack {
+                title: "Vendor Song".into(),
+                artist: Some("Vendor Artist".into()),
+                key: Some("8A".into()),
+                duration_seconds: 10,
+                location: "/Contents/song.wav".into(),
+                beat_grid: (0..8)
+                    .map(|i| oxidj_library::LibraryBeat {
+                        time_ms: i * 500,
+                        tempo_hundredths_bpm: 12000,
+                        beat_in_bar: (i % 4 + 1) as u8,
+                    })
+                    .collect(),
+                cues: vec![oxidj_library::LibraryCue {
+                    hot_cue: Some(1),
+                    start_ms: 100,
+                    end_ms: None,
+                    name: "Vendor Cue".into(),
+                    colour: None,
+                }],
+                ..Default::default()
+            }],
+            roots: vec![],
+        })
+        .unwrap();
+    drop(catalog);
+    std::fs::remove_file(missing).unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    let out = shell.settle();
+    let row = shell
+        .app
+        .rows
+        .catalog
+        .iter()
+        .find(|r| r.title == "Vendor Song")
+        .unwrap();
+    assert_eq!(row.artist.as_deref(), Some("Vendor Artist"));
+    assert!(row.key.is_some());
+    shell.click(find(&nodes(&out), "Vendor Song").2.center());
+    shell.frame(
+        vec![egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+        Default::default(),
+    );
+    let loaded = shell.app.decks.decks[0].track.as_ref().unwrap();
+    assert_eq!(loaded.path, source);
+    assert_eq!(loaded.cues[0].name, "Vendor Cue");
+    assert!(matches!(
+        loaded.grid,
+        Some((_, crate::track_waveform::GridSource::Library))
+    ));
+    assert!(loaded.name.contains("Vendor Song") && loaded.name.contains("Vendor Artist"));
+    assert!(loaded.key.is_some());
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn imported_playlist_member_keeps_its_own_cues_across_reload() {
     let (root, db) = catalog_root("vendor-playlist-cues");
     let source = root.join("audio/tone-a.wav");
