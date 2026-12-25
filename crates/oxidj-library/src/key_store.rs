@@ -70,9 +70,11 @@ impl Catalog {
         match self.local_track_for_library_location(location)? {
             crate::tempo_store::LocalMatch::Found(id) => {
                 let exact = crate::decoded_library_audio_path(location);
-                Ok(self
-                    .available_group_copy(id, exact.as_deref())?
-                    .map(|t| (t.track.path.into(), Some(t.track.id))))
+                if let Some(copy) = self.available_group_copy(id, exact.as_deref())? {
+                    Ok(Some((copy.track.path.into(), Some(copy.track.id))))
+                } else {
+                    Ok(self.read_track(id)?.map(|t| (t.path.into(), Some(id))))
+                }
             }
             crate::tempo_store::LocalMatch::Ambiguous => Ok(None),
             crate::tempo_store::LocalMatch::NoMatch => {

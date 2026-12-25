@@ -932,6 +932,25 @@ mod tests {
     }
 
     #[test]
+    fn missing_imported_audio_keeps_its_catalog_path_and_id() {
+        let db_path = db();
+        let missing = db_path.with_extension("missing.wav");
+        let mut catalog = Catalog::open(&db_path).unwrap();
+        let id = catalog
+            .insert_track("missing", missing.to_str().unwrap(), [1; 32], 15)
+            .unwrap()
+            .id;
+        assert_eq!(
+            catalog
+                .library_audio_path(missing.to_str().unwrap())
+                .unwrap(),
+            Some((missing, Some(id)))
+        );
+        drop(catalog);
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
     fn imported_reference_prefers_available_conflicting_holder_without_exact_match() {
         let db_path = db();
         let root = db_path.with_extension("holder-copies");
