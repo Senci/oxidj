@@ -1,7 +1,13 @@
 # v38 — Saved loops on pads
 
-Implementation: `feature/saved-loops-v38`, task `t_538a6343`.
-Candidate for independent review; not installed or vendor-qualified.
+Status: built by GPT-6.1 Sol, independently reviewed and approved by GPT-6.1 Terra
+at `61e936b48b682e65f24e1d64cb141eb6feed86fd` (task `t_538a6343`). Not vendor-qualified.
+
+| Before (v37): the pad keeps only a point | After (v38): the pad keeps the loop |
+|---|---|
+| ![v37 pad during a loop](before.png) | ![v38 saved loop on pad 1](after.png) |
+
+Synthetic demo library, release builds.
 
 ## Use
 
@@ -78,7 +84,18 @@ covers both cues and loops. Imported-only XML bytes remain unchanged.
 - CLI count and app loop-notice tests each reproduced an assertion-level failure
   before their reporting implementation and then passed (exit 0).
 
-Tier-1 gate and final full-gate results are recorded in the commit/task handoff.
-Screenshots, real Rekordbox saved-loop round trip, physical audio, hardware and
-other-platform checks are **NOT RUN** for v38 and follow separately. The earlier
+Approved code: `cargo xtask ci-full` exit 0, run separately by builder and reviewer:
+ci=ok test=ok ui-test=ok deny=ok [all pass]; UI 574 passed, 4 ignored.
+
+App check by the lead on the approved code (Bot Screen, keyboard pads): save a
+running loop, recall it, leave it by pressing the same pad again. On the earlier
+`25befb5`: halving leaves the saved loop unchanged, clear and undo, restart, second
+deck, and quick OUT + pad presses.
+
+Known issue, older than v38: in the Bot Screen test some simulated mouse clicks on
+pads and other buttons were lost, in v37 as well. The keys `1`-`8` registered 10 of
+10 presses. Follow-up planned for v39.
+
+Real Rekordbox saved-loop round trip, physical audio, hardware and other-platform
+checks are **NOT RUN** for v38. The earlier
 v34 real-Rekordbox cue check does not qualify this new loop behavior.
