@@ -1,18 +1,15 @@
 # MVP Milestones
 
-## Export saved hot cues v34 — awaiting independent review
+Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
+
+## Export saved hot cues v34 — independently approved
 
 Every CLI/app XML export includes current saved hot cues, preserving imported
-slot precedence and existing mark bytes/order. Copy selection matches the pads
-(own/linked first, then identical digest + length); conflicts count songs, not
-rows. Export uses one bulk saved-cue query and no media reads or catalog writes.
-Counts are shown in CLI and plain app notices. Synthetic copy/staleness, mark,
-omission, byte-identity, no-write, CLI and actual-widget tests pass; Tier 1 gate
-passes. Final background full-gate evidence and independent verdict are tracked
-on `t_d181ec40`. Real Rekordbox acceptance remains a separate lead step.
+slot precedence and existing mark bytes/order. Copy selection matches the pads;
+conflicts count songs. One bulk query, no media reads or catalog writes. Full
+gate and independent review passed; real Rekordbox 7.2.19 kept every synthetic
+pad and time exactly and updates changed cues on re-import. Hardware not run.
 [Evidence and limits](../docs/milestones/v34-export-hot-cues/README.md).
-
-Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
 
 ## One row per song v33 — independently approved
 

@@ -1,7 +1,7 @@
 # v34 — Export saved hot cues
 
 Implementation: `feature/export-saved-cues-v34`, task `t_d181ec40`.
-Independent review is pending. No schema or dependency change.
+Independently reviewed and approved at `569aa01`. No schema or dependency change.
 
 ## Behavior
 
@@ -73,12 +73,48 @@ CLI regression fail (exit 101); restored implementation passed. These mutation
 checks are regression sensitivity evidence, not a reconstructed pre-feature run.
 Focused commands above passed, exit 0. `cargo xtask ci` passed with
 `layers=ok fmt=ok clippy=ok check=ok [all pass]`.
-The final clean-commit background `cargo xtask ci-full` result and exact commit
-are recorded in the card handoff, followed by independent review.
+`cargo xtask ci-full` on `569aa01` exited 0 for the builder and again for the
+independent reviewer: `ci=ok test=ok ui-test=ok deny=ok [all pass]`, UI **537
+passed, 0 failed, 4 ignored**.
 
-## Not demonstrated / out of scope
+## Real Rekordbox check
 
-Real Rekordbox import is a separate lead step and has **not** been run for this
-change. XML structure/round-trip tests do not establish vendor acceptance.
-No real library, media device or hardware was accessed. No push, merge, install,
-new saved loops, cue naming/colour editor or imported-mark editing is included.
+Task `t_f16bbb38`, reviewed separately: Rekordbox 7.2.19.0342 (Windows 11), CLI
+built from `569aa01`, five synthetic tracks, `Import To Collection`, then a
+collection export compared on the host.
+
+| Check | Result |
+|---|---|
+| 15 marks: pad, type, start, end, name | PASS, 0 ms maximum difference |
+| All eight pads on one track, one at 0 ms | PASS, also seen on the deck |
+| Imported cue, loop and memory cue beside an added cue | PASS, kept |
+| Own folder track; cues from an identical copy; track without cues | PASS |
+| Same tracks imported again after moving, replacing and adding cues | PASS: updated, nothing doubled, same track count |
+| Exact colours of imported marks | FAIL: Rekordbox changes them slightly, e.g. (255,0,0) to (224,40,35); the exported XML is correct |
+
+Added cues carry no colour, so Rekordbox shows its default pad colours. On a
+second import it asks whether to load the library information for a track that
+already exists; the update was tested with **Yes** for each track.
+
+**Not tested:** cues created in Rekordbox after the import into OxiDJ. They are
+not in the export, so answering Yes may replace them. Also not run: CDJ/XDJ
+hardware, real music, other Rekordbox versions.
+
+## Lead check in the running app
+
+v33 and v34 release builds, same synthetic library: the exported files differ
+only by the four added marks on two tracks; the imported cue on pad 1 was kept.
+The longer v34 message uses a second line in the status bar.
+
+**Before (v33):** cues 5 and 6 exist only in OxiDJ and are not exported.
+
+![v33 export message without hot cues](before.png)
+
+**After (v34):** the message reports exported and held-back cues.
+
+![v34 export message with hot cue counts](after.png)
+
+## Out of scope
+
+No real library, media device or hardware was accessed. New saved loops, cue
+naming, a colour editor and editing of imported marks are not included.

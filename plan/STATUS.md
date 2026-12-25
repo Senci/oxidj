@@ -1,6 +1,6 @@
 # Project Status
 
-## Export saved hot cues (v34) — awaiting independent review
+## Export saved hot cues (v34) — independently approved
 
 `feature/export-saved-cues-v34`, task `t_d181ec40`: CLI and app now always add
 current saved cues to imported and own exported tracks. Imported cue/loop slots
@@ -8,11 +8,11 @@ win unchanged; memory marks and order are preserved. Own/linked holders precede
 identical-content fallback (digest + length); differing sets count once per song.
 One bulk cue query, no audio reads, no catalog writes; omitted tracks count
 nothing. CLI has fixed counts; app uses plain, nonzero-only cue sentences.
-Portable library, application, independent CLI XML and real-widget regressions
-pass, including no-cue byte identity and catalog immutability. `cargo xtask ci`
-exit 0: `layers=ok fmt=ok clippy=ok check=ok [all pass]`. Final clean-commit
-background full-gate evidence belongs to the card handoff. No real Rekordbox
-check, push, merge or install claimed.
+`cargo xtask ci-full` on `569aa01` passed for builder and reviewer (UI 537
+passed, 4 ignored). Rekordbox 7.2.19 kept all 15 synthetic marks exactly and
+updated changed cues on a second import (`t_f16bbb38`); it alters imported
+colours slightly. Cues created in Rekordbox after the import into OxiDJ, hardware
+and real music are not tested. Not yet installed.
 [Rules, commands and limits](../docs/milestones/v34-export-hot-cues/README.md).
 
 ## One row per song (v33) — independently approved
