@@ -830,7 +830,7 @@ fn right_click_menu_acts_on_the_row_under_the_pointer() {
 fn mixed_folder_and_imported_rows_drag_to_nested_playlist_then_undo() {
     let (root, db) = library("v30-mixed-drag");
     let extra = root.join("audio/zz-folder.wav");
-    std::fs::copy(root.join("audio/tone-a.wav"), &extra).unwrap();
+    write_wav(&extra, 0.75);
     Catalog::open(&db)
         .unwrap()
         .import_audio_directory(root.join("audio"))
