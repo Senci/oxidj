@@ -1096,6 +1096,17 @@ impl Catalog {
         self.preparation_conflicts_matching(None)
     }
 
+    /// Snapshot conflicts for only the identical-content group containing `id`.
+    pub fn preparation_conflicts_for_track(
+        &self,
+        id: oxidj_core::TrackId,
+    ) -> Result<std::collections::HashMap<oxidj_core::TrackId, PreparationConflicts>, CatalogError>
+    {
+        let key = i64::try_from(id.as_u64())
+            .map_err(|_| CatalogError::InvalidRecord("track ID exceeds SQLite range"))?;
+        self.preparation_conflicts_matching(Some(key))
+    }
+
     fn preparation_conflicts_matching(
         &self,
         id: Option<i64>,

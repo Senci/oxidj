@@ -1265,6 +1265,9 @@ impl LibraryApp {
             };
             self.saved_cues.apply(&key, &mut self.decks.decks);
             if refresh_peers {
+                if let Ok(id) = oxidj_core::TrackId::new(key.id) {
+                    self.refresh_group_conflicts(id);
+                }
                 let length = self
                     .tracks
                     .iter()

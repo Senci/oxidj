@@ -2167,6 +2167,12 @@ fn saved_cues_conflicting_copies_remain_distinct_after_peer_write_and_restart() 
     assert_eq!(h.deck(0).pads[3], Some(5000.0));
     assert_eq!(h.deck(1).pads[3], Some(7000.0));
     assert_eq!(h.deck(1).pads[4], None);
+    assert!(h.app.preparation_conflicts.contains_key(&original.id));
+    h.clear_pad_menu(0, 3);
+    h.wait_cues();
+    h.clear_pad_menu(0, 4);
+    h.wait_cues();
+    assert!(!h.app.preparation_conflicts.contains_key(&original.id));
     drop(h);
     let mut h = Harness::new(db);
     h.app.show_decks = true;
@@ -2174,9 +2180,9 @@ fn saved_cues_conflicting_copies_remain_distinct_after_peer_write_and_restart() 
     h.app.load_deck(1, peer.id.as_u64());
     h.wait_audio();
     h.wait_cues();
-    assert_eq!(h.deck(0).pads[3], Some(5000.0));
+    assert_eq!(h.deck(0).pads[3], Some(7000.0));
     assert_eq!(h.deck(1).pads[3], Some(7000.0));
-    assert_eq!(h.deck(0).pads[4], Some(9000.0));
+    assert_eq!(h.deck(0).pads[4], None);
     assert_eq!(h.deck(1).pads[4], None);
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
