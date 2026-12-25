@@ -371,12 +371,32 @@ impl LibraryApp {
             self.rows.catalog.push(row);
         }
         self.rows.imported.clear();
+        let groups_by_id: HashMap<_, _> = self
+            .track_groups
+            .iter()
+            .flat_map(|group| group.copies.iter().map(move |copy| (copy.track.id, group)))
+            .collect();
         for (position, track) in tracks.iter().enumerate() {
             let file = match files[position][..] {
                 [index] => self.tracks.get(index),
                 _ => None,
             };
-            let tempo = file.and_then(|f| tempos.get(&f.track.id)).map(|t| t.0);
+            let group = file.and_then(|f| groups_by_id.get(&f.track.id));
+            let tempo = file
+                .and_then(|f| tempos.get(&f.track.id))
+                .or_else(|| {
+                    group.and_then(|g| g.copies.iter().find_map(|f| tempos.get(&f.track.id)))
+                })
+                .map(|t| t.0);
+            let key = file
+                .and_then(|f| self.rows.keys.get(&f.track.id.as_u64()))
+                .or_else(|| {
+                    group.and_then(|g| {
+                        g.copies
+                            .iter()
+                            .find_map(|f| self.rows.keys.get(&f.track.id.as_u64()))
+                    })
+                });
             let is_own = own.contains_key(&position);
             let mut row = Row::new(
                 file,
@@ -385,7 +405,7 @@ impl LibraryApp {
                     .and_then(|f| self.rows.tags.get(&f.track.id.as_u64()))
                     .and_then(Option::as_ref),
                 tempo,
-                file.and_then(|f| self.rows.keys.get(&f.track.id.as_u64())),
+                key,
             );
             row.imported = Some(position);
             row.own = is_own;
