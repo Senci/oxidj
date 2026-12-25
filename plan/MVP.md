@@ -2,6 +2,15 @@
 
 Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
 
+## Tidy playlists v37 — implementation ready for review
+
+Guarded delete, duplicate, move, folder creation/rename and exact undo; sidebar
+menus, keys, drag/reorder and safe non-empty-folder confirmation. XML reflects
+saved edits and imported deletions can return as new on Rekordbox update.
+No format change. Synthetic library and production-widget coverage implemented;
+Tier 1 passed, final full gate and independent review tracked on `t_bca69ce9`.
+Not installed/published. [Rules and evidence](../docs/milestones/v37-tidy-playlists/README.md).
+
 ## Matching songs v36 — independently approved
 
 The Fits deck filter suggests songs by tempo and key, not a promise that songs

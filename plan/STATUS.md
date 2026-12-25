@@ -1,5 +1,18 @@
 # Project Status
 
+## Tidy playlists (v37) — implementation ready for review
+
+Task `t_bca69ce9`, branch `feature/tidy-playlists-v37`: guarded tree edits and
+exact single-slot undo, sidebar playlist/folder menus, keyboard shortcuts,
+drag-into-folder and insertion-edge ordering, confirmation and identity-based
+fold/open state. No schema/dependency change; non-tree catalog data is untouched.
+Nine library and ten production-widget regressions cover stale/rollback, restart,
+write-pause and XML export after move/delete. Tier 1 gate passed; final exact-head
+full gate and independent review are recorded on the card. Initial broad UI run
+exposed input/hit-target/error-message regressions; each is fixed and focused
+revalidation passes. Not installed or published; lead owns GUI captures.
+[Rules and limits](../docs/milestones/v37-tidy-playlists/README.md).
+
 ## Matching songs (v36) — independently approved
 
 The current-list Fits deck filter suggests songs by tempo and key, not a promise

@@ -717,6 +717,25 @@ mod tests {
     }
 
     #[test]
+    fn deleted_source_playlist_is_new_on_next_rekordbox_review() {
+        let mut c = catalog();
+        let source = c.library_snapshot().unwrap();
+        assert_eq!(
+            c.review_library_update(&source)
+                .unwrap()
+                .counts
+                .new_playlists,
+            0
+        );
+        let tree = c.playlist_tree_snapshot().unwrap();
+        c.edit_playlist_tree(&tree, PlaylistTreeEdit::Delete { node: 2 })
+            .unwrap();
+        let review = c.review_library_update(&source).unwrap();
+        assert_eq!(review.counts.new_playlists, 1);
+        assert!(review.has_changes(&[]));
+    }
+
+    #[test]
     fn empty_tree_folder_and_undo_are_supported() {
         let mut c = catalog();
         c.connection
