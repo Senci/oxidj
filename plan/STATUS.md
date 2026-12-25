@@ -1,12 +1,12 @@
 # Project Status
 
-## One row per song (v33) — ready for review, pending final gate
+## One row per song (v33) — independently approved
 
 Task `t_80d40577` groups identical catalog copies without deleting records or
-changing the format. The full synthetic UI suite on `112d317` passed (534 passed,
-four ignored); the prior ci-full failed, and final clean-commit ci-full and
-independent review remain pending. The 4,000-song frame test uses renamed tables
-but does not detect silently ignored SQL attempts.
+changing the format. `cargo xtask ci-full` on `c8c7b76` passed for the builder and
+for the independent reviewer (UI 535 passed, four ignored). The lead checked v32
+and v33 side by side in the running app. The 4,000-song frame test uses renamed
+tables but does not detect silently ignored SQL attempts. Not yet installed.
 [Rules and limits](../docs/milestones/v33-one-row-per-song/README.md).
 
 ## Edited file tags (v32) — independently approved

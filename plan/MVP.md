@@ -2,11 +2,11 @@
 
 Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
 
-## One row per song v33 — ready for review, pending final gate
+## One row per song v33 — independently approved
 
 Identical-byte catalog copies are grouped without deleting catalog references.
 Conflict-preserving preparation, selection and playlist behavior have synthetic
-coverage; the full UI suite passed, while final ci-full and review remain open.
+coverage; the final full gate and independent review passed.
 [Rules and limits](../docs/milestones/v33-one-row-per-song/README.md).
 
 ## Edited file tags v32 — independently approved
