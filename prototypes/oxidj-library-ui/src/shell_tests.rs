@@ -102,6 +102,7 @@ fn imported_playlist_row_resolves_identical_mount_copies() {
             .import_audio_directory(dir.to_str().unwrap())
             .unwrap();
     }
+    std::fs::remove_file(&source).unwrap();
     Catalog::open(&db)
         .unwrap()
         .import_library(&LibrarySnapshot {
@@ -119,6 +120,15 @@ fn imported_playlist_row_resolves_identical_mount_copies() {
         shell.app.rows.imported[0].id.is_some(),
         "identical local copies must resolve to one playlist song"
     );
+    let missing = root.join("mount-a/Contents/song.wav");
+    std::fs::remove_file(missing).unwrap();
+    shell.app.reload();
+    shell.app.load_imported_member(0, 0);
+    let loaded = shell.app.decks.decks[0]
+        .track
+        .as_ref()
+        .expect("playlist must load the available copy");
+    assert_eq!(loaded.path, root.join("mount-b/Contents/song.wav"));
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }
