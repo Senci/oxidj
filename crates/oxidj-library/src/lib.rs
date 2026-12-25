@@ -26,8 +26,10 @@ mod aiff;
 mod aiff_tests;
 mod artwork;
 mod browse;
+mod edited_tags;
 mod imported_library;
 mod key_store;
+pub use edited_tags::usable_same_waveform;
 pub mod pcm;
 mod tempo_store;
 mod waveform_store;
@@ -242,6 +244,8 @@ pub enum CatalogError {
     OperationConflict(String),
     TrackLimit,
     InvalidRecord(&'static str),
+    SourceCheck(&'static str),
+    DifferentAudio(&'static str),
     UnavailableLibraryAudio,
     DestinationExists,
     Cleanup(std::io::Error),
@@ -266,6 +270,7 @@ impl fmt::Display for CatalogError {
             }
             Self::TrackLimit => write!(f, "catalog track limit of 10000 reached"),
             Self::InvalidRecord(reason) => write!(f, "invalid track reference: {reason}"),
+            Self::SourceCheck(reason) | Self::DifferentAudio(reason) => f.write_str(reason),
             Self::UnavailableLibraryAudio => {
                 f.write_str("imported library audio is missing or unreadable")
             }

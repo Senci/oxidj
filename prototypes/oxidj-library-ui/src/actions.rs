@@ -200,6 +200,13 @@ impl LibraryApp {
         if item(ui, true, "Reload library", "F5") {
             self.reload();
             self.notice = "Library reloaded".into();
+            self.check_resized_sources(
+                &self
+                    .tracks
+                    .iter()
+                    .map(|t| t.track.id.as_u64())
+                    .collect::<Vec<_>>(),
+            );
         }
         ui.separator();
         group(ui, "Rekordbox");
@@ -282,6 +289,13 @@ impl LibraryApp {
                 }
             }
             self.notice = "Library reloaded".into();
+            self.check_resized_sources(
+                &self
+                    .tracks
+                    .iter()
+                    .map(|t| t.track.id.as_u64())
+                    .collect::<Vec<_>>(),
+            );
         }
     }
 

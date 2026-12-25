@@ -302,14 +302,22 @@ impl DeckTrack {
         }
     }
 
-    /// Show title, artist and key as the library does.
-    pub(crate) fn name_from(&mut self, row: Option<&crate::library_rows::Row>) {
+    /// Update display text without touching source-verified preparation/transport.
+    pub(crate) fn rename_from(&mut self, row: Option<&crate::library_rows::Row>) {
         let Some(row) = row else {
             return;
         };
         self.name = match &row.artist {
             Some(artist) if !artist.is_empty() => format!("{} – {artist}", row.title),
             _ => row.title.clone(),
+        };
+    }
+
+    /// Show title, artist and key as the library does.
+    pub(crate) fn name_from(&mut self, row: Option<&crate::library_rows::Row>) {
+        self.rename_from(row);
+        let Some(row) = row else {
+            return;
         };
         self.key = row.key.as_ref().map(|_| row.cell(4));
         self.key_suggestion = row.key_suggestion;
@@ -2065,6 +2073,12 @@ impl LibraryApp {
             let Some(item) = self.tracks.iter().find(|t| t.track.id.as_u64() == id) else {
                 continue;
             };
+            // Only a same-waveform Rebound may update the identity of an
+            // already-loaded buffer. A replacement keeps playing its old audio
+            // and must be explicitly loaded again before new-source cue writes.
+            if self.decks.decks[d].track.as_ref().unwrap().source_sha256 != item.track.sha256 {
+                continue;
+            }
             let mut track = DeckTrack::read(self.catalog.as_ref().ok(), item);
             track.name_from(self.row_of(id));
             self.decks.decks[d].track = Some(track);

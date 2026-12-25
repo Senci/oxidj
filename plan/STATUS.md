@@ -1,5 +1,43 @@
 # Project Status
 
+## Edited file tags (v32) — independently approved
+
+`feature/edited-tags-v32`, task `t_a9f59f57`: changed file identities can retain
+cues, grid corrections, BPM, grid, key, waveform and artwork in one transaction
+when their usable decoded waveforms match exactly. This is the explicitly
+accepted same-waveform heuristic, not identical-PCM proof; mono averaging and
+peak quantization can hide small/channel edits. Missing, stale, unsupported or
+unusable waveforms fail closed for prepared tracks. Analyze may replace different
+unprepared audio and recompute. Already-new derived rows win, imported records
+stay unchanged, and own playlist IDs/snapshots/guards survive with current tags
+shown in the UI. No schema change.
+
+All hashing/decoding is background work. F5 only checks changed file sizes;
+same-size padded tag edits require deck load or Analyze. Add music handles
+conflicts as a stoppable batch with typed counts, while deck operations take
+priority. Exit drops pending batch files but drains accepted cue writes. New tag
+caches invalidate stale batches. Unanalyzed uses the rebound catalog identity.
+Eight library tests and production-widget edited-tags regressions cover
+FLAC/MP3 tags, embedded cover, restart, refusal, rollback, concurrent cue writes,
+priority, Stop and shutdown. Analyze source moves now use the cue worker's
+ordered identity handoff; only typed SameWaveform moves alias loaded edits.
+Replaced/unwitnessed identities refuse old-buffer writes until a fresh load.
+Tag batches retain previous text while pending and rename both decks in place,
+including filename fallback for removed titles. Focused race/title regressions
+pass. `cargo xtask ci` exit 0:
+`layers=ok fmt=ok clippy=ok check=ok [all pass]`. Independent review approved
+`da6e9d99dcc580b9fd6b6010389c12396f8e8504`; independent `cargo xtask ci-full`
+exit 0: `ci=ok test=ok ui-test=ok deny=ok [all pass]` (UI: 515 passed, 4 ignored).
+Lead-supplied synthetic before/after captures show the retagged file on deck A,
+with cues, grid, BPM, key and new title retained in v32. Protected publication:
+`t_1df54fb5`; installation is owner-managed, not part of that task.
+[Evidence and limits](../docs/milestones/v32-edited-tags/README.md).
+
+Lead-supplied v29 grid round trip (`t_73bb9c0f`): Rekordbox 7.2.19 retained all
+five synthetic grids, maximum TEMPO-anchor difference 0.000 ms, with BPM/Grid
+auto-analysis off. TotalTime was one second lower on each track. Playback,
+real music, CDJ/XDJ and analysis with BPM/Grid on were not tested.
+
 ## Saved key suggestions (v31) — independently approved
 
 Schema 14 adds source-bound `track_keys`, including completed no-confident-key

@@ -722,6 +722,11 @@ impl LibraryApp {
     }
 
     pub(crate) fn reload(&mut self) {
+        let old_sources: std::collections::HashMap<_, _> = self
+            .tracks
+            .iter()
+            .map(|t| (t.track.id, t.track.sha256))
+            .collect();
         self.tracks.clear();
         self.navigation_playlist_guards.clear();
         self.load_error = None;
@@ -744,6 +749,19 @@ impl LibraryApp {
                 self.imported_navigation = Err(e.clone());
                 self.load_error = Some(e.clone());
             }
+        }
+        let changed: Vec<_> = self
+            .tracks
+            .iter()
+            .filter(|t| {
+                old_sources
+                    .get(&t.track.id)
+                    .is_some_and(|old| *old != t.track.sha256)
+            })
+            .map(|t| t.track.id.as_u64())
+            .collect();
+        for id in changed {
+            self.invalidate_track_tags(id);
         }
         self.check_undo();
         self.reload_keys();

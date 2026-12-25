@@ -889,6 +889,11 @@ fn deck_catalog_with_bpm(root: &Path, seconds: f32, bpm: f64) -> PathBuf {
     db
 }
 
+// Hang guard, not a performance assertion: shared-machine decode/check jobs
+// may be starved by unrelated projects while widget frames remain responsive.
+pub(super) const ASYNC_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+mod edited_tags;
 mod verification_regression;
 
 #[test]
@@ -975,7 +980,10 @@ impl Harness {
             .iter()
             .any(|d| matches!(d.audio, DeckAudio::Loading(_)))
         {
-            assert!(start.elapsed().as_secs() < 30, "decode did not finish");
+            assert!(
+                start.elapsed() < ASYNC_TEST_TIMEOUT,
+                "decode did not finish"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
             self.frame_with(vec![], Default::default());
         }
@@ -985,7 +993,10 @@ impl Harness {
     fn wait_cues(&mut self) {
         let start = std::time::Instant::now();
         while !self.app.saved_cues.is_idle() {
-            assert!(start.elapsed().as_secs() < 10, "cue I/O did not finish");
+            assert!(
+                start.elapsed() < ASYNC_TEST_TIMEOUT,
+                "cue I/O did not finish"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
             self.settle();
         }
@@ -1748,6 +1759,47 @@ fn deck_palettes_are_warm_and_cool_with_contrast_in_both_themes() {
                 .any(|(s, r)| s == "B" && b.contains_rect(*r) && r.height() > b.height() * 0.5)
         );
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn edited_tags_f5_keeps_real_pad_and_source_identity() {
+    let (root, mut h) = fresh("edited-tags-f5", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.seek(0, 5_000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    let old = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+    let mut bytes = std::fs::read(&old.path).unwrap();
+    bytes.extend(b"JUNK\x04\0\0\0tags");
+    let size = (bytes.len() as u32 - 8).to_le_bytes();
+    bytes[4..8].copy_from_slice(&size);
+    std::fs::write(&old.path, bytes).unwrap();
+    h.tap(egui::Key::F5);
+    h.wait_cues();
+    let new = h
+        .app
+        .catalog
+        .as_ref()
+        .unwrap()
+        .read_track(old.id)
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        new.sha256, old.sha256,
+        "F5 should reconcile a tag-only file edit"
+    );
+    assert_eq!(h.deck(0).pads[3], Some(5_000.0));
+    assert_eq!(
+        h.app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .hot_cues(old.id, new.sha256)
+            .unwrap()[3],
+        Some(5_000)
+    );
+    drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
 

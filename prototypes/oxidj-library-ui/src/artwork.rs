@@ -34,6 +34,7 @@ struct CacheState {
     pixels: ArtworkMemoryCache,
     budget: usize,
     generation: u64,
+    refresh: std::collections::HashSet<TrackId>,
 }
 impl Default for Cache {
     fn default() -> Self {
@@ -42,6 +43,7 @@ impl Default for Cache {
                 pixels: ArtworkMemoryCache::new(DEFAULT_ARTWORK_CACHE_BYTES as usize / 4),
                 budget: DEFAULT_ARTWORK_CACHE_BYTES as usize,
                 generation: 0,
+                refresh: Default::default(),
             })),
             decoder: Arc::new(Mutex::new(())),
             read_only: false,
@@ -68,6 +70,14 @@ impl Cache {
         true
     }
 
+    pub(crate) fn invalidate(&self, id: TrackId) {
+        let mut state = self.state.lock().unwrap();
+        state.generation += 1;
+        let budget = state.budget;
+        state.pixels = ArtworkMemoryCache::new(budget / 4);
+        state.refresh.insert(id);
+    }
+
     fn load(
         &self,
         db: &std::path::Path,
@@ -79,15 +89,16 @@ impl Cache {
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let budget = {
+        let (budget, refresh) = {
             let mut state = self.state.lock().unwrap();
             if state.generation != generation {
                 return Ok(None);
             }
-            if let Some(art) = state.pixels.get(id) {
+            let refresh = state.refresh.remove(&id);
+            if !refresh && let Some(art) = state.pixels.get(id) {
                 return Ok(Some(art.clone()));
             }
-            state.budget
+            (state.budget, refresh)
         };
         let side = ((budget / 128) as f64).sqrt().floor().min(512.0) as u32;
         if side == 0 {
@@ -96,13 +107,21 @@ impl Cache {
         let decode_bytes = (budget as u64 / 4).min(64 * 1024 * 1024);
         let art = if self.read_only {
             let mut catalog = Catalog::open_read_only(db).map_err(|e| e.to_string())?;
-            catalog.load_display_artwork_read_only(id, decode_bytes, side)
+            if refresh {
+                catalog.refresh_display_artwork(id, decode_bytes, side, false)
+            } else {
+                catalog.load_display_artwork_read_only(id, decode_bytes, side)
+            }
         } else {
             let mut catalog = Catalog::open(db).map_err(|e| e.to_string())?;
             catalog
                 .set_artwork_cache_budget(budget as u64)
                 .map_err(|e| e.to_string())?;
-            catalog.load_display_artwork(id, decode_bytes, side)
+            if refresh {
+                catalog.refresh_display_artwork(id, decode_bytes, side, true)
+            } else {
+                catalog.load_display_artwork(id, decode_bytes, side)
+            }
         }
         .map_err(|e| e.to_string())?;
         let mut state = self.state.lock().unwrap();

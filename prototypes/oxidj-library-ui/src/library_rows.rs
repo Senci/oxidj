@@ -31,6 +31,7 @@ pub(crate) struct Row {
     pub(crate) id: Option<u64>,
     /// Imported-library position, needed for playlists.
     pub(crate) imported: Option<usize>,
+    own: bool,
     /// Lowercase text the search looks in.
     search: String,
 }
@@ -225,8 +226,25 @@ pub(crate) struct Rows {
     /// Bumped whenever the rows change.
     pub(crate) generation: u64,
     tags: HashMap<u64, Option<FileTags>>,
+    // Keep the last display text until replacement tags (including no tags)
+    // arrive. Stale entries never suppress a background reread.
+    stale_tags: std::collections::HashSet<u64>,
     keys: HashMap<u64, oxidj_library::StoredKey>,
     tag_job: Option<Receiver<TagBatch>>,
+    #[cfg(test)]
+    pub(crate) tag_gate: Option<std::sync::Arc<std::sync::Barrier>>,
+}
+
+#[cfg(test)]
+impl Rows {
+    pub(crate) fn tags_pending(&self) -> bool {
+        self.tag_job.is_some()
+    }
+    pub(crate) fn hold_tag_batch(&mut self) -> std::sync::mpsc::Sender<TagBatch> {
+        let (tx, rx) = channel();
+        self.tag_job = Some(rx);
+        tx
+    }
 }
 
 impl LibraryApp {
@@ -244,6 +262,21 @@ impl LibraryApp {
             .collect();
     }
 
+    pub(crate) fn invalidate_track_tags(&mut self, id: u64) {
+        self.rows.stale_tags.insert(id);
+        // Reject stale batches read before source reconciliation.
+        self.rows.tag_job = None;
+        if let Ok(track_id) = oxidj_core::TrackId::new(id) {
+            self.artwork_cache.invalidate(track_id);
+            for deck in &mut self.decks.decks {
+                if deck.track.as_ref().is_some_and(|t| t.id == id) {
+                    deck.art
+                        .load(id, self.artwork_cache.clone(), self.db_path.clone(), None);
+                }
+            }
+        }
+    }
+
     /// Rebuild the rows after a catalog reload and queue unread file tags.
     pub(crate) fn rebuild_rows(&mut self) {
         let none: &[LibraryNavigationTrack] = &[];
@@ -258,6 +291,12 @@ impl LibraryApp {
             ),
             Err(_) => Default::default(),
         };
+        let own = self
+            .catalog
+            .as_ref()
+            .ok()
+            .and_then(|c| c.own_track_ids().ok())
+            .unwrap_or_default();
         let mut files: Vec<Vec<usize>> = vec![Vec::new(); tracks.len()];
         self.rows.catalog.clear();
         for (index, item) in self.tracks.iter().enumerate() {
@@ -266,13 +305,19 @@ impl LibraryApp {
             if let Some((position, _)) = link {
                 files[position].push(index);
             }
-            self.rows.catalog.push(Row::new(
+            let is_own = link.is_some_and(|(p, _)| own.contains_key(&p));
+            let mut row = Row::new(
                 Some(item),
-                link,
+                link.filter(|_| !is_own),
                 self.rows.tags.get(&id.as_u64()).and_then(Option::as_ref),
                 tempos.get(&id).map(|t| t.0),
                 self.rows.keys.get(&id.as_u64()),
-            ));
+            );
+            if is_own {
+                row.imported = link.map(|(p, _)| p);
+                row.own = true;
+            }
+            self.rows.catalog.push(row);
         }
         self.rows.imported.clear();
         for (position, track) in tracks.iter().enumerate() {
@@ -281,13 +326,22 @@ impl LibraryApp {
                 _ => None,
             };
             let tempo = file.and_then(|f| tempos.get(&f.track.id)).map(|t| t.0);
-            self.rows.imported.push(Row::new(
+            let is_own = own.contains_key(&position);
+            let mut row = Row::new(
                 file,
-                Some((position, track)),
-                None,
+                (!is_own).then_some((position, track)),
+                file.filter(|_| is_own)
+                    .and_then(|f| self.rows.tags.get(&f.track.id.as_u64()))
+                    .and_then(Option::as_ref),
                 tempo,
                 file.and_then(|f| self.rows.keys.get(&f.track.id.as_u64())),
-            ));
+            );
+            row.imported = Some(position);
+            row.own = is_own;
+            if is_own && file.is_none() {
+                row.title = track.title.clone();
+            }
+            self.rows.imported.push(row);
         }
         self.rows.generation += 1;
         self.start_tag_job();
@@ -302,9 +356,10 @@ impl LibraryApp {
             .iter()
             .zip(&self.rows.catalog)
             .filter(|(item, row)| {
-                row.imported.is_none()
+                (row.imported.is_none() || row.own)
                     && item.availability == TrackAvailability::Available
-                    && !self.rows.tags.contains_key(&item.track.id.as_u64())
+                    && (!self.rows.tags.contains_key(&item.track.id.as_u64())
+                        || self.rows.stale_tags.contains(&item.track.id.as_u64()))
             })
             .map(|(item, _)| (item.track.id.as_u64(), PathBuf::from(&item.track.path)))
             .collect();
@@ -312,9 +367,15 @@ impl LibraryApp {
             return;
         }
         let (tx, rx) = channel();
+        #[cfg(test)]
+        let gate = self.rows.tag_gate.take();
         let worker = std::thread::Builder::new()
             .name("oxidj-file-tags".into())
             .spawn(move || {
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    gate.wait();
+                }
                 for batch in wanted.chunks(64) {
                     let tags = batch
                         .iter()
@@ -337,7 +398,10 @@ impl LibraryApp {
         let done = loop {
             match rx.try_recv() {
                 Ok(batch) => {
-                    found |= batch.iter().any(|(_, tags)| tags.is_some());
+                    found |= !batch.is_empty();
+                    for (id, _) in &batch {
+                        self.rows.stale_tags.remove(id);
+                    }
                     self.rows.tags.extend(batch);
                 }
                 Err(TryRecvError::Empty) => break false,
@@ -351,6 +415,18 @@ impl LibraryApp {
         }
         if found {
             self.rebuild_rows();
+            // Names only: do not reload audio/cues, reset transport, or restore
+            // a key suggestion hidden by a failed source check.
+            for deck in &mut self.decks.decks {
+                if let Some(track) = &mut deck.track {
+                    track.rename_from(
+                        self.rows
+                            .catalog
+                            .iter()
+                            .find(|row| row.id == Some(track.id)),
+                    );
+                }
+            }
         } else if done {
             self.start_tag_job();
         }

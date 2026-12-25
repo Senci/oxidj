@@ -23,9 +23,9 @@ pub(crate) enum Stop {
 /// Counters shared with a worker.
 #[derive(Default)]
 pub(crate) struct Progress {
-    done: AtomicUsize,
-    total: AtomicUsize,
-    cancel: AtomicBool,
+    pub(crate) done: AtomicUsize,
+    pub(crate) total: AtomicUsize,
+    pub(crate) cancel: AtomicBool,
 }
 
 pub(crate) type ImportJob = Receiver<Result<oxidj_library::ImportReport, String>>;
@@ -180,7 +180,8 @@ fn plural(count: usize) -> &'static str {
 impl LibraryApp {
     /// A background job is writing to the library (or creating another one).
     pub(crate) fn busy(&self) -> bool {
-        self.import_job.is_some()
+        self.saved_cues.source_progress.is_some()
+            || self.import_job.is_some()
             || self.waveform_job.is_some()
             || self.tempo_job.is_some()
             || self.pdb_job.is_some()
@@ -203,7 +204,10 @@ impl LibraryApp {
                 stop(p.cancel.load(Ordering::Relaxed)),
             )
         };
-        if self.import_job.is_some() {
+        if let Some(progress) = &self.saved_cues.source_progress {
+            let (done, total, stop) = read(progress);
+            Some(("Checking changed tags", done, total, stop))
+        } else if self.import_job.is_some() {
             let (done, total, stop) = read(&self.import_progress);
             let label = if total == 0 {
                 "Adding music · counting files"
@@ -226,7 +230,9 @@ impl LibraryApp {
 
     /// Stop after the file being worked on; finished files are kept.
     pub(crate) fn cancel_job(&mut self) {
-        if self.import_job.is_some() {
+        if let Some(progress) = &self.saved_cues.source_progress {
+            progress.cancel.store(true, Ordering::Relaxed);
+        } else if self.import_job.is_some() {
             self.import_progress.cancel.store(true, Ordering::Relaxed);
         } else if let Some(job) = &self.waveform_job {
             job.cancel();
@@ -432,6 +438,10 @@ impl LibraryApp {
 
     /// Add `import_root` to the library in the background.
     pub(crate) fn import(&mut self) {
+        if self.saved_cues.readonly() {
+            self.notice = "Library is read-only".into();
+            return;
+        }
         // One writer at a time: a running job keeps its progress and result.
         if self.busy() {
             return;
@@ -447,16 +457,18 @@ impl LibraryApp {
         let worker = std::thread::Builder::new()
             .name("oxidj-import".into())
             .spawn(move || {
-                let result = Catalog::open(db).and_then(|mut catalog| {
-                    catalog.import_audio_directory_with_progress(
-                        root,
-                        &progress.cancel,
-                        |done, total| {
-                            progress.done.store(done, Ordering::Relaxed);
-                            progress.total.store(total, Ordering::Relaxed);
-                        },
-                    )
-                });
+                let result = Catalog::open_read_only(&db)
+                    .and_then(|_| Catalog::open(db))
+                    .and_then(|mut catalog| {
+                        catalog.import_audio_directory_with_progress(
+                            root,
+                            &progress.cancel,
+                            |done, total| {
+                                progress.done.store(done, Ordering::Relaxed);
+                                progress.total.store(total, Ordering::Relaxed);
+                            },
+                        )
+                    });
                 let _ = tx.send(result.map_err(|e| e.to_string()));
             });
         match worker {
@@ -489,7 +501,20 @@ impl LibraryApp {
             }
         };
         self.reload();
-        self.notice = import_summary(&report);
+        let conflicts: Vec<_> = self
+            .tracks
+            .iter()
+            .filter(|t| {
+                report.outcomes.iter().any(|o| {
+                    o.path == t.track.path && o.status == oxidj_library::ImportStatus::Conflict
+                })
+            })
+            .map(|t| t.track.id.as_u64())
+            .collect();
+        self.check_track_sources(&conflicts);
+        let checking = self.saved_cues.source_progress.is_some();
+        self.notice = import_summary(&report, if checking { conflicts.len() } else { 0 });
+        self.saved_cues.source_import_summary = checking.then(|| self.notice.clone());
         let imported = waveform_analysis::imported_paths(&report);
         let ids: Vec<u64> = self
             .tracks
@@ -541,6 +566,9 @@ impl LibraryApp {
             }
             Err(()) => format!("{lead}Waveforms failed: the worker stopped"),
         };
+        if self.saved_cues.source_import_summary.is_some() {
+            self.saved_cues.source_import_summary = Some(self.notice.clone());
+        }
         self.reload();
     }
 
@@ -569,6 +597,10 @@ impl LibraryApp {
     }
 
     pub(crate) fn start_tempo(&mut self, files: Vec<u64>) {
+        if self.saved_cues.readonly() {
+            self.notice = "Library is read-only".into();
+            return;
+        }
         if self.busy() {
             return;
         }
@@ -581,6 +613,14 @@ impl LibraryApp {
         if ids.is_empty() {
             return;
         }
+        self.pump_saved_cues(None);
+        let sources = match self.saved_cues.analysis_sources(self.db_path.clone()) {
+            Ok(sources) => sources,
+            Err(error) => {
+                self.notice = format!("Analysis failed: {error}");
+                return;
+            }
+        };
         let path = self.db_path.clone();
         let worker_path = path.clone();
         let progress = Arc::new(Progress::default());
@@ -603,10 +643,11 @@ impl LibraryApp {
                     if progress.cancel.load(Ordering::Relaxed) {
                         break;
                     }
-                    let one = oxidj_application::analyze_catalog_tempo(
+                    let one = oxidj_application::analyze_catalog_tempo_with_source_check(
                         &worker_path,
                         Some(id),
                         oxidj_application::DEFAULT_TEMPO_RANGE,
+                        |catalog, id| sources.check(catalog, id),
                     );
                     match one {
                         Ok(report) => {
@@ -1024,7 +1065,7 @@ impl LibraryApp {
 }
 
 /// One sentence about a finished (or cancelled) import.
-fn import_summary(report: &oxidj_library::ImportReport) -> String {
+fn import_summary(report: &oxidj_library::ImportReport, checked_conflicts: usize) -> String {
     use oxidj_library::ImportStatus;
     let count = |wanted: &[ImportStatus]| {
         report
@@ -1042,7 +1083,7 @@ fn import_summary(report: &oxidj_library::ImportReport) -> String {
     for (n, what) in [
         (count(&[ImportStatus::Unchanged]), "already in the library"),
         (
-            count(&[ImportStatus::Conflict]),
+            count(&[ImportStatus::Conflict]).saturating_sub(checked_conflicts),
             "changed on disk since they were added",
         ),
         (
