@@ -68,7 +68,7 @@ pub const SLIDER_LABEL_WIDTH: f32 = 60.0;
 pub(crate) struct Loaded {
     track: u64,
     /// Imported cues and loops, or why they could not be read.
-    cues: Result<Vec<oxidj_library::LibraryCue>, String>,
+    pub(crate) cues: Result<Vec<oxidj_library::LibraryCue>, String>,
     /// `Ok(None)` = not analysed; `Err` = unreadable/stale row (reason shown).
     pub(crate) computed: Result<Option<WaveformPeaks>, String>,
     vendor: Result<Vec<VendorWaveform>, String>,
@@ -192,8 +192,14 @@ impl Loaded {
                     Err(e) => Err(e.to_string()),
                 });
         let (uri, _) = oxidj_application::location_uri(&item.track.path);
+        let position =
+            catalog.and_then(|db| db.imported_position_for_track(item.track.id).ok().flatten());
         let vendor = catalog.ok_or_else(unavailable).and_then(|db| {
-            db.vendor_waveforms_for_locations(&[&item.track.path, &uri])
+            position
+                .map_or_else(
+                    || db.vendor_waveforms_for_locations(&[&item.track.path, &uri]),
+                    |p| db.vendor_waveforms_for_position(p),
+                )
                 .map_err(|e| e.to_string())
         });
         let tempo = catalog.ok_or_else(unavailable).and_then(|db| {
@@ -227,8 +233,11 @@ impl Loaded {
             Err(_) => None,
         };
         let grid = match (duration_ms, catalog) {
-            (Some(ms), Some(db)) => db
-                .beat_grid_for_locations(&[&item.track.path, &uri])
+            (Some(ms), Some(db)) => position
+                .map_or_else(
+                    || db.beat_grid_for_locations(&[&item.track.path, &uri]),
+                    |p| db.beat_grid_for_position(p),
+                )
                 .map_err(|e| e.to_string())
                 .and_then(|beats| {
                     // The imported grid always wins; the computed one
@@ -249,7 +258,11 @@ impl Loaded {
             _ => Ok(None),
         };
         let cues = catalog.ok_or_else(unavailable).and_then(|db| {
-            db.cues_for_locations(&[&item.track.path, &uri])
+            position
+                .map_or_else(
+                    || db.cues_for_locations(&[&item.track.path, &uri]),
+                    |p| db.cues_for_position(p),
+                )
                 .map_err(|e| e.to_string())
         });
         Loaded {

@@ -329,9 +329,13 @@ impl LibraryApp {
             else {
                 continue;
             };
-            let metadata = group
-                .copies
-                .iter()
+            let metadata = std::iter::once(file)
+                .chain(
+                    group
+                        .copies
+                        .iter()
+                        .filter(|copy| copy.track.id != file.track.id),
+                )
                 .find(|f| {
                     links
                         .get(&f.track.id)

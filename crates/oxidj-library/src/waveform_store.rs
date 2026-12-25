@@ -243,6 +243,16 @@ impl Catalog {
         let Some(position) = self.library_position_for_locations(locations)? else {
             return Ok(Vec::new());
         };
+        self.vendor_waveforms_for_position(position as usize)
+    }
+
+    /// Imported vendor waveforms at a resolved library position.
+    pub fn vendor_waveforms_for_position(
+        &self,
+        position: usize,
+    ) -> Result<Vec<VendorWaveform>, CatalogError> {
+        let position = i64::try_from(position)
+            .map_err(|_| CatalogError::InvalidRecord("invalid library position"))?;
         let mut statement = self
             .connection
             .prepare("SELECT kind,data FROM library_vendor_waveforms WHERE track_position=?1")?;

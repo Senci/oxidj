@@ -270,10 +270,7 @@ impl DeckTrack {
                 .or(computed_bpm),
             _ => computed_bpm,
         };
-        let (uri, _) = oxidj_application::location_uri(&item.track.path);
-        let cues = catalog
-            .and_then(|db| db.cues_for_locations(&[&item.track.path, &uri]).ok())
-            .unwrap_or_default();
+        let cues = loaded.cues.unwrap_or_default();
         let duration_ms = match &peaks {
             Some(p) => p.sample_count() as f64 * 1000.0 / f64::from(p.sample_rate().max(1)),
             None => item.duration_seconds.unwrap_or(0.0) * 1000.0,
