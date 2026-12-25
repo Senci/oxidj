@@ -108,6 +108,18 @@ fn matching_controls_are_available_in_the_filters_menu() {
         tree.iter()
             .any(|n| n.0 == Role::CheckBox && n.1.as_deref() == Some("Key"))
     );
+    let out = shell.click(checkbox(&out, "Tempo"));
+    assert!(!shell.app.fit_tempo && shell.app.fit_key);
+    shell.click(checkbox(&out, "Key"));
+    assert!(
+        !shell.app.fit_tempo && shell.app.fit_key,
+        "last choice stays enabled"
+    );
+    let out = shell.settle();
+    shell.click(checkbox(&out, "Tempo"));
+    let out = shell.settle();
+    shell.click(checkbox(&out, "Key"));
+    assert!(shell.app.fit_tempo && !shell.app.fit_key);
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -129,6 +141,7 @@ fn fits_deck_filters_the_production_playlist() {
                 },
                 LibraryTrack {
                     title: "Fits".into(),
+                    genre: Some("House".into()),
                     location: format!("file://localhost{}", tracks[1].path),
                     tempo_hundredths_bpm: 12000,
                     key: Some("1A".into()),
@@ -153,16 +166,32 @@ fn fits_deck_filters_the_production_playlist() {
                     key: Some("12A".into()),
                     ..Default::default()
                 },
+                LibraryTrack {
+                    title: "Key only match".into(),
+                    location: "file://localhost/key-only".into(),
+                    key: Some("12A".into()),
+                    ..Default::default()
+                },
             ],
             roots: vec![oxidj_library::LibraryNode::Playlist {
                 name: "Matches".into(),
-                members: vec![0, 1, 2, 3, 4],
+                members: vec![0, 1, 2, 3, 4, 5],
             }],
         })
         .unwrap();
     let mut shell = Shell::new(&db, 1440.0);
     shell.app.load_deck(0, tracks[0].id.as_u64());
     let playlist = text_rect(&mut shell, "♫ Matches");
+    let observer =
+        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let data_version = || {
+        observer
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let initial_version = data_version();
+    let initial_bytes = std::fs::read(&db).unwrap();
     let beats: Vec<_> = [0, 600, 1100, 1700]
         .into_iter()
         .enumerate()
@@ -216,9 +245,30 @@ fn fits_deck_filters_the_production_playlist() {
     assert!(labels.iter().any(|(s, _)| s == "2 · Fits"));
     assert!(!labels.iter().any(|(s, _)| s == "1 · Deck song"));
     assert!(!labels.iter().any(|(s, _)| s == "3 · Wrong key"));
+    assert!(!labels.iter().any(|(s, _)| s == "6 · Key only match"));
+    shell.app.fit_tempo = false;
+    let out = shell.settle();
+    assert!(texts(&out).iter().any(|(s, _)| s == "6 · Key only match"));
+    shell.app.fit_tempo = true;
+    shell.app.fit_key = false;
+    let out = shell.settle();
+    assert!(texts(&out).iter().any(|(s, _)| s == "3 · Wrong key"));
+    shell.app.fit_key = true;
+    shell.settle();
     let alpha = text_rect(&mut shell, "5 · Alpha match");
     let fits = text_rect(&mut shell, "2 · Fits");
     assert!(alpha.top() < fits.top(), "same key ranks first");
+    let builds = shell.app.table.builds;
+    shell.app.decks.decks[0].playing = true;
+    for position in [600.0, 1100.0, 1700.0] {
+        shell.app.decks.decks[0].position_ms = position;
+        shell.frame(vec![], Default::default());
+    }
+    shell.app.decks.decks[0].playing = false;
+    assert_eq!(
+        shell.app.table.builds, builds,
+        "playback on a variable grid does not rebuild"
+    );
     let title = header(&mut shell, "Title");
     shell.click(title.center());
     shell.click(title.center());
@@ -226,10 +276,49 @@ fn fits_deck_filters_the_production_playlist() {
     let fits = text_rect(&mut shell, "2 · Fits");
     assert!(fits.top() < alpha.top(), "header overrides match ranking");
     shell.click(fits.center());
+    let selected = shell.app.imported_member;
+    shell.app.search = "Fits".into();
+    shell.app.filter_genre = "House".into();
+    let out = shell.settle();
+    assert!(texts(&out).iter().any(|(s, _)| s == "2 · Fits"));
+    assert!(!texts(&out).iter().any(|(s, _)| s == "5 · Alpha match"));
+    assert_eq!(
+        shell.app.imported_member, selected,
+        "selection stays on the visible song"
+    );
+    shell.app.search.clear();
+    shell.app.filter_genre.clear();
+    shell.settle();
     let before = Catalog::open_read_only(&db)
         .unwrap()
         .library_snapshot()
         .unwrap();
+    let from = text_rect(&mut shell, "2 · Fits").center();
+    let to = text_rect(&mut shell, "5 · Alpha match").center();
+    drag(&mut shell, from, to);
+    assert!(
+        shell.app.notice.contains("turn off matching"),
+        "{}",
+        shell.app.notice
+    );
+    shell.click(from);
+    shell.app.notice.clear();
+    let alt = egui::Modifiers::ALT;
+    shell.frame(
+        vec![egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: alt,
+        }],
+        alt,
+    );
+    assert!(
+        shell.app.notice.contains("turn off matching"),
+        "Alt+Down: {}",
+        shell.app.notice
+    );
     shell.app.move_selected(1);
     assert!(
         shell.app.notice.contains("matching"),
@@ -274,12 +363,52 @@ fn fits_deck_filters_the_production_playlist() {
         Some(1),
         "loading the other deck keeps the target"
     );
+    shell.app.load_deck(1, tracks[0].id.as_u64());
+    shell.settle();
+    assert_eq!(
+        shell.app.fits_deck,
+        Some(1),
+        "matching follows a replacement on the target deck"
+    );
+    // A replacement without usable metadata must stop matching, not show everything.
+    let target = shell.app.decks.decks[1].track.as_mut().unwrap();
+    target.computed_bpm = None;
+    target.fit = None;
+    target.grid = None;
+    target.key = None;
+    // Remove the catalog BPM source too, as for a newly loaded unanalysed song.
+    shell.app.rows.generation += 1;
+    for row in &mut shell.app.rows.catalog {
+        row.bpm = None;
+    }
+    for row in &mut shell.app.rows.imported {
+        row.bpm = None;
+    }
+    shell.settle();
+    assert!(
+        shell.app.fits_deck.is_none(),
+        "metadata-free replacement ends matching"
+    );
+    assert!(
+        shell.app.notice.contains("no BPM or key"),
+        "{}",
+        shell.app.notice
+    );
+    shell.app.decks.active = 1;
+    shell.app.toggle_fit_deck();
     shell.app.decks.decks[1].track = None;
     shell.settle();
     assert!(
         shell.app.fits_deck.is_none(),
         "unloading the target ends matching"
     );
+    assert_eq!(
+        data_version(),
+        initial_version,
+        "matching must not write the catalog"
+    );
+    assert_eq!(std::fs::read(&db).unwrap(), initial_bytes);
+    drop(observer);
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -292,10 +421,12 @@ fn matching_ten_thousand_rows_production_frame_timing() {
     shell.app.load_deck(0, tracks[0].id.as_u64());
     let track = shell.app.decks.decks[0].track.as_mut().unwrap();
     track.computed_bpm = Some(120.0);
-    track.key = Some("12A".into());
+    track.key = Some("~12A".into());
     let mut row = shell.app.rows.catalog[0].clone();
     row.bpm = Some(120.0);
     row.key = Some("1A".into());
+    row.key_suggestion = oxidj_application::imported_key("1A");
+    assert_eq!(row.cell(4), "~1A");
     shell.app.rows.catalog = (0..10_000)
         .map(|i| {
             let mut row = row.clone();
@@ -312,6 +443,75 @@ fn matching_ten_thousand_rows_production_frame_timing() {
         start.elapsed()
     );
     assert_eq!(shell.app.fits_deck, Some(0));
+    assert_eq!(shell.app.test_visible_count(), 10_000);
+    let builds = shell.app.table.builds;
+    let lookups = shell.app.table.row_key_calls.get();
+    let start = std::time::Instant::now();
+    shell.frame(vec![], Default::default());
+    eprintln!(
+        "10,000 synthetic matching rows, cached production frame: {:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        shell.app.table.row_key_calls.get(),
+        lookups,
+        "unchanged frame does no per-row key lookup"
+    );
+    assert_eq!(
+        shell.app.table.builds, builds,
+        "unchanged frame uses cached list"
+    );
+    // Keep the fader interaction independent of the scale timing fixture.
+    shell.app.rows.catalog.truncate(100);
+    shell.app.rows.catalog[0].bpm = Some(125.0);
+    shell.app.rows.generation += 1;
+    shell.frame(vec![], Default::default());
+    let builds = shell.app.table.builds;
+    assert_eq!(shell.app.test_visible_count(), 100);
+    // Drive the real pitch fader; a change must settle before rebuilding.
+    let fader = shell.app.decks.layout.tempo[0].unwrap();
+    let from = fader.center();
+    let to = egui::pos2(from.x, fader.top() + 2.0);
+    shell.frame(vec![egui::Event::PointerMoved(from)], Default::default());
+    shell.frame(
+        vec![egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }],
+        Default::default(),
+    );
+    shell.frame(vec![egui::Event::PointerMoved(to)], Default::default());
+    assert_ne!(shell.app.decks.decks[0].tempo_pct, 0.0, "real fader moved");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    shell.frame(vec![], Default::default());
+    assert_eq!(
+        shell.app.table.builds, builds,
+        "holding the fader must not reorder"
+    );
+    shell.frame(
+        vec![egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+        Default::default(),
+    );
+    shell.frame(vec![], Default::default());
+    assert_eq!(shell.app.table.builds, builds);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    shell.frame(vec![], Default::default());
+    assert_eq!(shell.app.table.builds, builds + 1);
+    assert_eq!(
+        shell.app.test_visible_count(),
+        99,
+        "pitch {}",
+        shell.app.decks.decks[0].tempo_pct
+    );
+    shell.frame(vec![], Default::default());
+    assert_eq!(shell.app.table.builds, builds + 1);
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }

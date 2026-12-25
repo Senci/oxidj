@@ -100,16 +100,24 @@ fn fit_score(row: &Row, row_key: Option<oxidj_core::key::Key>, fit: Fit) -> Opti
 
 #[derive(Default)]
 pub(crate) struct TableState {
+    #[cfg(test)]
+    pub(crate) builds: usize,
+    #[cfg(test)]
+    pub(crate) row_key_calls: std::cell::Cell<usize>,
     fit_sort: Option<(usize, bool)>,
     deck_bpm: Option<(u64, Option<usize>, u64, Option<f64>)>,
-    fit_timing: Option<(usize, u64, f64, std::time::Instant, f64)>,
+    fit_timing: Option<(usize, u64, Option<usize>, f64, std::time::Instant, f64)>,
     fit_missing: (usize, usize),
     /// Selected rows by key: file ID in the library, position in a playlist.
     marked: BTreeSet<u64>,
     marked_in: Option<Vec<usize>>,
     /// Start of a Shift selection.
     anchor: Option<u64>,
-    cache: Option<(ViewKey, Vec<usize>)>,
+    cache: Option<(
+        ViewKey,
+        std::sync::Arc<Vec<usize>>,
+        std::sync::Arc<Vec<u64>>,
+    )>,
     /// Rows area of the last frame: scroll offset and height.
     offset: f32,
     height: f32,
@@ -154,6 +162,20 @@ impl LibraryApp {
     }
 
     fn update_fit_timing(&mut self, ctx: &egui::Context) {
+        if self.fits_deck.is_some()
+            && let Some(reason) = self.fit_deck_reason()
+        {
+            if self.decks.decks[self.fits_deck.unwrap_or(self.decks.active)]
+                .track
+                .is_some()
+            {
+                self.notice = reason.into();
+            }
+            self.fits_deck = None;
+            self.table.fit_sort = None;
+            self.table.fit_timing = None;
+            return;
+        }
         let bpm = self.fit_deck_bpm();
         let deck_index = self.fits_deck.unwrap_or(self.decks.active);
         let deck = &self.decks.decks[deck_index];
@@ -168,9 +190,16 @@ impl LibraryApp {
         };
         let now = std::time::Instant::now();
         match &mut self.table.fit_timing {
-            Some((d, id, candidate, changed, stable)) if *d == deck_index && *id == track.id => {
+            Some((d, id, position, candidate, changed, stable))
+                if *d == deck_index && *id == track.id && *position == track.imported_position =>
+            {
                 if *candidate != next {
                     *candidate = next;
+                    *changed = now;
+                }
+                // Do not reorder while a pointer gesture is still in progress,
+                // even if the fader pauses at one value during the drag.
+                if *stable != *candidate && ctx.input(|i| i.pointer.primary_down()) {
                     *changed = now;
                 }
                 *stable = settled(
@@ -182,7 +211,16 @@ impl LibraryApp {
                     ctx.request_repaint_after(std::time::Duration::from_millis(250));
                 }
             }
-            _ => self.table.fit_timing = Some((deck_index, track.id, next, now, next)),
+            _ => {
+                self.table.fit_timing = Some((
+                    deck_index,
+                    track.id,
+                    track.imported_position,
+                    next,
+                    now,
+                    next,
+                ))
+            }
         }
     }
 
@@ -239,6 +277,10 @@ impl LibraryApp {
     }
 
     fn row_key(&self, index: usize, members: Option<&[usize]>) -> u64 {
+        #[cfg(test)]
+        self.table
+            .row_key_calls
+            .set(self.table.row_key_calls.get() + 1);
         match members {
             Some(_) => index as u64,
             None => self.rows.catalog[index].id.unwrap_or_default(),
@@ -402,7 +444,7 @@ impl LibraryApp {
     }
 
     /// Indices (into the library or the playlist) of the rows to show.
-    fn visible_rows(&mut self, members: Option<&[usize]>) -> Vec<usize> {
+    fn visible_rows(&mut self, members: Option<&[usize]>) -> std::sync::Arc<Vec<usize>> {
         let bpm = self.fit_deck_bpm();
         let deck = &self.decks.decks[self.fits_deck.unwrap_or(self.decks.active)];
         let fit = deck
@@ -411,7 +453,7 @@ impl LibraryApp {
             .map(|track| Fit {
                 id: track.id,
                 imported: track.imported_position,
-                bpm: bpm.and_then(|_| self.table.fit_timing.map(|(_, _, _, _, stable)| stable)),
+                bpm: bpm.and_then(|_| self.table.fit_timing.map(|(_, _, _, _, _, stable)| stable)),
                 key: track
                     .key
                     .as_deref()
@@ -444,10 +486,14 @@ impl LibraryApp {
             },
             fit,
         };
-        if let Some((cached, rows)) = &self.table.cache
+        if let Some((cached, rows, _)) = &self.table.cache
             && *cached == key
         {
             return rows.clone();
+        }
+        #[cfg(test)]
+        {
+            self.table.builds += 1;
         }
         let shown = |row: &Row| {
             row.matches(&key.query)
@@ -497,10 +543,24 @@ impl LibraryApp {
                 _ => std::cmp::Ordering::Equal,
             });
         }
-        let rows: Vec<usize> = rows.into_iter().map(|(index, _, _)| index).collect();
+        let rows: std::sync::Arc<Vec<usize>> =
+            std::sync::Arc::new(rows.into_iter().map(|(index, _, _)| index).collect());
+        let order = std::sync::Arc::new(
+            rows.iter()
+                .map(|&index| self.row_key(index, members))
+                .collect(),
+        );
         self.table.fit_missing = missing;
-        self.table.cache = Some((key, rows.clone()));
+        self.table.cache = Some((key, rows.clone(), order));
         rows
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_visible_count(&self) -> usize {
+        self.table
+            .cache
+            .as_ref()
+            .map_or(0, |(_, rows, _)| rows.len())
     }
 
     /// Arrows, Home/End, Page keys, Enter, Ctrl+A, Delete, F2 and Alt+arrows.
@@ -631,7 +691,12 @@ impl LibraryApp {
         let playlist = self.open_playlist();
         let members = playlist.as_ref().map(|p| p.1.as_slice());
         let visible = self.visible_rows(members);
-        let order: Vec<u64> = visible.iter().map(|&i| self.row_key(i, members)).collect();
+        let order = self
+            .table
+            .cache
+            .as_ref()
+            .map(|(_, _, order)| order.clone())
+            .unwrap_or_default();
         let mut key_action = self.table_keys(ui.ctx(), &order, members);
         let mut action = None;
         let total = members.map_or(self.rows.catalog.len(), <[usize]>::len);

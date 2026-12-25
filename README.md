@@ -6,6 +6,8 @@ OxiDJ is a modern, open-source DJ library manager and performance application wr
 
 ## Status
 
+The in-progress [matching songs feature](docs/milestones/v36-matching-songs/README.md) suggests tracks by tempo and key; these are suggestions by numbers, not a promise that songs mix well.
+
 M0 and the bounded local M1–M3 scopes are complete; M4/M7 interoperability and M6 analysis remain in progress. The M8 two-deck UI and audio engine are provisional, not a production or hardware compatibility claim. See [project status](plan/STATUS.md) and [audio handoff](plan/AUDIO.md). The separate 500k-track/60fps qualification remains unpassed.
 
 **What exists today** (all local, Linux-first; synthetic and bounded real-library evidence only — see plan/STATUS.md):

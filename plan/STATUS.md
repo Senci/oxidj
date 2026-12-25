@@ -1,5 +1,11 @@
 # Project Status
 
+## Matching songs (v36) — in progress
+
+The current-list Fits deck filter suggests songs by tempo and key, not a promise
+that songs mix well. Final acceptance and independent review are pending; see
+[rules and limits](../docs/milestones/v36-matching-songs/README.md).
+
 ## Update from Rekordbox (v35) — independently approved
 
 `feature/update-from-rekordbox-v35`, task `t_9acb3dd0`: library merge, CLI preview
