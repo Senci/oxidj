@@ -208,6 +208,7 @@ impl LibraryApp {
                             .map_err(|e| e.to_string()),
                     )
                 };
+                drop(_update_guard);
                 let _ = tx.send(result);
                 repaint.request_repaint();
             }) {

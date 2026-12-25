@@ -11,12 +11,18 @@ the atomic transaction. Repeat source is a no-op.
 Lead-requested rework removes all update-path backup sleep loops and long write
 reservations; review now warns about imported cues that disappear and older
 exports. Copy/receipt retain private mode; dead owned stages are reclaimed.
-Focused library 15, application 8 and production update widget 2 tests; final gate
-results are recorded on the card. File-backed 1,331-song/1,331,000-beat/1.169 GB
-synthetic release case (7 changed): idle copy 5.476 s, apply 7.074 s, write lock
-95.650 ms. With slowed copy and continuous 200 ms cue saves: 40 successful, no
-failures; write lock 1.489 s. A playing-deck pad set during update survives restart.
-These are synthetic library-function measurements, not full CLI latency or an SLA.
+Rework writes only changed details/cues/beats and individual waveform kinds,
+staging values before the writer lock. All 1,331 changed titles in a 1.169 GB
+synthetic library: zero child writes, lock 1.218 s, apply including copy 11.330 s;
+50 concurrent raw cue saves succeed. All 1,331 songs with changed beats/waveforms
+(52.78 MB fixture) through the real app cue FIFO: release mutation lock 2.485 s,
+37 saves succeed; debug lock 6.774 s, 196 saves succeed despite the normal five-second
+SQLite timeout. FIFO retries during update and flushes accepted saves at shutdown
+(120 s closing ceiling). Grid/playlist writes pause with a reason, never waiting
+for the lock on the frame thread. Widgets prove locked pad→immediate close→restart,
+nonblocking frame, new-unlinked-only audio notice and never-added folder guidance.
+Focused library 19, application 8 and update widgets 5; final gates on the card.
+These are synthetic measurements, not full CLI latency, real-library proof or an SLA.
 Preparation saved after the copy snapshot stays in the library, not in the copy.
 Real library, Rekordbox app, physical output, USB and other platforms NOT RUN.
 Not installed or published. [Rules and evidence](../docs/milestones/v35-update-from-rekordbox/README.md).

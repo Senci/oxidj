@@ -24,6 +24,10 @@ No schema change. No installation or publication is part of this task.
    labels distinguish read/comparison from safety-copy/update. Other ordinary
    writers use the same busy gate as import. The window can close while working.
    Successful completion uses F5's existing reload path, keeping loaded transport.
+   New songs without linked audio are counted in the completion notice: use
+   **Add music** and choose their folder; nothing is scanned automatically.
+   Trying to load never-added playlist audio gives the same folder guidance as
+   Details; previously added audio that is now missing keeps the missing-file error.
 
 CLI (aggregate-only output):
 
@@ -44,7 +48,7 @@ if unique among the source songs and unique among the IMPORTED songs of the
 library. Own folder tracks are OxiDJ data: never matched, never changed, never a
 reason to skip an imported song. Ambiguity among imported songs is counted and
 left alone. All imported metadata, cues,
-beats and vendor waveforms are replaced on a matched song, retaining its stored
+beats and vendor waveforms take the source's values on a matched song, retaining its stored
 position and persistent identity. New songs append in source order at MAX+1,
 not at the count (sparse-position regression). No songs are deleted.
 
@@ -61,13 +65,32 @@ safely if the update explicitly replaced that playlist's membership.
 
 A review binds schema version and imported tracks/beats/cues/vendor waveforms,
 nodes/members, track/node identities and own-track links. Streams follow primary
-keys; tests assert no `TEMP B-TREE`. Local catalog/preparation tables are not part
+keys; tests assert no `TEMP B-TREE`. The plan records independent changes to details,
+cues, beats and each vendor waveform kind. Only differing components are written:
+a title change touches no beat/cue/waveform rows. Serialized insert values are
+staged in connection-private TEMP tables before the main write reservation;
+set-based SQL applies them within the single transaction (no persistent schema
+change). Local catalog/preparation tables are not part
 of that binding: saving a cue, correction, key or analysis does not make a review
 stale. Imported row/tree changes do. PDB and every read analysis file are bound by
 content witnesses and checked fully before copying. The final in-lock check
 hashes the PDB and compares every analysis file’s size/mtime (including previously
 missing files); it does not reparse or reread all ANLZ bytes under the lock.
 Refusal requires a new review.
+
+Cue writes stay on the production worker's FIFO during an update. A SQLite
+busy/locked result retains the front request, with no transient error or pad
+rollback, and retries until the update worker finishes plus the normal five-second
+grace. Closing the app drains accepted cue writes; closing retries have a bounded
+120-second ceiling, longer than the measured locks, rather than silently dropping
+the queue. A permanently stuck writer can still reach that ceiling; this is not
+unbounded durability against a hung process or power loss. Grid edits are temporarily
+disabled with a reason during apply. Playlist create/add/rename/reorder/remove/undo
+and new audio-reference materialization refuse immediately with the same reason;
+Undo remains available afterwards. Already-linked deck loads and F5 reads stay
+available. Add music, analysis, tag checks and other imports share the existing job
+admission gate; artwork/source/cache background work never blocks a UI frame on
+SQLite writes. These pauses cover verification/copy/apply, not preview.
 
 The safety copy, its one verification and publication all precede the write
 reservation. Imported state is hashed in a read transaction; under IMMEDIATE,
@@ -124,15 +147,30 @@ point, not an undo of later independent preparation.
   not physical audio-output evidence.
 - File-backed synthetic scale: 1,331 songs, 1,000 beats and a vendor waveform per
   song; indexed child deletes and no temporary sort for bound-state scans.
-  Optional large release case: `OXIDJ_UPDATE_LARGE_SCALE=1 cargo test --release
-  -p oxidj-library update_scale_1331 -- --nocapture`. 1,169,485,824-byte library,
-  7 changed songs: idle review 4.386 s, verified copy 5.476 s, apply including
-  staging/copy 7.074 s, write lock 95.650 ms. With a deliberately slowed copy and
-  second connection saving every 200 ms: review 4.123 s, verified copy 6.400 s,
-  apply 9.523 s, write lock 1.489 s; 40 saves succeeded, none failed, current
-  values verified after reopening. Concurrent-commit state fallback exercised.
-  No wall-clock assertions. These are synthetic library-function measurements,
-  not real-library or complete PDB/ANLZ CLI latency qualification.
+  All 1,331 title changes in a 52,781,056-byte fixture: write lock 440.898 ms,
+  apply including staging/copy 2.656 s. Reject-on-write triggers prove **zero**
+  unchanged beat/cue/waveform rows written. All 1,331 songs with actual changed
+  beats/waveforms: lock 2.634 s, apply 8.100 s (library function, release).
+- Production cue-worker scale: `cargo test --release --manifest-path
+  prototypes/oxidj-library-ui/Cargo.toml
+  update_scale_1331_changed_children_through_real_cue_worker -- --nocapture`.
+  Same 1,331-song/1,331,000-beat fixture, each waveform 1,000 two-byte columns:
+  mutation lock 2.485 s, 37 requests at 200 ms all saved; last value on every pad
+  verified after reopening. Debug: mutation lock 6.774 s (exceeds SQLite's normal
+  five-second timeout), 196 requests all saved through the real retrying worker.
+  Separate six-second-lock FIFO/shutdown regression and production widget cover
+  pad click → immediate close → restart and a frame during a held write lock.
+- Large metadata-only release case: `OXIDJ_UPDATE_LARGE_SCALE=1 cargo test --release
+  -p oxidj-library update_scale_1331_tracks_uses_indexed_child_deletes -- --nocapture`.
+  1,169,481,728-byte library, **all 1,331 titles changed**, zero child rows written:
+  review 6.500 s, verified copy including deliberate delay 7.695 s, apply 11.330 s,
+  lock 1.218 s; raw second-connection cue writer at 200 ms: 50 saved, none failed,
+  reopened values verified. Concurrent-commit state fallback exercised.
+  No scale wall-clock assertions; widget hang guards distinguish a frame from a
+  deliberate six-second lock. These are synthetic measurements, not real-library
+  or full PDB/ANLZ CLI latency qualification. The all-child-change fixture has
+  smaller waveforms than the 1.169 GB metadata fixture; it is not a measurement
+  of rewriting 1.169 GB of waveforms.
 - `cargo xtask ci` and final background `cargo xtask ci-full` results are on task
   `t_9acb3dd0`; review is pending until the independent reviewer approves.
 - NOT RUN: user's real library, Rekordbox application validation, physical USB,

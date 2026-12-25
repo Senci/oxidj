@@ -9,8 +9,10 @@ missing songs and own-only playlists. Different playlists stay unless selected;
 unique normalized locations and unique folder/name paths are required. No schema
 change. UI/CLI share source guards, one transaction and a verified local safety
 copy before reserving the writer; repeat updates do not write. Review warns of
-imported cue removal and potentially older exports. Synthetic 1.169 GB scale,
-continuous cue saves and playing-deck pad→update→restart coverage implemented;
+imported cue removal and potentially older exports. Per-component staging avoids
+unchanged child writes; the app cue FIFO retries locks and flushes on close.
+Synthetic 1.169 GB all-title-change scale and all-1,331-child-change real-worker
+cue coverage, locked pad→immediate close→restart and audio guidance implemented;
 final full gate recorded on the card. No real-library/vendor or
 hardware claim, install or publication.
 [Rules and limits](../docs/milestones/v35-update-from-rekordbox/README.md).
