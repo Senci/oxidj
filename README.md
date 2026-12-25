@@ -55,6 +55,8 @@ oxidj-cli catalog export-library-xml --catalog lib.sqlite --output rekordbox.xml
 
 `--drive D` writes device-relative locations as `file://localhost/D:/Contents/…` (one letter A–Z, case-insensitive; other locations are unchanged; without it the export is unchanged). Opt-in `--computed-grids` gives tracks without a Rekordbox beat grid one constant `TEMPO` from OxiDJ's computed grid (run `catalog import --dir <copy of the stick> --db lib.sqlite` and `catalog analyze-tempo --db lib.sqlite` first; the local file must uniquely match the track's `/Contents/…` path and the analyser confidence must be at least 0.5); Rekordbox grids are never replaced, and the report prints counts only. Owner-verified in real Rekordbox on Windows (2026-11-04): the export loads all tracks with BPM, key and CUE markers.
 
+Saved hot cues are always included for exported imported and own folder tracks. Imported hot-cue/loop slots win unchanged; saved cues fill free slots in slot order. Copy selection uses current catalog digest and length, without reading audio or changing the catalog. CLI/app report written cues, held-back slots and differing-copy songs. [v34 rules and synthetic evidence](docs/milestones/v34-export-hot-cues/README.md); real Rekordbox acceptance of this addition is not yet demonstrated.
+
 Computed-grid export anchors one constant tempo at the first detected beat, rather than exporting every detected beat. Alignment can drift; check near the start and end of each track. The XML preview verifies structure, not musical phase.
 
 Steps:

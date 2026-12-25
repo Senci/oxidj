@@ -1,5 +1,17 @@
 # MVP Milestones
 
+## Export saved hot cues v34 — awaiting independent review
+
+Every CLI/app XML export includes current saved hot cues, preserving imported
+slot precedence and existing mark bytes/order. Copy selection matches the pads
+(own/linked first, then identical digest + length); conflicts count songs, not
+rows. Export uses one bulk saved-cue query and no media reads or catalog writes.
+Counts are shown in CLI and plain app notices. Synthetic copy/staleness, mark,
+omission, byte-identity, no-write, CLI and actual-widget tests pass; Tier 1 gate
+passes. Final background full-gate evidence and independent verdict are tracked
+on `t_d181ec40`. Real Rekordbox acceptance remains a separate lead step.
+[Evidence and limits](../docs/milestones/v34-export-hot-cues/README.md).
+
 Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
 
 ## One row per song v33 — independently approved
@@ -106,7 +118,7 @@ M6 steady computed-grid candidate: deck/SYNC and computed-grid XML export use a 
 
 UI coherence candidate v28 (`t_857234ea`): one library/playlist table, playlist undo, folder import with progress and Stop, full-size controls. Independently approved at `d7d32e6430677831c659f2ea1a35d804ae1014f9` with `cargo xtask ci-full` passed; evidence in `docs/milestones/v28-ui-coherence/`.
 
-Saved hot cues v29: independently approved at `f9c04e2ff5cade7765e1e37f15ccc1b35c159b46` on `feature/saved-hot-cues-v29`; `cargo xtask ci-full` passed (UI: 480 passed, 4 ignored). Release and installation are tracked separately in `t_eb19abf1`. Schema 12 stores source-bound cues; imported cues take precedence and remain read-only. Same-track decks share edits, clear supports undo, and failed saves remain usable for the session. Saved-cue XML export is deferred. Real load/F5 restores only after that load's audio check; pending sets cannot overwrite undiscovered saved cues. Inspected synthetic Night, Day and pad-menu captures are included. See [status](STATUS.md#saved-local-hot-cues-v29--independently-approved) for test evidence and qualification limits.
+Saved hot cues v29: independently approved at `f9c04e2ff5cade7765e1e37f15ccc1b35c159b46` on `feature/saved-hot-cues-v29`; `cargo xtask ci-full` passed (UI: 480 passed, 4 ignored). Release and installation are tracked separately in `t_eb19abf1`. Schema 12 stores source-bound cues; imported cues take precedence and remain read-only. Same-track decks share edits, clear supports undo, and failed saves remain usable for the session. Saved-cue XML export is included in v34 above. Real load/F5 restores only after that load's audio check; pending sets cannot overwrite undiscovered saved cues. Inspected synthetic Night, Day and pad-menu captures are included. See [status](STATUS.md#saved-local-hot-cues-v29--independently-approved) for test evidence and qualification limits.
 
 M6 manual computed-grid correction candidate (`t_2435fb79`): per-deck GRID row provides ±5 ms nudge, half-beat shift, nearest-beat set beat 1 and Reset. Schema 11 stores a separate source-bound absolute beat-one anchor, preserved across re-analysis and inactive on source mismatch. Drawn beats/bars, seam phase, live SYNC (edited follower or master) and opt-in CLI/app computed XML export share the correction, including borrowed-grid ownership and re-anchor beat numbers. Imported grids remain read-only and take precedence; confidence eligibility is unchanged. Actual-egui controls, reload, failed save, disabled reasons, Tab, running SYNC and analyzer-made 90 s steady-grid tests pass; corrected CLI XML is checked against known synthetic clicks. Independent review/release pending; no new native/vendor accuracy claim. Capture evidence: `docs/milestones/v27-grid-correction/`.
 
