@@ -1808,7 +1808,7 @@ fn import_references_queues_new_tracks_and_reloads_waveforms_on_completion() {
 fn decks_bar_truncates_long_names_and_keeps_play_cue_reachable() {
     let (root, _) = catalog_root("decks");
     let long = format!("{}.wav", "very-long-synthetic-track-name-".repeat(5));
-    write_wav(&root.join("audio").join(&long), 0.6);
+    write_wav(&root.join("audio").join(&long), 0.65);
     let db = root.join("catalog.sqlite");
     Catalog::open(&db)
         .unwrap()
@@ -2492,7 +2492,7 @@ fn device_relative_playlist_action_resolves_and_refuses_ambiguous_or_missing() {
     let contents = root.join("Contents");
     std::fs::create_dir_all(&contents).unwrap();
     let audio = contents.join("Lab A.wav");
-    write_wav(&audio, 0.6);
+    write_wav(&audio, 0.62);
     let snapshot = LibrarySnapshot {
         tracks: vec![LibraryTrack {
             title: "device song".into(),
@@ -2550,7 +2550,7 @@ fn device_relative_playlist_action_resolves_and_refuses_ambiguous_or_missing() {
     std::fs::write(&audio, source).unwrap();
     let rival = root.join("other/Contents");
     std::fs::create_dir_all(&rival).unwrap();
-    write_wav(&rival.join("Lab A.wav"), 0.6);
+    write_wav(&rival.join("Lab A.wav"), 0.63);
     shell
         .app
         .catalog

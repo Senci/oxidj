@@ -377,8 +377,8 @@ fn synthetic_124_bpm_analysis_and_deck_grid_diagnostic() {
 #[test]
 fn tempo_only_playable_decks_sync_without_waveforms() {
     let root = temp_root("tempo-only-sync");
-    for name in ["a.wav", "b.wav"] {
-        write_loop_wav(&root.join("audio").join(name), 60.0, 120.0, 0.9);
+    for (name, level) in [("a.wav", 0.9), ("b.wav", 0.89)] {
+        write_loop_wav(&root.join("audio").join(name), 60.0, 120.0, level);
     }
     let db = root.join("catalog.sqlite");
     let mut catalog = Catalog::open(&db).unwrap();
