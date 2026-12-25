@@ -120,7 +120,7 @@ impl LibraryApp {
                                 }
                             }
                         });
-                    ui.label("Nothing is deleted. Saved OxiDJ cues, grid corrections, analysis and keys stay. A verified safety copy is saved next to this library before changes.");
+                    ui.label("No songs or playlists are deleted. Saved OxiDJ cues, grid corrections, analysis and keys stay. A verified safety copy is saved next to this library before changes.");
                     if !review.library.has_changes(&self.rekordbox_update.chosen) {
                         ui.label("Nothing to update");
                     }

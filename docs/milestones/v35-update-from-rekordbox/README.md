@@ -10,7 +10,12 @@ No schema change. No installation or publication is part of this task.
    adapter and attachment rules as new-library import; the source is read-only.
 2. **Review update…** reads in a background job without saving anything. The
    review counts new/changed songs, songs missing from Rekordbox (kept), ambiguous
-   songs, new/different/ambiguous playlists. Cancel leaves the library unchanged
+   songs, new/different/unmatched playlists, and imported Rekordbox cues that
+   would disappear plus the number of affected songs. Missing cues or songs show
+   **This may be an older Rekordbox export.** Moved hot cues retain pad identity;
+   memory cues/loops match time spans (names/colours do not count as removal).
+   Ambiguous matches are described as **could not be matched clearly (left alone)**;
+   all-zero lines are hidden. Cancel leaves the library unchanged
    and creates no copy.
 3. Different playlists default to keeping OxiDJ's ordered version, including
    duplicates. Select **Use Rekordbox's version: folder / playlist** individually.
@@ -56,29 +61,47 @@ nodes/members, track/node identities and own-track links. Streams follow primary
 keys; tests assert no `TEMP B-TREE`. Local catalog/preparation tables are not part
 of that binding: saving a cue, correction, key or analysis does not make a review
 stale. Imported row/tree changes do. PDB and every read analysis file are bound by
-content witnesses and checked again before commit. Refusal requires a new review.
+content witnesses and checked fully before copying. The final in-lock check
+hashes the PDB and compares every analysis file’s size/mtime (including previously
+missing files); it does not reparse or reread all ANLZ bytes under the lock.
+Refusal requires a new review.
 
-One IMMEDIATE transaction reserves the write before a safety copy, checks the
-review, applies changes and checks the source again before commit. A failed copy,
-source check or SQL operation rolls back all library changes. The existing
-current-schema destination is opened without creation or migration.
+The safety copy, its one verification and publication all precede the write
+reservation. Imported state is hashed in a read transaction; under IMMEDIATE,
+the same connection’s `data_version` proves that checked state is still current.
+If any other connection committed during the scan, compare the bound imported
+state again under the lock, accepting unrelated local preparation. Then perform
+the cheap source check, apply and commit. A failed copy, source/state check or SQL
+operation leaves update changes unapplied (independent cue saves stay). The
+existing current-schema destination opens without creation or migration; an older
+version instructs the user to open it in OxiDJ once to upgrade it.
 
 Copy: `<stem>.before-rekordbox-update.sqlite`, next to the catalog, plus an
-`.oxidj-owner` receipt. The SQLite online backup is verified once against the
-imported review state and SQLite integrity checks, flushed, and published before
-mutations. Free-space preflight reserves three times the current database and
+`.oxidj-owner` receipt. Both are created with the library’s Unix file mode
+(with the process umask potentially restricting it further). The SQLite online
+backup uses one step from one pinned read snapshot: no 16-page sleep loop and no
+restart loop under active cue saves. It is verified once against the imported
+review state and SQLite integrity checks, flushed, and published before mutations.
+The update-specific verifier does not clone the full copy again merely to probe
+the generic backup command’s write contract. Free-space preflight reserves three times the current database and
 sidecars plus 1 MiB. An existing copy must be a regular closed file with a valid
 path/content ownership receipt; unrelated files, symlinks, open-sidecar paths,
 or externally modified predecessors refuse. Preserve/move such files manually
 rather than overwriting them. Same local, non-removable, outside-source-device
-storage admission as new import applies (currently Linux).
+storage admission as new import applies (currently Linux). On the next non-no-op
+update, stale `.oxidj-import-<pid>-<serial>` directories beside the library are
+removed only when that PID is absent, ownership/mode match our private stages and
+all entries are recognized regular staging files. Live/reused PIDs, unknown
+contents, symlinks, nested directories or foreign owners are left alone.
 
 For recovery, first close OxiDJ and all CLI writers. Preserve the current library
 and its sidecars separately, then use the existing restore-to-NEW-path command:
 `oxidj-cli catalog restore --from library.before-rekordbox-update.sqlite --db recovered.sqlite`.
 Open the recovered library explicitly. Never replace a live database or mix its
-sidecars with the safety copy. A copy includes the state immediately before the
-update, including local preparation committed since review.
+sidecars with the safety copy. The copy includes local preparation committed
+before its read snapshot. Cues, corrections or analysis saved after that snapshot
+are kept in the updated library but are NOT in the copy. The copy is a recovery
+point, not an undo of later independent preparation.
 
 ## Evidence and limits
 
@@ -93,12 +116,20 @@ update, including local preparation committed since review.
 - CLI integration: preview report and byte preservation, apply admission and no-op.
 - Production egui widgets: review → cancel; review → choose → confirm → restart;
   busy confirmation, stale source, blocked other import, background close,
-  refreshed rows and loaded playing-transport retention. Synthetic renderer,
+  refreshed rows, loaded playing-transport retention and an actual pad click
+  during update whose saved value is reloaded after restart. Synthetic renderer,
   not physical audio-output evidence.
 - File-backed synthetic scale: 1,331 songs, 1,000 beats and a vendor waveform per
-  song. Debug review 7.835 s; verified copy 35.024 s; apply including staging and
-  copy 64.045 s. Reports times, no wall-clock assertion. Indexed child deletes;
-  no per-song full scans. This is not a real-library memory/latency qualification.
+  song; indexed child deletes and no temporary sort for bound-state scans.
+  Optional large release case: `OXIDJ_UPDATE_LARGE_SCALE=1 cargo test --release
+  -p oxidj-library update_scale_1331 -- --nocapture`. 1,169,485,824-byte library,
+  7 changed songs: idle review 4.386 s, verified copy 5.476 s, apply including
+  staging/copy 7.074 s, write lock 95.650 ms. With a deliberately slowed copy and
+  second connection saving every 200 ms: review 4.123 s, verified copy 6.400 s,
+  apply 9.523 s, write lock 1.489 s; 40 saves succeeded, none failed, current
+  values verified after reopening. Concurrent-commit state fallback exercised.
+  No wall-clock assertions. These are synthetic library-function measurements,
+  not real-library or complete PDB/ANLZ CLI latency qualification.
 - `cargo xtask ci` and final background `cargo xtask ci-full` results are on task
   `t_9acb3dd0`; review is pending until the independent reviewer approves.
 - NOT RUN: user's real library, Rekordbox application validation, physical USB,

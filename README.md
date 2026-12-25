@@ -46,7 +46,9 @@ Do not open the UI on a catalog while an analysis job writes to it. `catalog cre
 
 **More → Update from Rekordbox…** reads `export.pdb` and its ANLZ files without
 writing to the stick. Review new/changed/missing songs, ambiguity and playlist
-counts, then Confirm or Cancel. Missing songs stay; differing playlists keep the
+counts, including imported Rekordbox cues that would disappear and songs affected.
+A missing cue or song warns **This may be an older Rekordbox export.** Then Confirm
+or Cancel. Missing songs stay; differing playlists keep the
 OxiDJ version unless you select **Use Rekordbox's version** for that playlist.
 Matched songs retain their identities and positions. Saved OxiDJ cues, grid
 corrections, analysis, keys, own folder tracks and catalog records are preserved.
@@ -59,7 +61,10 @@ oxidj-cli catalog update-library --pdb /media/USB/PIONEER/rekordbox/export.pdb -
 Without `--apply`, only counts are printed. CLI keeps differing playlists.
 Before changing anything, OxiDJ verifies a safety copy next to the library:
 `library.before-rekordbox-update.sqlite`. Only its own verified predecessor may
-be replaced. Changed source/imported library state refuses the review; ordinary
+be replaced. Copy and receipt inherit the library’s private file mode. The copy
+is one read snapshot taken before the short write transaction: OxiDJ cues saved
+after that snapshot remain in the updated library but are not in the copy.
+Changed source/imported library state refuses the review; ordinary
 saved cues and analysis can continue without invalidating it. Repeating an
 unchanged source says **Nothing to update**, without a write or copy. The UI
 runs this in the background and refreshes like F5 without stopping decks.

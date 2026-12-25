@@ -8,8 +8,10 @@ Review-first updates of the open library preserve OxiDJ preparation, identities,
 missing songs and own-only playlists. Different playlists stay unless selected;
 unique normalized locations and unique folder/name paths are required. No schema
 change. UI/CLI share source guards, one transaction and a verified local safety
-copy; repeat updates do not write. Synthetic scale and production widget coverage
-implemented; final full gate recorded on the card. No real-library/vendor or
+copy before reserving the writer; repeat updates do not write. Review warns of
+imported cue removal and potentially older exports. Synthetic 1.169 GB scale,
+continuous cue saves and playing-deck pad→update→restart coverage implemented;
+final full gate recorded on the card. No real-library/vendor or
 hardware claim, install or publication.
 [Rules and limits](../docs/milestones/v35-update-from-rekordbox/README.md).
 

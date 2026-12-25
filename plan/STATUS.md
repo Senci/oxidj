@@ -8,10 +8,16 @@ No deletion or schema change; imported identities/positions and all OxiDJ
 preparation are kept. Stale imported state/source refuses; ordinary cue/grid/key/
 analysis work does not invalidate review. Verified owned safety copy precedes
 the atomic transaction. Repeat source is a no-op.
-Focused library 12, application 6 and production import/update widget 8 tests;
-final gate results will be recorded on the card. File-backed 1,331-song synthetic
-scale case contains 1,331,000 beats and vendor waveforms: debug review 7.835 s,
-verified copy 35.024 s, apply including staging and copy 64.045 s (not an SLA).
+Lead-requested rework removes all update-path backup sleep loops and long write
+reservations; review now warns about imported cues that disappear and older
+exports. Copy/receipt retain private mode; dead owned stages are reclaimed.
+Focused library 15, application 8 and production update widget 2 tests; final gate
+results are recorded on the card. File-backed 1,331-song/1,331,000-beat/1.169 GB
+synthetic release case (7 changed): idle copy 5.476 s, apply 7.074 s, write lock
+95.650 ms. With slowed copy and continuous 200 ms cue saves: 40 successful, no
+failures; write lock 1.489 s. A playing-deck pad set during update survives restart.
+These are synthetic library-function measurements, not full CLI latency or an SLA.
+Preparation saved after the copy snapshot stays in the library, not in the copy.
 Real library, Rekordbox app, physical output, USB and other platforms NOT RUN.
 Not installed or published. [Rules and evidence](../docs/milestones/v35-update-from-rekordbox/README.md).
 

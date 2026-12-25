@@ -191,6 +191,11 @@ impl Catalog {
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let locked_version: i64 = tx.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        #[cfg(test)]
+        eprintln!(
+            "Rekordbox concurrent-commit state fallback: {}",
+            locked_version != checked_version
+        );
         if locked_version != checked_version && state(&tx)? != review.state {
             return Err(CatalogError::InvalidRecord("library changed; review again"));
         }
@@ -884,15 +889,63 @@ mod tests {
         let review = db.review_library_update(&source).unwrap();
         eprintln!("1331 songs / 1,331,000 beats review: {:?}", start.elapsed());
         assert_eq!(review.counts.changed_tracks, changed);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cue_writer = if large {
+            db.connection
+                .execute_batch("INSERT INTO tracks VALUES(1,'/own',zeroblob(32),5)")
+                .unwrap();
+            let stop = stop.clone();
+            let file = file.clone();
+            Some(std::thread::spawn(move || -> Result<u32, CatalogError> {
+                let c = rusqlite::Connection::open(file)?;
+                c.busy_timeout(std::time::Duration::from_secs(5))?;
+                let mut saved = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let slot = saved % 8 + 1;
+                    c.execute(
+                        "INSERT OR REPLACE INTO track_hot_cues VALUES(1,?1,?2,zeroblob(32))",
+                        rusqlite::params![slot, saved * 100],
+                    )?;
+                    saved += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                Ok(saved)
+            }))
+        } else {
+            None
+        };
         let start = std::time::Instant::now();
-        db.apply_library_update(&review, &[], || {
+        let result = db.apply_library_update(&review, &[], || {
             let start = std::time::Instant::now();
             let copy = root.join("backup.sqlite");
+            // Deliberately slow the copy while another connection saves pads.
+            if large {
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+            }
             Catalog::backup_for_library_update(&file, &copy, &review)?;
             eprintln!("1331-song verified copy: {:?}", start.elapsed());
             Ok(())
-        })
-        .unwrap();
+        });
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(writer) = cue_writer {
+            let saved = writer.join().unwrap().unwrap();
+            assert!(saved >= 6);
+            let reopened = rusqlite::Connection::open(&file).unwrap();
+            for i in saved.saturating_sub(8)..saved {
+                let time: u32 = reopened
+                    .query_row(
+                        "SELECT position_ms FROM track_hot_cues WHERE track_id=1 AND slot=?1",
+                        [i % 8 + 1],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(time, i * 100);
+            }
+            eprintln!(
+                "Concurrent cue saves at 200ms: {saved} succeeded, 0 failed; reopened values verified"
+            );
+        }
+        result.unwrap();
         eprintln!(
             "1331-song apply (including staging + copy): {:?}",
             start.elapsed()
