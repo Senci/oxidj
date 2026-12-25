@@ -996,28 +996,10 @@ impl Catalog {
             std::str::from_utf8(&decoded).map_err(|_| CatalogError::UnavailableLibraryAudio)?;
         let (path, existing) = match self.local_track_for_library_location(location)? {
             tempo_store::LocalMatch::Found(id) => {
-                let group = self
-                    .track_group(id)?
+                let selected = self
+                    .available_group_copy(id, Some(decoded_path))?
                     .ok_or(CatalogError::UnavailableLibraryAudio)?;
-                let key = i64::try_from(id.as_u64())
-                    .map_err(|_| CatalogError::InvalidRecord("track ID exceeds SQLite range"))?;
-                let conflict = self
-                    .preparation_conflicts_matching(Some(key))?
-                    .remove(&id)
-                    .unwrap_or_default();
-                let holders: Vec<_> = conflict
-                    .cue_holders
-                    .into_iter()
-                    .chain(conflict.correction_holders)
-                    .collect();
-                let selected = group
-                    .choose_copy(
-                        Some(decoded_path),
-                        |copy| std::fs::File::open(&copy.track.path).is_ok(),
-                        &holders,
-                    )
-                    .ok_or(CatalogError::UnavailableLibraryAudio)?;
-                (selected.track.path.clone(), Some(selected.track.id))
+                (selected.track.path, Some(selected.track.id))
             }
             tempo_store::LocalMatch::Ambiguous => {
                 return Err(CatalogError::UnavailableLibraryAudio);
@@ -1179,6 +1161,34 @@ impl Catalog {
             }
         }
         Ok(result)
+    }
+
+    fn available_group_copy(
+        &self,
+        id: oxidj_core::TrackId,
+        exact: Option<&str>,
+    ) -> Result<Option<TrackDetails>, CatalogError> {
+        let Some(group) = self.track_group(id)? else {
+            return Ok(None);
+        };
+        let key = i64::try_from(id.as_u64())
+            .map_err(|_| CatalogError::InvalidRecord("track ID exceeds SQLite range"))?;
+        let conflict = self
+            .preparation_conflicts_matching(Some(key))?
+            .remove(&id)
+            .unwrap_or_default();
+        let holders: Vec<_> = conflict
+            .cue_holders
+            .into_iter()
+            .chain(conflict.correction_holders)
+            .collect();
+        Ok(group
+            .choose_copy(
+                exact,
+                |copy| std::fs::File::open(&copy.track.path).is_ok(),
+                &holders,
+            )
+            .cloned())
     }
 
     /// Retrieve a single identical-content group for a catalog reference.

@@ -69,7 +69,10 @@ impl Catalog {
     ) -> Result<Option<(std::path::PathBuf, Option<TrackId>)>, CatalogError> {
         match self.local_track_for_library_location(location)? {
             crate::tempo_store::LocalMatch::Found(id) => {
-                Ok(self.read_track(id)?.map(|t| (t.path.into(), Some(id))))
+                let exact = crate::decoded_library_audio_path(location);
+                Ok(self
+                    .available_group_copy(id, exact.as_deref())?
+                    .map(|t| (t.track.path.into(), Some(t.track.id))))
             }
             crate::tempo_store::LocalMatch::Ambiguous => Ok(None),
             crate::tempo_store::LocalMatch::NoMatch => {

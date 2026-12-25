@@ -958,6 +958,14 @@ mod tests {
                 .unwrap(),
             Some(ids[1])
         );
+        assert_eq!(
+            catalog
+                .library_audio_path("/Contents/song.wav")
+                .unwrap()
+                .unwrap()
+                .1,
+            Some(ids[1])
+        );
         drop(catalog);
         std::fs::remove_dir_all(root).unwrap();
         let _ = std::fs::remove_file(db_path);
