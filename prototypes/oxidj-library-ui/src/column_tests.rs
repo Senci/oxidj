@@ -258,6 +258,28 @@ fn fits_deck_filters_the_production_playlist() {
         && s.contains("Analyze")));
     shell.app.clear_filters();
     assert!(shell.app.fits_deck.is_none(), "clear filters ends matching");
+    assert!(
+        shell.app.imported_sort.is_none(),
+        "original playlist sort is restored"
+    );
+    shell.app.search.clear();
+    shell.app.load_deck(1, tracks[1].id.as_u64());
+    shell.app.toggle_fit_deck();
+    assert_eq!(shell.app.fits_deck, Some(1));
+    shell.app.decks.active = 0;
+    shell.app.load_deck(0, tracks[0].id.as_u64());
+    shell.settle();
+    assert_eq!(
+        shell.app.fits_deck,
+        Some(1),
+        "loading the other deck keeps the target"
+    );
+    shell.app.decks.decks[1].track = None;
+    shell.settle();
+    assert!(
+        shell.app.fits_deck.is_none(),
+        "unloading the target ends matching"
+    );
     drop(shell);
     std::fs::remove_dir_all(root).unwrap();
 }
