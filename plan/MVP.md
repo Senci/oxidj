@@ -2,6 +2,17 @@
 
 Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
 
+## Update from Rekordbox v35 — independent review pending
+
+Review-first updates of the open library preserve OxiDJ preparation, identities,
+missing songs and own-only playlists. Different playlists stay unless selected;
+unique normalized locations and unique folder/name paths are required. No schema
+change. UI/CLI share source guards, one transaction and a verified local safety
+copy; repeat updates do not write. Synthetic scale and production widget coverage
+implemented; final full gate recorded on the card. No real-library/vendor or
+hardware claim, install or publication.
+[Rules and limits](../docs/milestones/v35-update-from-rekordbox/README.md).
+
 ## Export saved hot cues v34 — independently approved
 
 Every CLI/app XML export includes current saved hot cues, preserving imported

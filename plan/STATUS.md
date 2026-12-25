@@ -1,5 +1,20 @@
 # Project Status
 
+## Update from Rekordbox (v35) — implemented, independent review pending
+
+`feature/update-from-rekordbox-v35`, task `t_9acb3dd0`: library merge, CLI preview
+and apply, and background app review with per-playlist replacement choices.
+No deletion or schema change; imported identities/positions and all OxiDJ
+preparation are kept. Stale imported state/source refuses; ordinary cue/grid/key/
+analysis work does not invalidate review. Verified owned safety copy precedes
+the atomic transaction. Repeat source is a no-op.
+Focused library 12, application 6 and production import/update widget 8 tests;
+final gate results will be recorded on the card. File-backed 1,331-song synthetic
+scale case contains 1,331,000 beats and vendor waveforms: debug review 7.835 s,
+verified copy 35.024 s, apply including staging and copy 64.045 s (not an SLA).
+Real library, Rekordbox app, physical output, USB and other platforms NOT RUN.
+Not installed or published. [Rules and evidence](../docs/milestones/v35-update-from-rekordbox/README.md).
+
 ## Export saved hot cues (v34) — independently approved
 
 `feature/export-saved-cues-v34`, task `t_d181ec40`: CLI and app now always add

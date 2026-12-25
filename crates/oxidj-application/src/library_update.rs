@@ -142,7 +142,7 @@ fn apply_update_with(
     }
     // Preflight the existing current-schema library read-only before opening a
     // write-capable connection (never migrate an unrelated database).
-    let mut db = Catalog::open(&review.catalog).map_err(catalog_error)?;
+    let mut db = Catalog::open_for_library_update(&review.catalog).map_err(catalog_error)?;
     db.apply_library_update_checked(
         &review.library,
         chosen,
@@ -265,6 +265,25 @@ mod tests {
     const ANLZ_A: &str = "/PIONEER/USBANLZ/P001/0000002A/ANLZ0000.DAT";
     const ANLZ_B: &str = "/PIONEER/USBANLZ/P001/00000007/ANLZ0000.DAT";
     include!("../../oxidj-cli/tests/support/library_pdb_fixture.rs");
+    #[test]
+    fn update_does_not_create_or_migrate_a_replaced_or_missing_catalog() {
+        for missing in [false, true] {
+            let (root, pdb, catalog) = fixture(if missing { "missing" } else { "replaced" });
+            let review = review_library_from_pdb(&pdb, &catalog).unwrap();
+            std::fs::remove_file(&catalog).unwrap();
+            if !missing {
+                std::fs::write(&catalog, []).unwrap();
+            }
+            assert!(apply_update_checked(&review, &[], |_| true).is_err());
+            if missing {
+                assert!(!catalog.exists());
+            } else {
+                assert!(std::fs::read(&catalog).unwrap().is_empty());
+            }
+            assert!(!backup_path(&catalog).unwrap().exists());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
     fn fixture(label: &str) -> (PathBuf, PathBuf, PathBuf) {
         let root =
             std::env::temp_dir().join(format!("oxidj-update-{label}-{}", std::process::id()));
@@ -324,6 +343,56 @@ mod tests {
             }
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+    #[test]
+    fn update_replaces_only_its_verified_predecessor_and_keeps_source_bytes() {
+        let (root, pdb, catalog) = fixture("owned-predecessor");
+        let source_bytes = std::fs::read(&pdb).unwrap();
+        let review = review_library_from_pdb(&pdb, &catalog).unwrap();
+        apply_update_checked(&review, &[], |_| true).unwrap();
+        let copy = backup_path(&catalog).unwrap();
+        let original = std::fs::read(&copy).unwrap();
+        let mut snapshot = Catalog::open_read_only(&catalog)
+            .unwrap()
+            .library_snapshot()
+            .unwrap();
+        snapshot.tracks[0].title = "OxiDJ imported-row edit".into();
+        let mut writer = Catalog::open(&catalog).unwrap();
+        let local = writer.review_library_update(&snapshot).unwrap();
+        writer.apply_library_update(&local, &[], || Ok(())).unwrap();
+        drop(writer);
+        let review = review_library_from_pdb(&pdb, &catalog).unwrap();
+        apply_update_checked(&review, &[], |_| true).unwrap();
+        assert_ne!(std::fs::read(&copy).unwrap(), original);
+        assert_eq!(
+            Catalog::open_read_only(&copy)
+                .unwrap()
+                .library_snapshot()
+                .unwrap(),
+            snapshot
+        );
+        assert_eq!(std::fs::read(&pdb).unwrap(), source_bytes);
+        std::fs::write(&copy, b"externally modified backup").unwrap();
+        let mut snapshot = Catalog::open_read_only(&catalog)
+            .unwrap()
+            .library_snapshot()
+            .unwrap();
+        snapshot.tracks[0].title = "edit again".into();
+        let mut writer = Catalog::open(&catalog).unwrap();
+        let local = writer.review_library_update(&snapshot).unwrap();
+        writer.apply_library_update(&local, &[], || Ok(())).unwrap();
+        drop(writer);
+        let review = review_library_from_pdb(&pdb, &catalog).unwrap();
+        assert!(apply_update_checked(&review, &[], |_| true).is_err());
+        assert_eq!(std::fs::read(&copy).unwrap(), b"externally modified backup");
+        assert_eq!(
+            Catalog::open_read_only(&catalog)
+                .unwrap()
+                .library_snapshot()
+                .unwrap(),
+            snapshot
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn update_detects_changed_analysis_bytes() {

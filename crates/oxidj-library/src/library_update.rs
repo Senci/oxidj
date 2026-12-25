@@ -71,6 +71,25 @@ fn memory_catalog() -> Result<Catalog, CatalogError> {
     })
 }
 impl Catalog {
+    /// Open an existing current-schema library for a reviewed update. Never
+    /// create, migrate, or change journal mode when the reviewed path changed.
+    pub fn open_for_library_update(
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<Self, CatalogError> {
+        let connection = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
+        let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version != crate::SCHEMA_VERSION {
+            return Err(CatalogError::UnsupportedSchema(version));
+        }
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        Ok(Self {
+            connection,
+            artwork_budget: crate::artwork::DEFAULT_ARTWORK_CACHE_BYTES,
+        })
+    }
     /// The callback creates/verifies the safety copy while the write reservation is
     /// held, before the first mutation. Returning an error leaves all data intact.
     pub fn apply_library_update(
