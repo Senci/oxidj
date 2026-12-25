@@ -1103,6 +1103,71 @@ impl Catalog {
         Ok(tracks)
     }
 
+    /// Snapshot conflicts for every catalog group, keyed by each member ID.
+    pub fn preparation_conflicts(
+        &self,
+    ) -> Result<std::collections::HashMap<oxidj_core::TrackId, PreparationConflicts>, CatalogError>
+    {
+        type CopyPreparation = (oxidj_core::TrackId, Vec<(u8, u32)>, Option<f64>);
+        let mut stmt = self.connection.prepare(
+            "SELECT t.id,t.sha256,t.byte_length,h.slot,h.position_ms,c.beat_one_ms \
+             FROM tracks t LEFT JOIN track_hot_cues h ON h.track_id=t.id AND h.source_sha256=t.sha256 \
+             LEFT JOIN track_grid_corrections c ON c.track_id=t.id AND c.source_sha256=t.sha256 \
+             ORDER BY t.id,h.slot"
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut groups: std::collections::HashMap<(Vec<u8>, i64), Vec<CopyPreparation>> =
+            Default::default();
+        while let Some(row) = rows.next()? {
+            let raw_id: i64 = row.get(0)?;
+            let id = oxidj_core::TrackId::new(
+                u64::try_from(raw_id).map_err(|_| rusqlite::Error::InvalidQuery)?,
+            )
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let key = (row.get(1)?, row.get(2)?);
+            let entries = groups.entry(key).or_default();
+            if entries.last().is_none_or(|entry| entry.0 != id) {
+                entries.push((id, Vec::new(), row.get(5)?));
+            }
+            if let Some(slot) = row.get::<_, Option<u8>>(3)? {
+                entries
+                    .last_mut()
+                    .expect("entry just inserted")
+                    .1
+                    .push((slot, row.get(4)?));
+            }
+        }
+        let mut result = std::collections::HashMap::new();
+        for entries in groups.into_values() {
+            let cues: Vec<_> = entries.iter().filter(|entry| !entry.1.is_empty()).collect();
+            let corrections: Vec<_> = entries.iter().filter(|entry| entry.2.is_some()).collect();
+            let conflict = PreparationConflicts {
+                cue_holders: if cues
+                    .first()
+                    .is_some_and(|first| cues.iter().any(|entry| entry.1 != first.1))
+                {
+                    cues.iter().map(|entry| entry.0).collect()
+                } else {
+                    Vec::new()
+                },
+                correction_holders: if corrections
+                    .first()
+                    .is_some_and(|first| corrections.iter().any(|entry| entry.2 != first.2))
+                {
+                    corrections.iter().map(|entry| entry.0).collect()
+                } else {
+                    Vec::new()
+                },
+            };
+            if !conflict.cue_holders.is_empty() || !conflict.correction_holders.is_empty() {
+                for entry in entries {
+                    result.insert(entry.0, conflict.clone());
+                }
+            }
+        }
+        Ok(result)
+    }
+
     /// Retrieve a single identical-content group for a catalog reference.
     pub fn track_group(&self, id: oxidj_core::TrackId) -> Result<Option<TrackGroup>, CatalogError> {
         let key = i64::try_from(id.as_u64())
@@ -2010,6 +2075,13 @@ pub struct TrackDetails {
     pub availability: TrackAvailability,
 }
 
+/// Conflict information for one identical-content group at reload time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PreparationConflicts {
+    pub cue_holders: Vec<oxidj_core::TrackId>,
+    pub correction_holders: Vec<oxidj_core::TrackId>,
+}
+
 /// Identical catalog references in stable ID order; no records are merged.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrackGroup {
@@ -2112,6 +2184,27 @@ mod tests {
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
         let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
+    }
+
+    #[test]
+    fn conflict_snapshot_compares_complete_current_preparation_per_group() {
+        let path = database_path();
+        let mut db = Catalog::open(&path).unwrap();
+        let a = db.insert_track("a", "/a", [7; 32], 10).unwrap();
+        let b = db.insert_track("b", "/b", [7; 32], 10).unwrap();
+        let c = db.insert_track("c", "/c", [7; 32], 10).unwrap();
+        let d = db.insert_track("d", "/d", [7; 32], 11).unwrap();
+        for (id, value) in [(a.id, 100), (b.id, 200), (d.id, 300)] {
+            db.connection.execute("INSERT INTO track_hot_cues(track_id,slot,position_ms,source_sha256) VALUES(?1,1,?2,?3)", rusqlite::params![id.as_u64() as i64, value, [7_u8; 32].as_slice()]).unwrap();
+        }
+        db.connection.execute("INSERT INTO track_grid_corrections(track_id,beat_one_ms,source_sha256) VALUES(?1,?2,?3)", rusqlite::params![a.id.as_u64() as i64, 10.0, [7_u8; 32].as_slice()]).unwrap();
+        db.connection.execute("INSERT INTO track_grid_corrections(track_id,beat_one_ms,source_sha256) VALUES(?1,?2,?3)", rusqlite::params![b.id.as_u64() as i64, 20.0, [7_u8; 32].as_slice()]).unwrap();
+        let snapshot = db.preparation_conflicts().unwrap();
+        assert_eq!(snapshot[&c.id].cue_holders, vec![a.id, b.id]);
+        assert_eq!(snapshot[&c.id].correction_holders, vec![a.id, b.id]);
+        assert!(snapshot.get(&d.id).is_none_or(|x| x.cue_holders.is_empty()));
+        drop(db);
+        remove_database(&path);
     }
 
     #[test]
