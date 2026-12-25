@@ -206,6 +206,24 @@ fn fits_deck_filters_the_production_playlist() {
     let alpha = text_rect(&mut shell, "5 · Alpha match");
     let fits = text_rect(&mut shell, "2 · Fits");
     assert!(fits.top() < alpha.top(), "header overrides match ranking");
+    shell.click(fits.center());
+    let before = Catalog::open_read_only(&db)
+        .unwrap()
+        .library_snapshot()
+        .unwrap();
+    shell.app.move_selected(1);
+    assert!(
+        shell.app.notice.contains("matching"),
+        "{}",
+        shell.app.notice
+    );
+    assert_eq!(
+        Catalog::open_read_only(&db)
+            .unwrap()
+            .library_snapshot()
+            .unwrap(),
+        before
+    );
     shell.app.decks.active = 1;
     let out = shell.settle();
     assert_eq!(
