@@ -38,6 +38,18 @@ impl LibraryApp {
                 ui.allocate_ui_with_layout(row, layout, |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     self.filter_button(ui, tokens);
+                    let deck = self.decks.active;
+                    let label = if deck == 0 {
+                        "Fits deck A"
+                    } else {
+                        "Fits deck B"
+                    };
+                    let enabled = self.decks.decks[deck].track.is_some();
+                    if tool_button(ui, tokens, Icon::Activity, word(label), label, enabled)
+                        .clicked()
+                    {
+                        self.fits_deck = !self.fits_deck;
+                    }
                     ui.separator();
                     let mut button = |ui: &mut egui::Ui, icon, label, name: &str, on, does| {
                         if tool_button(ui, tokens, icon, label, name, on).clicked() {
@@ -133,6 +145,17 @@ impl LibraryApp {
             .width(MENU_WIDTH)
             .show(|ui| {
                 ui.set_min_width(MENU_WIDTH - 16.0);
+                ui.horizontal(|ui| {
+                    ui.label("Fits deck:");
+                    ui.add_enabled(
+                        self.fit_key,
+                        egui::Checkbox::new(&mut self.fit_tempo, "Tempo"),
+                    );
+                    ui.add_enabled(
+                        self.fit_tempo,
+                        egui::Checkbox::new(&mut self.fit_key, "Key"),
+                    );
+                });
                 filter_field(ui, "Lowest BPM", &mut self.filter_min_bpm, "e.g. 120");
                 filter_field(ui, "Highest BPM", &mut self.filter_max_bpm, "e.g. 128");
                 filter_field(ui, "Key contains", &mut self.filter_key, "e.g. 8A");

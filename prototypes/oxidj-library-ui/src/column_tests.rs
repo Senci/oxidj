@@ -67,6 +67,92 @@ fn layout(shell: &Shell, playlist: bool) -> crate::settings::TableColumns {
 }
 
 #[test]
+fn fits_deck_button_is_present_for_an_empty_deck() {
+    let (root, db) = catalog_root("matching-empty-deck");
+    let mut shell = Shell::new(&db, 1440.0);
+    let out = shell.settle();
+    assert!(
+        nodes(&out)
+            .iter()
+            .any(|n| n.1.as_deref() == Some("Fits deck A"))
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn matching_controls_are_available_in_the_filters_menu() {
+    let (root, db) = catalog_root("matching-controls");
+    let mut shell = Shell::new(&db, 1440.0);
+    let out = shell.settle();
+    let out = shell.click(find(&nodes(&out), "Filters").2.center());
+    let tree = nodes(&out);
+    assert!(
+        tree.iter()
+            .any(|n| n.0 == Role::CheckBox && n.1.as_deref() == Some("Tempo"))
+    );
+    assert!(
+        tree.iter()
+            .any(|n| n.0 == Role::CheckBox && n.1.as_deref() == Some("Key"))
+    );
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn fits_deck_filters_the_production_playlist() {
+    let (root, db) = catalog_root("matching-playlist");
+    let tracks = Catalog::open(&db).unwrap().list_tracks().unwrap();
+    Catalog::open(&db)
+        .unwrap()
+        .import_library(&LibrarySnapshot {
+            tracks: vec![
+                LibraryTrack {
+                    title: "Deck song".into(),
+                    location: format!("file://localhost{}", tracks[0].path),
+                    tempo_hundredths_bpm: 12000,
+                    key: Some("12A".into()),
+                    ..Default::default()
+                },
+                LibraryTrack {
+                    title: "Fits".into(),
+                    location: format!("file://localhost{}", tracks[1].path),
+                    tempo_hundredths_bpm: 12000,
+                    key: Some("1A".into()),
+                    ..Default::default()
+                },
+                LibraryTrack {
+                    title: "Wrong key".into(),
+                    location: "file://localhost/missing".into(),
+                    tempo_hundredths_bpm: 12000,
+                    key: Some("4A".into()),
+                    ..Default::default()
+                },
+            ],
+            roots: vec![oxidj_library::LibraryNode::Playlist {
+                name: "Matches".into(),
+                members: vec![0, 1, 2],
+            }],
+        })
+        .unwrap();
+    let mut shell = Shell::new(&db, 1440.0);
+    shell.app.load_deck(0, tracks[0].id.as_u64());
+    let playlist = text_rect(&mut shell, "♫ Matches");
+    shell.click(playlist.center());
+    let out = shell.settle();
+    shell.click(find(&nodes(&out), "Fits deck A").2.center());
+    let out = shell.settle();
+    let labels = texts(&out);
+    assert!(labels.iter().any(|(s, _)| s == "2 · Fits"));
+    assert!(!labels.iter().any(|(s, _)| s == "1 · Deck song"));
+    assert!(!labels.iter().any(|(s, _)| s == "3 · Wrong key"));
+    shell.app.clear_filters();
+    assert!(!shell.app.fits_deck, "clear filters ends matching");
+    drop(shell);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn column_drag_resize_visibility_restart_and_row_selection_in_both_tables() {
     for playlist in [false, true] {
         let (root, db) = catalog_root(if playlist {

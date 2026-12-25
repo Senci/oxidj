@@ -45,6 +45,47 @@ struct ViewKey {
     filter_availability: u8,
     availability: Option<TrackAvailability>,
     sort: Option<(usize, bool)>,
+    fit: Option<Fit>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Fit {
+    id: u64,
+    imported: Option<usize>,
+    bpm: Option<f64>,
+    key: Option<oxidj_core::key::Key>,
+    range: f64,
+    tempo_on: bool,
+    key_on: bool,
+}
+
+fn fit_score(row: &Row, fit: Fit) -> Option<(u8, f64)> {
+    if row.id == Some(fit.id) || row.imported.is_some_and(|p| Some(p) == fit.imported) {
+        return None;
+    }
+    let rank = if fit.key_on {
+        if let Some(target) = fit.key {
+            let row_key = row
+                .key
+                .as_deref()
+                .and_then(oxidj_application::imported_key)?;
+            oxidj_application::matching_key_rank(target, row_key)?
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    let change = if fit.tempo_on {
+        if let Some(target) = fit.bpm {
+            oxidj_core::tempo::matching_tempo_change(row.bpm?, target, fit.range)?
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    Some((rank, change))
 }
 
 #[derive(Default)]
@@ -241,7 +282,8 @@ impl LibraryApp {
 
     /// Filters are set (the availability filter of the side bar included).
     pub(crate) fn filtered(&self) -> bool {
-        self.filter_availability != 0
+        self.fits_deck
+            || self.filter_availability != 0
             || self.availability_filter.is_some()
             || [
                 &self.filter_min_bpm,
@@ -254,6 +296,7 @@ impl LibraryApp {
     }
 
     pub(crate) fn clear_filters(&mut self) {
+        self.fits_deck = false;
         self.filter_min_bpm.clear();
         self.filter_max_bpm.clear();
         self.filter_key.clear();
@@ -264,6 +307,33 @@ impl LibraryApp {
 
     /// Indices (into the library or the playlist) of the rows to show.
     fn visible_rows(&mut self, members: Option<&[usize]>) -> Vec<usize> {
+        let deck = &self.decks.decks[self.decks.active];
+        let fit = deck
+            .track
+            .as_ref()
+            .map(|track| {
+                let row = self.row_of(track.id).or_else(|| {
+                    track
+                        .imported_position
+                        .and_then(|p| self.rows.imported.get(p))
+                });
+                Fit {
+                    id: track.id,
+                    imported: track.imported_position,
+                    bpm: track
+                        .bpm_at(deck.position_ms)
+                        .or_else(|| row.and_then(|r| r.bpm))
+                        .map(|b| b * deck.speed()),
+                    key: track
+                        .key
+                        .as_deref()
+                        .and_then(|k| oxidj_application::imported_key(k.trim_start_matches('~'))),
+                    range: f64::from(crate::decks::tempo_range(self.settings.tempo_range)) / 100.0,
+                    tempo_on: self.fit_tempo,
+                    key_on: self.fit_key,
+                }
+            })
+            .filter(|_| self.fits_deck);
         let key = ViewKey {
             generation: self.rows.generation,
             tracks: members.map_or(self.rows.catalog.len(), <[usize]>::len),
@@ -281,6 +351,7 @@ impl LibraryApp {
                 Some(_) => self.imported_sort,
                 None => Some((self.sort as usize, self.descending)),
             },
+            fit,
         };
         if let Some((cached, rows)) = &self.table.cache
             && *cached == key
@@ -303,8 +374,15 @@ impl LibraryApp {
         let mut rows: Vec<(usize, &Row)> = (0..key.tracks)
             .filter_map(|index| Some((index, self.row_at(index, members)?)))
             .filter(|(_, row)| shown(row))
+            .filter(|(_, row)| key.fit.is_none_or(|fit| fit_score(row, fit).is_some()))
             .collect();
-        if let Some((column, descending)) = key.sort {
+        if let Some(fit) = key.fit {
+            rows.sort_by(|a, b| {
+                let a = fit_score(a.1, fit).unwrap();
+                let b = fit_score(b.1, fit).unwrap();
+                a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))
+            });
+        } else if let Some((column, descending)) = key.sort {
             rows.sort_by(|a, b| a.1.compare(b.1, column, descending));
         }
         let rows: Vec<usize> = rows.into_iter().map(|(index, _)| index).collect();
