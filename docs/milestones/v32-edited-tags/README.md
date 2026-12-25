@@ -1,7 +1,8 @@
 # Edited file tags (v32)
 
-Implemented on `feature/edited-tags-v32`, task
-`t_a9f59f57`. No publication or installation is authorized by this milestone.
+Independently approved on `feature/edited-tags-v32`, task `t_a9f59f57`, at
+`da6e9d99dcc580b9fd6b6010389c12396f8e8504`. Protected publication is authorized
+by `t_1df54fb5`; installation remains owner-managed and is not part of that task.
 
 ## Accepted comparison (not exact audio identity)
 
@@ -100,12 +101,30 @@ Focused verification (full final-commit results are recorded on the card):
 - `cargo xtask ci`: exit 0,
   `layers=ok fmt=ok clippy=ok check=ok [all pass]`.
 
-The full `ci-full` gate is run in the background on the final documentation
-commit; its exact output and independent review verdict belong to
-`t_a9f59f57`. Independent review remains pending at this documentation checkpoint.
-Live Bot Screen captures are left to the lead per the task's final steering;
-none are supplied or claimed here.
-No real-music accuracy, live desktop, playback or hardware evidence is claimed.
+Independent review in `t_a9f59f57` approved the exact commit above.
+Independent `cargo xtask ci-full` exited 0:
+`ci=ok test=ok ui-test=ok deny=ok [all pass]`; UI **515 passed, 4 ignored**.
+The Analyze in-flight cue/restart, replacement refusal and nested import-summary
+regressions passed. No real-music accuracy, playback or hardware evidence is claimed.
+
+## Lead-supplied before/after captures
+
+Both captures use the same synthetic FLAC, with its title changed outside the
+app and then loaded on deck A: **Harbour Lights (Extended Mix) — Nadia Voss**.
+They contain synthetic demo metadata only; no personal library or home paths.
+
+**Before — v31:** the changed source refuses saved cues and the deck key;
+the deck displays the cue-restore refusal, empty pads and no key.
+
+![v31 refuses saved cues and key after the synthetic file is retagged](before.png)
+
+**After — v32 at `95f8c86`:** cues 1–3, grid, **125 BPM** and **~4A** key
+are kept, with the new title on the deck, table and Details. The notice reads
+“Tags changed; cues, grid, BPM and key were kept.” These lead-supplied captures
+predate the final import-summary regression fix; they are bounded visual evidence,
+not an additional independent live-desktop test by the publishing reviewer.
+
+![v32 keeps cues, grid, BPM and key and shows the new synthetic title](after.png)
 
 ## Rekordbox grid result supplied by the lead
 

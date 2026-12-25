@@ -2,7 +2,7 @@
 
 Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
 
-## Edited file tags v32 — implementation ready for review
+## Edited file tags v32 — independently approved
 
 Same-waveform reconciliation atomically moves the file identity and old-bound
 preparation without changing imported metadata or own-playlist guards. New-digest
@@ -19,8 +19,12 @@ unwitnessed transitions refuse old-buffer writes; explicit fresh loads still
 resolve current cues. Tag refresh keeps prior text pending and renames both
 decks in place without changing transport, with removed-title fallback.
 `cargo xtask ci` exit 0: `layers=ok fmt=ok clippy=ok check=ok [all pass]`.
-Full final-tree gate/review: `t_a9f59f57`; no release or install is claimed.
-Bot Screen captures are left to the lead.
+Independent review (`t_a9f59f57`) approved
+`da6e9d99dcc580b9fd6b6010389c12396f8e8504`; independent `cargo xtask ci-full`
+exit 0: `ci=ok test=ok ui-test=ok deny=ok [all pass]` (UI: 515 passed, 4 ignored).
+Lead synthetic before/after captures show the retagged file loaded on deck A:
+v31 refuses cues/key; v32 keeps cues, grid, BPM, key and the new title.
+Protected publication: `t_1df54fb5`; installation remains owner-managed.
 [Evidence and limits](../docs/milestones/v32-edited-tags/README.md).
 
 Lead-supplied v29 result (`t_73bb9c0f`): Rekordbox 7.2.19 retained all five

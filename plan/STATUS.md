@@ -1,6 +1,6 @@
 # Project Status
 
-## Edited file tags (v32) — implementation ready for review
+## Edited file tags (v32) — independently approved
 
 `feature/edited-tags-v32`, task `t_a9f59f57`: changed file identities can retain
 cues, grid corrections, BPM, grid, key, waveform and artwork in one transaction
@@ -25,9 +25,12 @@ Replaced/unwitnessed identities refuse old-buffer writes until a fresh load.
 Tag batches retain previous text while pending and rename both decks in place,
 including filename fallback for removed titles. Focused race/title regressions
 pass. `cargo xtask ci` exit 0:
-`layers=ok fmt=ok clippy=ok check=ok [all pass]`. Final background `ci-full` and
-independent review are recorded on the card; neither approval nor release is
-claimed here. Bot Screen captures are left to the lead. No push/merge/install.
+`layers=ok fmt=ok clippy=ok check=ok [all pass]`. Independent review approved
+`da6e9d99dcc580b9fd6b6010389c12396f8e8504`; independent `cargo xtask ci-full`
+exit 0: `ci=ok test=ok ui-test=ok deny=ok [all pass]` (UI: 515 passed, 4 ignored).
+Lead-supplied synthetic before/after captures show the retagged file on deck A,
+with cues, grid, BPM, key and new title retained in v32. Protected publication:
+`t_1df54fb5`; installation is owner-managed, not part of that task.
 [Evidence and limits](../docs/milestones/v32-edited-tags/README.md).
 
 Lead-supplied v29 grid round trip (`t_73bb9c0f`): Rekordbox 7.2.19 retained all
