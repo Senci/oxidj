@@ -1161,6 +1161,12 @@ impl LibraryApp {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
+            let width = (ui.available_width() - 36.0).max(0.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, 24.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| SectionHeading { title: "Playlists" }.show(ui, tokens),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let add = crate::components::tool_button(
                     ui,
@@ -1173,7 +1179,6 @@ impl LibraryApp {
                 if add.clicked() {
                     self.new_playlist_folder();
                 }
-                SectionHeading { title: "Playlists" }.show(ui, tokens);
             });
         });
         ui.add_space(4.0);

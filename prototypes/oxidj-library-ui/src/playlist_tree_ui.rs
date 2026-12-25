@@ -40,6 +40,68 @@ enum Action {
 
 type Identity = (i64, Vec<u8>);
 
+fn tree_edit_notice(tree: &TreeSnapshot, action: &PlaylistTreeEdit) -> (String, &'static str) {
+    match action {
+        PlaylistTreeEdit::Delete { node } => {
+            let n = tree.node(*node).unwrap();
+            if n.is_folder {
+                let path = tree.path(*node).unwrap();
+                let count = tree
+                    .nodes()
+                    .iter()
+                    .filter(|n| {
+                        !n.is_folder && tree.path(n.id).is_some_and(|p| p.starts_with(&path))
+                    })
+                    .count();
+                let suffix = if count == 0 {
+                    String::new()
+                } else {
+                    format!(
+                        " and its {count} {}",
+                        if count == 1 { "playlist" } else { "playlists" }
+                    )
+                };
+                (
+                    format!(
+                        "Deleted folder {}{suffix}. The songs stay in your library.",
+                        n.name
+                    ),
+                    "folder deleted",
+                )
+            } else {
+                (
+                    format!(
+                        "Deleted playlist {}. The songs stay in your library.",
+                        n.name
+                    ),
+                    "playlist deleted",
+                )
+            }
+        }
+        PlaylistTreeEdit::Move { node, folder, .. } => {
+            let n = tree.node(*node).unwrap();
+            let destination = folder
+                .and_then(|id| tree.node(id))
+                .map_or(String::new(), |n| format!(" to {}", n.name));
+            (
+                format!("Moved {}{destination}.", n.name),
+                if n.is_folder {
+                    "folder moved"
+                } else {
+                    "playlist moved"
+                },
+            )
+        }
+        PlaylistTreeEdit::CreateFolder { name, .. } => {
+            (format!("Created folder {name}."), "folder created")
+        }
+        PlaylistTreeEdit::RenameFolder { name, .. } => {
+            (format!("Renamed folder to {name}."), "folder renamed")
+        }
+        PlaylistTreeEdit::Duplicate { .. } => (String::new(), "playlist copied"),
+    }
+}
+
 impl LibraryApp {
     pub(crate) fn tree_open_identity(&self) -> Option<Identity> {
         let tree = self.tree_ui.snapshot.as_ref()?;
@@ -80,12 +142,8 @@ impl LibraryApp {
         }
     }
 
-    fn apply_tree_edit(
-        &mut self,
-        expected: &TreeSnapshot,
-        action: PlaylistTreeEdit,
-        label: &'static str,
-    ) -> bool {
+    fn apply_tree_edit(&mut self, expected: &TreeSnapshot, action: PlaylistTreeEdit) -> bool {
+        let (notice, label) = tree_edit_notice(expected, &action);
         let mut open = self.tree_open_identity();
         let duplicate = matches!(action, PlaylistTreeEdit::Duplicate { .. });
         let result = self.catalog_file().and_then(|db| {
@@ -94,6 +152,17 @@ impl LibraryApp {
         });
         match result {
             Ok(edit) => {
+                if edit.before == edit.after {
+                    return true;
+                }
+                let notice = if duplicate {
+                    format!(
+                        "Made a copy: {}.",
+                        edit.after.node(edit.created.unwrap()).unwrap().name
+                    )
+                } else {
+                    notice
+                };
                 if duplicate && let Some(id) = edit.created {
                     open = Some((id, edit.after.token(id).unwrap().to_vec()));
                     self.imported_member = None;
@@ -104,12 +173,7 @@ impl LibraryApp {
                 self.saved_cues.mark_playlist_edit();
                 self.undo = Some(crate::playlists::Undo::tree(label, edit));
                 self.reload_tree_edit(open);
-                self.notice = if label == "deletion" {
-                    "Playlist tree item deleted. The songs stay in your library. Undo is available."
-                        .into()
-                } else {
-                    format!("Playlist {label} saved. Undo is available.")
-                };
+                self.notice = notice;
                 true
             }
             Err(error) => {
@@ -183,11 +247,7 @@ impl LibraryApp {
                 String::new(),
             ),
             Action::Duplicate => {
-                self.apply_tree_edit(
-                    tree,
-                    PlaylistTreeEdit::Duplicate { node: id },
-                    "duplication",
-                );
+                self.apply_tree_edit(tree, PlaylistTreeEdit::Duplicate { node: id });
             }
             Action::Delete => {
                 let nonempty = tree.nodes().iter().any(|n| n.parent == Some(id));
@@ -199,7 +259,7 @@ impl LibraryApp {
                         node.name.clone(),
                     );
                 } else {
-                    self.apply_tree_edit(tree, PlaylistTreeEdit::Delete { node: id }, "deletion");
+                    self.apply_tree_edit(tree, PlaylistTreeEdit::Delete { node: id });
                 }
             }
         }
@@ -297,22 +357,16 @@ impl LibraryApp {
             return;
         }
         if shown.inner == Some(DialogChoice::Confirm) {
-            let (edit, label) = match pending.kind {
-                DialogKind::Create => (
-                    PlaylistTreeEdit::CreateFolder {
-                        folder: pending.folder,
-                        name: pending.name.clone(),
-                    },
-                    "folder creation",
-                ),
-                DialogKind::Rename(node) => (
-                    PlaylistTreeEdit::RenameFolder {
-                        node,
-                        name: pending.name.clone(),
-                    },
-                    "folder rename",
-                ),
-                DialogKind::Delete(node) => (PlaylistTreeEdit::Delete { node }, "deletion"),
+            let edit = match pending.kind {
+                DialogKind::Create => PlaylistTreeEdit::CreateFolder {
+                    folder: pending.folder,
+                    name: pending.name.clone(),
+                },
+                DialogKind::Rename(node) => PlaylistTreeEdit::RenameFolder {
+                    node,
+                    name: pending.name.clone(),
+                },
+                DialogKind::Delete(node) => PlaylistTreeEdit::Delete { node },
                 DialogKind::Move(node) => {
                     let position = pending
                         .expected
@@ -320,17 +374,14 @@ impl LibraryApp {
                         .iter()
                         .filter(|n| n.parent == pending.folder && n.id != node)
                         .count();
-                    (
-                        PlaylistTreeEdit::Move {
-                            node,
-                            folder: pending.folder,
-                            position,
-                        },
-                        "move",
-                    )
+                    PlaylistTreeEdit::Move {
+                        node,
+                        folder: pending.folder,
+                        position,
+                    }
                 }
             };
-            if self.apply_tree_edit(&pending.expected, edit, label) {
+            if self.apply_tree_edit(&pending.expected, edit) {
                 return;
             }
         }
@@ -358,7 +409,7 @@ impl LibraryApp {
             self.tree_action(&tree, id, action);
         }
         if let Some((expected, edit)) = moved {
-            self.apply_tree_edit(&expected, edit, "move");
+            self.apply_tree_edit(&expected, edit);
         }
         if ui.input(|i| {
             i.pointer.button_released(egui::PointerButton::Primary)
@@ -537,7 +588,24 @@ impl LibraryApp {
                     let into = node.is_folder
                         && pointer.y > response.rect.top() + 6.0
                         && pointer.y < response.rect.bottom() - 6.0;
-                    let (folder, position) = if into {
+                    let first_inside = node.is_folder
+                        && !folded
+                        && pointer.y >= response.rect.bottom() - 6.0
+                        && tree.nodes().iter().any(|n| n.parent == Some(node.id));
+                    let (folder, position) = if first_inside {
+                        let depth = path.len().min(4) as f32;
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(
+                                    response.rect.left() + 8.0 + depth * 12.0,
+                                    response.rect.bottom(),
+                                ),
+                                response.rect.right_bottom(),
+                            ],
+                            egui::Stroke::new(2.0, tokens.primary),
+                        );
+                        (Some(node.id), 0)
+                    } else if into {
                         ui.painter().rect_stroke(
                             response.rect,
                             2.0,
@@ -573,7 +641,12 @@ impl LibraryApp {
                         };
                         ui.painter().line_segment(
                             [
-                                egui::pos2(response.rect.left(), y),
+                                egui::pos2(
+                                    response.rect.left()
+                                        + 8.0
+                                        + path.len().saturating_sub(1).min(4) as f32 * 12.0,
+                                    y,
+                                ),
                                 egui::pos2(response.rect.right(), y),
                             ],
                             egui::Stroke::new(2.0, tokens.primary),

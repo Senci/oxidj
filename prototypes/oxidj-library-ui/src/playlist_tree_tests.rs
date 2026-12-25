@@ -52,6 +52,10 @@ fn choose(h: &mut Shell, row: &str, action: &str) -> egui::FullOutput {
 }
 
 fn drag(h: &mut Shell, from: Pos2, to: Pos2) -> egui::FullOutput {
+    drag_preview(h, from, to).1
+}
+
+fn drag_preview(h: &mut Shell, from: Pos2, to: Pos2) -> (egui::FullOutput, egui::FullOutput) {
     let button = |pressed| egui::Event::PointerButton {
         pos: if pressed { from } else { to },
         button: egui::PointerButton::Primary,
@@ -64,9 +68,33 @@ fn drag(h: &mut Shell, from: Pos2, to: Pos2) -> egui::FullOutput {
         vec![egui::Event::PointerMoved(from + egui::vec2(12.0, 0.0))],
         Default::default(),
     );
-    h.frame(vec![egui::Event::PointerMoved(to)], Default::default());
+    let preview = h.frame(vec![egui::Event::PointerMoved(to)], Default::default());
     h.frame(vec![button(false)], Default::default());
-    h.settle()
+    (preview, h.settle())
+}
+
+#[test]
+fn tidy_heading_matches_library_left_edge() {
+    let (root, db) = fixture("tidy-heading");
+    let mut h = Shell::new(&db, 1440.0);
+    let out = h.settle();
+    let left = |label: &str| {
+        out.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == label && h.app.shell.nav.unwrap().contains(t.pos) =>
+                {
+                    Some(t.pos.x)
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(left("Playlists"), left("Library"));
+    assert!(find(&nodes(&out), "New playlist folder").2.left() > left("Playlists"));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -109,12 +137,16 @@ fn tidy_folder_confirm_cancel_delete_and_undo_button_keep_songs() {
         1
     );
     assert_eq!(h.app.tracks.len(), 3);
-    assert!(h.app.notice.contains("songs stay"));
+    assert_eq!(
+        h.app.notice,
+        "Deleted folder Club nights and its 1 playlist. The songs stay in your library."
+    );
     h.click(
-        find(&nodes(&out), "Undo playlist deletion (Ctrl+Z)")
+        find(&nodes(&out), "Undo folder deleted (Ctrl+Z)")
             .2
             .center(),
     );
+    assert_eq!(h.app.notice, "Undone: folder deleted");
     assert_eq!(
         h.app
             .catalog
@@ -138,6 +170,7 @@ fn tidy_move_dialog_keeps_open_playlist_and_persists_on_restart() {
     find(&nodes(&out), "No folder");
     let out = h.click(find(&nodes(&out), "Other").2.center());
     h.click(find(&nodes(&out), "Move").2.center());
+    assert_eq!(h.app.notice, "Moved Friday to Other.");
     assert_eq!(h.app.imported_playlist, Some(vec![1, 0]));
     assert_eq!(h.app.open_playlist(), Some(("Friday".into(), vec![0, 0])));
     let after = h
@@ -259,7 +292,102 @@ fn tidy_drag_into_folder_and_between_rows_preserves_open_and_fold_identity() {
     assert_eq!(h.app.open_playlist(), Some(("Friday".into(), vec![0, 0])));
     h.shortcut(egui::Key::Z);
     assert_eq!(h.app.imported_playlist, Some(vec![1, 0]));
+    // Put Friday back, then duplicate it to make an open folder with children.
+    let out = h.settle();
+    h.click(find(&nodes(&out), "Folder Other").2.center());
+    let out = h.settle();
+    drag(
+        &mut h,
+        find(&nodes(&out), "Playlist Friday").2.center(),
+        find(&nodes(&out), "Folder Club nights").2.center(),
+    );
+    choose(&mut h, "Playlist Friday", "Duplicate");
+    let out = h.settle();
+    let target = find(&nodes(&out), "Folder Club nights").2;
+    let source = find(&nodes(&out), "Playlist Friday copy").2.center();
+    // Lower edge of an expanded folder means first child, not next root.
+    let (preview, _) = drag_preview(
+        &mut h,
+        source,
+        egui::pos2(target.center().x, target.bottom() - 1.0),
+    );
+    assert!(preview.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::LineSegment { points, .. }
+        if points[0] == egui::pos2(target.left() + 20.0, target.bottom()) && points[1] == target.right_bottom())));
+    assert_eq!(h.app.imported_playlist, Some(vec![0, 0]));
+    assert_eq!(
+        h.app
+            .tree_ui
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .node_at_path(&[0, 0])
+            .unwrap()
+            .name,
+        "Friday copy"
+    );
+    // Re-dropping the first child at the same edge must not replace the last undo.
+    let before = h.app.tree_ui.snapshot.clone().unwrap();
+    let undo_before = h
+        .app
+        .undo
+        .as_ref()
+        .unwrap()
+        .tree
+        .as_ref()
+        .unwrap()
+        .before
+        .clone();
+    h.app.notice = "Keep this notice".into();
+    let out = h.settle();
+    let target = find(&nodes(&out), "Folder Club nights").2;
+    drag(
+        &mut h,
+        find(&nodes(&out), "Playlist Friday copy").2.center(),
+        egui::pos2(target.center().x, target.bottom() - 1.0),
+    );
+    assert_eq!(h.app.tree_ui.snapshot.as_ref(), Some(&before));
+    assert_eq!(h.app.notice, "Keep this notice");
+    assert_eq!(
+        h.app.undo.as_ref().unwrap().tree.as_ref().unwrap().before,
+        undo_before
+    );
+    h.shortcut(egui::Key::Z);
+    assert_eq!(h.app.imported_playlist, Some(vec![0, 1]));
     drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tidy_same_position_drop_with_sparse_order_writes_nothing() {
+    let (root, db) = fixture("tidy-no-op");
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    sql.execute(
+        "UPDATE library_nodes SET sibling_order = sibling_order + 10",
+        [],
+    )
+    .unwrap();
+    sql.execute_batch("CREATE TABLE tree_writes(n INTEGER); CREATE TRIGGER detect_tree_write AFTER UPDATE ON library_nodes BEGIN INSERT INTO tree_writes VALUES(1); END;").unwrap();
+    let mut h = Shell::new(&db, 1440.0);
+    let before = h.app.tree_ui.snapshot.clone().unwrap();
+    h.app.notice = "Keep this notice".into();
+    let out = h.settle();
+    let target = find(&nodes(&out), "Folder Club nights").2;
+    drag(
+        &mut h,
+        find(&nodes(&out), "Playlist Friday").2.center(),
+        egui::pos2(target.center().x, target.bottom() - 1.0),
+    );
+    assert_eq!(
+        sql.query_row("SELECT count(*) FROM tree_writes", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(h.app.tree_ui.snapshot.as_ref(), Some(&before));
+    assert!(h.app.undo.is_none());
+    assert_eq!(h.app.notice, "Keep this notice");
+    drop(h);
+    drop(sql);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -486,6 +614,7 @@ fn tidy_playlist_menu_duplicates_opens_and_undo_restores_exact_tree() {
         find(&nodes(&menu), label);
     }
     h.click(find(&nodes(&menu), "Duplicate").2.center());
+    assert_eq!(h.app.notice, "Made a copy: Friday copy.");
     assert_eq!(
         h.app.open_playlist(),
         Some(("Friday copy".into(), vec![0, 0]))

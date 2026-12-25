@@ -544,7 +544,7 @@ impl LibraryApp {
                 self.reload_tree_edit(open);
             }
             self.notice = match result {
-                Ok(()) => format!("Playlist {} undone", undo.label),
+                Ok(()) => format!("Undone: {}", undo.label),
                 Err(error) => format!("Undo refused: {error}. Nothing was changed."),
             };
             return;

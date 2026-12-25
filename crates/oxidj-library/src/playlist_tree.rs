@@ -279,6 +279,9 @@ fn plan_edit(
             }
             unique_name(tree, folder, &selected.name, Some(node))?;
             let mut children = tree.children(folder);
+            if selected.parent == folder && children.get(position) == Some(&node) {
+                return Ok(None);
+            }
             children.retain(|id| *id != node);
             if position > children.len() {
                 return Err(CatalogError::InvalidRecord(

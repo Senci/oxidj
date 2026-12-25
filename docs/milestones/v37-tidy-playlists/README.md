@@ -9,7 +9,9 @@
   below its source, and opened. Ordered membership and repeated songs are kept.
 - Drag a sidebar row onto the middle of a folder to put it inside. Drag onto
   the top/bottom edge of a row to insert before/after it; the insertion line
-  marks that position. **Move to…** also lists folders and **No folder**.
+  starts at the destination level's indent. The lower edge of an expanded folder
+  with children inserts first inside it. Dropping where the row already is makes
+  no writes, notice or new Undo entry. **Move to…** also lists folders and **No folder**.
 - A folder cannot move into itself or its descendants. A same-named sibling
   is refused instead of being overwritten or silently renamed.
 - **Delete** and **F2** act on the focused sidebar row. The context-menu key
@@ -77,7 +79,10 @@ cargo xtask ci
 cargo xtask ci-full
 ```
 
-Focused evidence: 9 library tests and 10 production-widget tests pass (exit 0).
+Focused evidence: 9 library tests and 12 production-widget tests pass (exit 0).
+The widgets also check heading left-edge alignment, named notices and undo text,
+indented insertion lines, first-inside drops, preserved Undo on a redundant drop,
+and zero SQL updates even when stored sibling orders have gaps.
 The Tier 1 gate passes; the full gate runs on the final commit, with its process
 and result recorded on task `t_bca69ce9`. Independent review remains required.
 GUI captures are reserved for the lead. Rekordbox application import, hardware,
