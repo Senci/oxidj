@@ -2003,6 +2003,27 @@ pub struct TrackGroup {
 }
 
 impl TrackGroup {
+    /// Choose a playable copy without accessing the filesystem.
+    pub fn choose_copy<F>(
+        &self,
+        exact_path: Option<&str>,
+        available: F,
+        conflict_holders: &[oxidj_core::TrackId],
+    ) -> Option<&TrackDetails>
+    where
+        F: Fn(&TrackDetails) -> bool,
+    {
+        self.copies
+            .iter()
+            .find(|copy| exact_path == Some(copy.track.path.as_str()) && available(copy))
+            .or_else(|| {
+                self.copies
+                    .iter()
+                    .find(|copy| conflict_holders.contains(&copy.track.id) && available(copy))
+            })
+            .or_else(|| self.copies.iter().find(|copy| available(copy)))
+    }
+
     /// A song is available when at least one of its references is present.
     pub fn availability(&self) -> TrackAvailability {
         if self
@@ -2030,6 +2051,37 @@ pub struct TrackReference {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn group_choose_copy_respects_exact_conflict_and_availability() {
+        let copy = |id, path: &str| TrackDetails {
+            track: TrackReference {
+                id: oxidj_core::TrackId::new(id).unwrap(),
+                path: path.into(),
+                sha256: [1; 32],
+                byte_length: 1,
+            },
+            duration_seconds: None,
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            availability: TrackAvailability::Available,
+        };
+        let group = TrackGroup {
+            copies: vec![copy(1, "a"), copy(2, "b"), copy(3, "c")],
+        };
+        let holder = [oxidj_core::TrackId::new(2).unwrap()];
+        let cases = [
+            (Some("c"), "", Some(3)),
+            (Some("c"), "c", Some(2)),
+            (None, "b", Some(1)),
+            (None, "abc", None),
+        ];
+        for (exact, missing, expected) in cases {
+            let chosen = group.choose_copy(exact, |c| !missing.contains(&c.track.path), &holder);
+            assert_eq!(chosen.map(|c| c.track.id.as_u64()), expected);
+        }
+    }
 
     fn database_path() -> std::path::PathBuf {
         let nonce = SystemTime::now()
