@@ -3,6 +3,17 @@ use super::*;
 
 fn text_button(h: &mut Harness, name: &str) {
     let out = h.settle();
+    if let Some(node) = accesskit_nodes(&out)
+        .into_iter()
+        .find(|n| n.role() == accesskit::Role::Button && n.label().as_deref() == Some(name))
+    {
+        let b = node.bounds().unwrap();
+        h.click(egui::pos2(
+            ((b.x0 + b.x1) / 2.0) as f32,
+            ((b.y0 + b.y1) / 2.0) as f32,
+        ));
+        return;
+    }
     let rect = texts(&out)
         .into_iter()
         .find(|(t, _)| t == name)
@@ -57,6 +68,13 @@ fn cue_names_widgets_save_loop_and_cue_both_decks_undo_clear_restart() {
         h.tap(egui::Key::Enter);
         assert!(!h.app.cue_editor_open());
         h.wait_cues();
+        assert_eq!(
+            h.app.notice,
+            format!(
+                "{} 4: name and colour saved",
+                if is_loop { "Loop" } else { "Hot cue" }
+            )
+        );
         let edited = h.deck(0).pads[3].clone().unwrap();
         assert_eq!(edited.name.as_deref(), Some("Drop & <火> 🎧"));
         assert_eq!(edited.colour, Some([160, 95, 220]));
@@ -66,6 +84,13 @@ fn cue_names_widgets_save_loop_and_cue_both_decks_undo_clear_restart() {
         );
         assert_eq!(h.deck(1).pads[3], Some(edited.clone()));
         undo(&mut h);
+        assert_eq!(
+            h.app.notice,
+            format!(
+                "Name and colour of {} 4 restored",
+                if is_loop { "loop" } else { "hot cue" }
+            )
+        );
         assert_eq!(h.deck(0).pads[3], Some(original.clone()));
         open(&mut h, 1, 3);
         type_name(&mut h, "  Drop & <火> 🎧  ");
@@ -73,6 +98,48 @@ fn cue_names_widgets_save_loop_and_cue_both_decks_undo_clear_restart() {
         text_button(&mut h, "Save");
         h.wait_cues();
         assert_eq!(h.deck(0).pads[3], Some(edited.clone()));
+        // The metadata edit survives an actual same-audio tag rebind and an
+        // imported-library update, not merely an in-memory deck refresh.
+        let t = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+        let mut bytes = std::fs::read(&t.path).unwrap();
+        bytes.extend(b"JUNK\x04\0\0\0tags");
+        let size = (bytes.len() as u32 - 8).to_le_bytes();
+        bytes[4..8].copy_from_slice(&size);
+        std::fs::write(&t.path, bytes).unwrap();
+        h.tap(egui::Key::F5);
+        h.wait_cues();
+        assert_eq!(h.deck(0).pads[3], Some(edited.clone()));
+        let mut snapshot = h.app.catalog.as_ref().unwrap().library_snapshot().unwrap();
+        snapshot.tracks[0].title = "Updated vendor title".into();
+        let review = h
+            .app
+            .catalog
+            .as_ref()
+            .unwrap()
+            .review_library_update(&snapshot)
+            .unwrap();
+        let db_path = h.app.db_path.clone();
+        h.app
+            .catalog
+            .as_mut()
+            .unwrap()
+            .apply_library_update_checked(
+                &review,
+                &[],
+                || {
+                    Catalog::backup_for_library_update(
+                        &db_path,
+                        &root.join("update-copy.sqlite"),
+                        &review,
+                    )
+                },
+                || Ok(()),
+            )
+            .unwrap();
+        h.app.reload();
+        h.wait_cues();
+        assert_eq!(h.deck(0).pads[3], Some(edited.clone()));
+        assert_eq!(h.deck(1).pads[3], Some(edited.clone()));
         h.clear_pad_menu(1, 3);
         h.wait_cues();
         undo(&mut h);
@@ -137,6 +204,60 @@ fn cue_names_busy_fifo_edit_clear_undo_and_identical_copy() {
 }
 
 #[test]
+fn cue_names_all_named_swatches_unicode_limit_and_stale_undo() {
+    let (root, mut h) = fresh("cue-names-swatches", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    h.seek(0, 5000.0);
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    for (name, rgb) in crate::saved_cues::CUE_COLOURS {
+        open(&mut h, 0, 3);
+        type_name(&mut h, &"火".repeat(65));
+        text_button(&mut h, name);
+        let out = h.settle();
+        assert_eq!(node(&out, name).toggled(), Some(accesskit::Toggled::True));
+        let b = node(&out, name).bounds().unwrap();
+        assert_eq!(b.x1 - b.x0, b.y1 - b.y0);
+        assert_eq!(
+            node(&out, "Default").toggled(),
+            Some(accesskit::Toggled::False)
+        );
+        text_button(&mut h, "Save");
+        h.wait_cues();
+        let cue = h.deck(0).pads[3].as_ref().unwrap();
+        assert_eq!(cue.name.as_ref().unwrap().chars().count(), 64);
+        assert_eq!(cue.colour, Some(rgb));
+        assert_eq!((cue.start_ms, cue.end_ms), (5000, None));
+    }
+    let edited = h.deck(0).pads[3].clone().unwrap();
+    // Same time, different metadata: full-value undo guard, not position only.
+    let mut changed = edited.clone();
+    changed.name = Some("Newer".into());
+    h.app.decks.decks[0].pads[3] = Some(changed.clone());
+    undo(&mut h);
+    assert!(h.app.notice.starts_with("Cannot undo"));
+    assert_eq!(h.deck(0).pads[3], Some(changed));
+    // A DB-only change races the visible undo guard. Its worker CAS also wins.
+    h.app.decks.decks[0].pads[3] = Some(edited);
+    open(&mut h, 0, 3);
+    type_name(&mut h, "Another");
+    text_button(&mut h, "Save");
+    h.wait_cues();
+    let t = track_of(h.app.catalog.as_ref().unwrap(), "a-120.wav").track;
+    h.app
+        .catalog
+        .as_mut()
+        .unwrap()
+        .set_hot_cue(t.id, t.sha256, 4, 6000)
+        .unwrap();
+    undo(&mut h);
+    assert_eq!(h.deck(0).pads[3], Some(6000.into()));
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn cue_names_popup_owns_keys_cancel_and_imported_disabled() {
     let (root, mut h) = fresh("cue-names-keys", 20.0);
     h.select_and_load("a-120.wav", egui::Key::A);
@@ -186,6 +307,108 @@ fn open_imported(h: &mut Harness, slot: usize) {
 }
 
 #[test]
+fn cue_names_saved_colours_painted_on_pad_waveforms_and_loop_with_full_labels() {
+    let (root, mut h) = fresh("cue-names-paint", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    h.seek(0, 5000.0);
+    h.click(h.layout().loops[0].unwrap()[0].center());
+    h.seek(0, 6500.0);
+    h.click(h.layout().loops[0].unwrap()[1].center());
+    h.click(h.layout().pads[0].unwrap()[3].center());
+    h.wait_cues();
+    let before = h.layout().pads[0].unwrap();
+    open(&mut h, 0, 3);
+    type_name(&mut h, "Drop");
+    text_button(&mut h, "Yellow");
+    text_button(&mut h, "Save");
+    h.wait_cues();
+    h.seek(0, 5500.0);
+    let out = h.settle();
+    assert_eq!(
+        h.layout().pads[0].unwrap(),
+        before,
+        "metadata never reflows pads"
+    );
+    assert_eq!(
+        node(&out, "Deck A Loop 4 (1.500 s) · Drop").role(),
+        accesskit::Role::Button
+    );
+    let colour = egui::Color32::from_rgb(245, 220, 65);
+    for rect in [
+        h.layout().pads[0].unwrap()[3],
+        h.layout().halves.unwrap()[0],
+        h.layout().overviews.unwrap()[0],
+    ] {
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.fill == colour && rect.intersects(r.rect))),"colour in {rect:?}");
+        let named = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t)
+                    if t.galley.job.text == "Drop" && rect.intersects(t.visual_bounding_rect()) =>
+                {
+                    Some(t)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(!named.is_empty(), "visible name in {rect:?}");
+        for t in named {
+            assert_eq!(
+                t.galley.job.sections[0].format.color,
+                crate::theme::ink_on(colour)
+            );
+        }
+    }
+    let long = "Long 🎧 label ".repeat(4);
+    open(&mut h, 0, 3);
+    type_name(&mut h, &long);
+    text_button(&mut h, "Save");
+    h.wait_cues();
+    let name = long.trim();
+    let out = h.settle();
+    node(&out, &format!("Deck A Loop 4 (1.500 s) · {name}"));
+    let pad = h.layout().pads[0].unwrap()[3];
+    assert!(out.shapes.iter().any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.job.text == name && t.galley.elided && pad.contains_rect(t.visual_bounding_rect()))));
+    for (rect, window) in [
+        (
+            h.layout().halves.unwrap()[0],
+            h.layout().windows[0].unwrap(),
+        ),
+        (
+            h.layout().overviews.unwrap()[0],
+            (0.0, h.deck(0).duration()),
+        ),
+    ] {
+        let x = rect.left() + ((5000.0 - window.0) / (window.1 - window.0)) as f32 * rect.width();
+        assert!(
+            decks::cue_label_at(h.deck(0), window, rect, x)
+                .unwrap()
+                .ends_with(name)
+        );
+    }
+    h.frame_with(
+        vec![egui::Event::PointerMoved(pad.center())],
+        Default::default(),
+    );
+    let deadline = std::time::Instant::now() + ASYNC_TEST_TIMEOUT;
+    loop {
+        let out = h.settle();
+        if texts(&out)
+            .iter()
+            .any(|(t, _)| t.starts_with(name) && t.contains("Saved Loop"))
+        {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "full name tooltip");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn cue_names_stale_popup_and_stale_worker_never_overwrite() {
     let (root, mut h) = fresh("cue-names-stale", 20.0);
     h.select_and_load("a-120.wav", egui::Key::A);
@@ -213,7 +436,10 @@ fn cue_names_stale_popup_and_stale_worker_never_overwrite() {
     text_button(&mut h, "Save");
     h.wait_cues();
     assert_eq!(h.deck(0).pads[3], Some(7000.into()));
-    assert!(h.app.notice.contains("kept it"));
+    assert_eq!(
+        h.app.notice,
+        "Hot cue 4 was changed meanwhile; nothing was overwritten"
+    );
     assert!(
         !h.app.undo_saved_cue_clear(),
         "refused edit must not own undo"

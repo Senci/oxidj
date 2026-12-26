@@ -1,15 +1,20 @@
 # Project Status
 
-## Pad names and colours (v40) — implementation in progress
+## Pad names and colours (v40) — pending independent review
 
 Task `t_79fb4c0c`, branch `feature/cue-names-v40`, format 15 unchanged.
-Stage 1 adds a keyboard-owning editor for saved cues and loops, eight named
-swatches, normalized names and full-value conditional worker writes/undo.
-Five focused UI tests and the library concurrent identical-copy CAS test pass.
-The busy FIFO test first failed without an active update guard (the normal
-five-second save ceiling); with the real update guard it passes across a
-six-second writer lock, edit, clear and undo. Stage 2 display/export and final
-full gate/review remain. No real Rekordbox run or pictures yet.
+Stage 1 `6024300`: normalized names, ordered full-value CAS and guarded undo.
+Stage 2: shared dialog with song/time, nine square accessible swatches and
+selected check/ring; precise saved/restored/refused notices. Saved colours and
+names appear on pads and both waveforms; named loops keep range colours.
+Seven focused UI tests pass, including both decks, identical copies, restart,
+stale popup/storage/undo, six-second update lock, tag rebind and vendor update.
+The library concurrent CAS test passes. CLI XML suite: 33 passed, 1 ignored,
+including independent decoded Unicode/XML-special names, RGB and frozen
+imported-only bytes. Production build with JACK passes. Stage 1 fast gate
+passed; final fast/full gate results are recorded on the card and in commits.
+Pictures and the real Rekordbox check follow from the lead; no install/push.
+[Rules and evidence](../docs/milestones/v40-cue-names/README.md).
 
 ## Press-time controls (v39) — independently approved
 

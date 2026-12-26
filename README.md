@@ -6,6 +6,14 @@ OxiDJ is a modern, open-source DJ library manager and performance application wr
 
 ## Status
 
+**Pad names and colours (v40 candidate):** right-click a saved hot cue or loop,
+choose **Name and colour…**, then Save (or Enter). Esc cancels. Eight named
+colours plus Default, with a selected check mark, are shown in the shared dialog.
+Names/colours appear on pads and both waveforms and are included in Rekordbox
+XML. Imported pads stay read-only. Ctrl+Z restores the previous metadata only
+if the pad is unchanged. No format upgrade beyond existing format 15.
+[Rules, tests and limits](docs/milestones/v40-cue-names/README.md).
+
 **Press-time controls (v39):** pads, Play and loop buttons act
 on the primary press, never again on release. Ordinary clicks no longer expire
 across a slow frame. Shift-clear uses the modifiers at the press, even if Shift
@@ -109,9 +117,9 @@ Saved loops survive restart and are exported to Rekordbox XML, with separate
 loop counts. Loop marks, lengths and waveform regions identify them.
 
 **Library format 15: older versions cannot open the library after upgrade.**
-Back up before upgrading. Names and colours are preserved; their editor is planned for v40.
+Back up before upgrading. The v40 candidate adds editing for saved names and colours. Ranges stay unchanged.
 [Behavior, tests and limits](docs/milestones/v38-saved-loops/README.md).
-Independent review and the real Rekordbox check are still pending; not installed.
+Saved loops were independently approved at `61e936b`; the v40 candidate and the real Rekordbox check are pending. Not installed.
 
 ## Keys (library UI)
 

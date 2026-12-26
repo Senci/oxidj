@@ -151,6 +151,87 @@ fn saved_hot_cues_cli_report_and_independent_xml_cover_imported_and_own_tracks()
 }
 
 #[test]
+fn cue_names_cli_exports_edited_unicode_rgb_and_untouched_imported_marks() {
+    use oxidj_library::{Catalog, LibraryCue, LibrarySnapshot, LibraryTrack, SavedHotCue};
+    let dir = scratch();
+    let catalog = dir.join("names.sqlite");
+    let mut db = Catalog::open(&catalog).unwrap();
+    db.import_library(&LibrarySnapshot {
+        tracks: vec![LibraryTrack {
+            title: "Names".into(),
+            duration_seconds: 30,
+            location: "file://localhost/Contents/names.wav".into(),
+            cues: vec![LibraryCue {
+                hot_cue: Some(1),
+                start_ms: 111,
+                end_ms: None,
+                name: "Imported unchanged 🎧 & <>".into(),
+                colour: Some([9, 8, 7]),
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .unwrap();
+    let id = db
+        .insert_track("linked", "/missing/Contents/names.wav", [8; 32], 10)
+        .unwrap()
+        .id;
+    drop(db);
+    let before_xml = dir.join("before.xml");
+    assert!(export_with(&catalog, &before_xml, &[]).status.success());
+    let before = decode(&std::fs::read(&before_xml).unwrap());
+    let mut db = Catalog::open(&catalog).unwrap();
+    for (slot, end, colour) in [(2, None, [0, 127, 255]), (3, Some(5678), [255, 80, 0])] {
+        let original = SavedHotCue {
+            start_ms: 1234,
+            end_ms: end,
+            name: None,
+            colour: None,
+        };
+        db.set_hot_cue(id, [8; 32], slot, original.clone()).unwrap();
+        let value = SavedHotCue {
+            name: Some("Drop & <火> \"' 🎧".into()),
+            colour: Some(colour),
+            ..original.clone()
+        };
+        assert!(
+            db.replace_hot_cue_if_unchanged(id, [8; 32], slot, Some(&original), &value)
+                .unwrap()
+        );
+    }
+    drop(db);
+    let xml = dir.join("after.xml");
+    let result = export_with(&catalog, &xml, &[]);
+    assert!(result.status.success(), "{result:?}");
+    let data = std::fs::read(&xml).unwrap();
+    let decoded = decode(&data);
+    assert_eq!(decoded.children[0][0], before.children[0][0]);
+    assert_eq!(decoded.children[0].len(), 3);
+    for (index, kind, end, rgb) in [
+        (1, "0", None, ["0", "127", "255"]),
+        (2, "4", Some("5.678"), ["255", "80", "0"]),
+    ] {
+        let mark = &decoded.children[0][index];
+        assert_eq!(mark.0, "POSITION_MARK");
+        let attr = |name| {
+            mark.1
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(attr("Name"), Some("Drop & <火> \"' 🎧"));
+        assert_eq!(attr("Type"), Some(kind));
+        assert_eq!(attr("Start"), Some("1.234"));
+        assert_eq!(attr("End"), end);
+        assert_eq!([attr("Red"), attr("Green"), attr("Blue")], rgb.map(Some));
+    }
+    let raw = std::str::from_utf8(&data).unwrap();
+    assert!(raw.contains("&amp;") && raw.contains("&lt;") && raw.contains("&quot;"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn saved_loops_cli_separates_counts_and_preserves_exact_range_metadata() {
     use oxidj_library::{Catalog, LibraryCue, LibrarySnapshot, LibraryTrack, SavedHotCue};
     let dir = scratch();

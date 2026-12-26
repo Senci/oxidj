@@ -203,6 +203,38 @@ fn pad_colour(n: usize, cue: Option<&LibraryCue>) -> Color32 {
         .unwrap_or(PAD_COLOURS[(n.max(1) - 1) % PADS])
 }
 
+/// Imported colours keep precedence; local metadata supplies all other pads.
+fn deck_pad_colour(deck: &Deck, n: usize) -> Color32 {
+    if let Some(cue) = deck.track.as_ref().and_then(|t| t.hot_cue(n)) {
+        return pad_colour(n, Some(cue));
+    }
+    deck.pads[n - 1]
+        .as_ref()
+        .and_then(|c| c.colour)
+        .map_or_else(|| pad_colour(n, None), |[r, g, b]| rgb(r, g, b))
+}
+
+fn deck_pad_name(deck: &Deck, n: usize) -> Option<&str> {
+    if deck.track.as_ref().and_then(|t| t.hot_cue(n)).is_some() {
+        return None;
+    }
+    deck.pads[n - 1].as_ref().and_then(|c| c.name.as_deref())
+}
+
+/// One row, Unicode-safe ellipsis, using the same painter and font as its caller.
+fn cue_text(
+    painter: &egui::Painter,
+    text: String,
+    width: f32,
+    font: FontId,
+    ink: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text, font, ink);
+    job.wrap.max_width = width.max(0.0);
+    job.wrap.max_rows = 1;
+    painter.layout_job(job)
+}
+
 // ------------------------------------------------------------------ model
 
 /// A track loaded on a deck (read once, on load).
@@ -1726,18 +1758,28 @@ pub(crate) fn cue_label_at(deck: &Deck, window: (f64, f64), rect: Rect, x: f32) 
     for (i, pad) in deck.pads.iter().enumerate() {
         if let Some(cue) = pad {
             let ms = f64::from(cue.start_ms);
+            let suffix = deck_pad_name(deck, i + 1)
+                .map(|name| format!(" · {name}"))
+                .unwrap_or_default();
             if let Some(end) = cue.end_ms {
                 let length = f64::from(end - cue.start_ms) / 1000.0;
                 consider(
                     ms,
-                    format!("Loop {} · {length:.3} s · {}", i + 1, format_clock(ms)),
+                    format!(
+                        "Loop {} · {length:.3} s · {}{suffix}",
+                        i + 1,
+                        format_clock(ms)
+                    ),
                 );
                 consider(
                     f64::from(end),
-                    format!("Loop {} end · {length:.3} s", i + 1),
+                    format!("Loop {} end · {length:.3} s{suffix}", i + 1),
                 );
             } else {
-                consider(ms, format!("Hot cue {} · {}", i + 1, format_clock(ms)));
+                consider(
+                    ms,
+                    format!("Hot cue {} · {}{suffix}", i + 1, format_clock(ms)),
+                );
             }
         }
     }
@@ -1834,13 +1876,22 @@ fn paint_cues(
             bracket(
                 f64::from(cue.start_ms),
                 f64::from(end),
-                pad_colour(index + 1, track.hot_cue(index + 1)),
+                deck_pad_colour(deck, index + 1),
                 46,
             );
         }
     }
     if let Some((a, b)) = deck.loop_range {
-        bracket(a, b, label, 40);
+        let colour = deck
+            .loop_pad
+            .filter(|&slot| {
+                track.hot_cue(slot + 1).is_none()
+                    && deck.pads[slot].as_ref().is_some_and(|cue| {
+                        f64::from(cue.start_ms) == a && cue.end_ms.map(f64::from) == Some(b)
+                    })
+            })
+            .map_or(label, |slot| deck_pad_colour(deck, slot + 1));
+        bracket(a, b, colour, 40);
     }
     let edge_y = if top_edge { rect.top() } else { rect.bottom() };
     let dir = if top_edge { 1.0 } else { -1.0 };
@@ -1868,7 +1919,7 @@ fn paint_cues(
             continue;
         }
         let n = index + 1;
-        let colour = pad_colour(n, track.hot_cue(n));
+        let colour = deck_pad_colour(deck, n);
         let x0 = (x - 1.0).clamp(rect.left(), rect.right() - 2.0);
         painter.rect_filled(
             Rect::from_min_max(pos2(x0, rect.top()), pos2(x0 + 2.0, rect.bottom())),
@@ -1885,7 +1936,9 @@ fn paint_cues(
         let f = Rect::from_min_size(pos2(fx, fy), size);
         painter.rect_filled(f, 2.0, colour);
         let dark = rgb(0x10, 0x10, 0x18);
-        let text = if contrast(colour, dark) >= contrast(colour, Color32::WHITE) {
+        let text = if track.hot_cue(n).is_none() {
+            crate::theme::ink_on(colour)
+        } else if contrast(colour, dark) >= contrast(colour, Color32::WHITE) {
             dark
         } else {
             Color32::WHITE
@@ -1898,6 +1951,30 @@ fn paint_cues(
         let gp = f.center() - galley.size() / 2.0;
         if f.contains_rect(Rect::from_min_size(gp, galley.size())) {
             painter.galley(gp, galley, text);
+        }
+        if let Some(name) = deck_pad_name(deck, n) {
+            let left = f.right() + 2.0;
+            // Stop before the next pad marker, never paint over its flag.
+            let right = deck
+                .pads
+                .iter()
+                .flatten()
+                .map(|c| x_at(f64::from(c.start_ms), window, rect))
+                .filter(|next| *next > left)
+                .fold(rect.right(), f32::min);
+            let width = (right - left - 2.0).min(130.0);
+            if width >= 12.0 {
+                let g = cue_text(
+                    painter,
+                    name.to_owned(),
+                    width - 4.0,
+                    FontId::proportional(11.0),
+                    text,
+                );
+                let r = Rect::from_min_size(pos2(left, fy), vec2(g.size().x + 4.0, size.y));
+                painter.rect_filled(r, 2.0, colour);
+                painter.galley(r.center() - g.size() / 2.0, g, text);
+            }
         }
     }
 }
@@ -3239,7 +3316,7 @@ impl LibraryApp {
                 }
                 let n = p + 1;
                 let set = deck.pads[p].is_some();
-                let colour = pad_colour(n, deck.track.as_ref().and_then(|t| t.hot_cue(n)));
+                let colour = deck_pad_colour(deck, n);
                 let loop_length = deck.pads[p]
                     .as_ref()
                     .and_then(|cue| cue.end_ms.map(|end| f64::from(end - cue.start_ms) / 1000.0));
@@ -3273,8 +3350,12 @@ impl LibraryApp {
                 } else {
                     "Empty hot cue; click to set and save"
                 };
+                let pad_name = deck_pad_name(deck, n);
+                let name = pad_name.map_or(name.clone(), |label| format!("{name} · {label}"));
+                let tip = pad_name.map_or(tip.to_owned(), |label| format!("{label}\n{tip}"));
                 let response =
-                    pad_button(ui, r, d, n, set, colour, loaded, &name, tokens).on_hover_text(tip);
+                    pad_button(ui, r, d, n, set, colour, loaded, &name, pad_name, tokens)
+                        .on_hover_text(tip);
                 if loop_length.is_some() {
                     let at = r.right_top() + vec2(-11.0, 4.0);
                     let ink = crate::theme::ink_on(colour);
@@ -4115,6 +4196,7 @@ fn pad_button(
     colour: Color32,
     enabled: bool,
     name: &str,
+    pad_name: Option<&str>,
     tokens: ColorTokens,
 ) -> egui::Response {
     let response = ui.interact(
@@ -4153,7 +4235,32 @@ fn pad_button(
             egui::StrokeKind::Inside,
         );
     }
-    let g = painter.layout_no_wrap(n.to_string(), crate::theme::small_font(), ink);
+    let g = if let Some(name) = pad_name {
+        // Keep the number even at narrow widths; truncate the name only.
+        let number = painter.layout_no_wrap(format!("{n} "), crate::theme::small_font(), ink);
+        let available = (rect.width() - 8.0 - number.size().x).max(0.0);
+        let label = cue_text(
+            &painter,
+            name.to_owned(),
+            available,
+            crate::theme::small_font(),
+            ink,
+        );
+        let x = rect.center().x - (number.size().x + label.size().x) / 2.0;
+        painter.galley(
+            pos2(x, rect.center().y - number.size().y / 2.0),
+            number.clone(),
+            ink,
+        );
+        painter.galley(
+            pos2(x + number.size().x, rect.center().y - label.size().y / 2.0),
+            label,
+            ink,
+        );
+        return response;
+    } else {
+        painter.layout_no_wrap(n.to_string(), crate::theme::small_font(), ink)
+    };
     painter.galley(rect.center() - g.size() / 2.0, g, ink);
     response
 }
