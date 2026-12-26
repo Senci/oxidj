@@ -334,6 +334,8 @@ fn pad_identity_survives_empty_set_and_loop_label_changes() {
             id,
             "saved value must not change ID"
         );
+        // The save's reply restores the stored value: let it arrive first.
+        h.wait_cues();
         h.app.decks.decks[d].pads[3].as_mut().unwrap().end_ms = Some(9000);
         let out = h.settle();
         assert_eq!(
