@@ -2,7 +2,7 @@
 
 Condensed 2026-11-02. Full prior text (per-increment M4 evidence, pre-alpha archive index, B1/B2 and F-09 notes, sequencing): [docs/history/mvp-2026-11-02.md](../docs/history/mvp-2026-11-02.md). Current stage and gates: [plan/STATUS.md](STATUS.md). Product proof (idea.md MVP): *import a real DJ library, manage it safely in OxiDJ, export it again, and continue using compatible DJ software/hardware without unexpected metadata loss.* The MVP is library-first.
 
-## Pad names and colours v40 — pending independent review
+## Pad names and colours v40 — independently approved
 
 Saved cues and loops have a shared name/colour dialog, eight swatches plus
 Default, exact guarded undo and full-value ordered writes. Metadata survives
@@ -10,8 +10,8 @@ restart, both decks, identical copies, edited tags and vendor-library update.
 Saved names/colours appear on pads and both waveforms, with readable ink and
 ellipsis/full tooltips. XML retains Name/RGB including special characters and
 emoji; imported-only bytes stay unchanged. No dependency or format change.
-Seven focused UI regressions and independent CLI XML checks pass; final gates
-are on task `t_79fb4c0c`. Pictures/vendor check remain with the lead.
+Approved at `947911b` with the full gate passed (`t_79fb4c0c`). The real Rekordbox
+check is open.
 [Rules and evidence](../docs/milestones/v40-cue-names/README.md).
 
 ## Reliable clicks and press-time controls v39 — independently approved

@@ -1,6 +1,18 @@
 # Project Status
 
-## Pad names and colours (v40) — pending independent review
+## Paused by the owner on 2026-12-26 after v40
+
+v35–v40 are finished; nothing is half-built. Pick up here, in this order:
+1. Real Rekordbox check on the Windows VM (synthetic tracks): saved loops (v38),
+   names and colours (v40), first import and re-import. Needs the VM running.
+2. Play history that can be saved as a playlist. Not started; first confirm the gap.
+3. Restore a library backup inside the app. Must accept older formats:
+   `validate_database` refuses every backup that is not the current format, and the
+   backups made before v30–v40 are format 10.
+4. Open question: UI frames of about 1 s on the busy test screen. Cause unknown;
+   clicks survive them since v39.
+
+## Pad names and colours (v40) — independently approved
 
 Task `t_79fb4c0c`, branch `feature/cue-names-v40`, format 15 unchanged.
 Stage 1 `6024300`: normalized names, ordered full-value CAS and guarded undo.
@@ -13,8 +25,8 @@ stale popup/storage/undo, six-second update lock, tag rebind and vendor update.
 The library concurrent CAS test passes. CLI XML suite: 33 passed, 1 ignored,
 including independent decoded Unicode/XML-special names, RGB and frozen
 imported-only bytes. Production build with JACK passes. Stage 1 fast gate
-passed; final fast/full gate results are recorded on the card and in commits.
-Pictures and the real Rekordbox check follow from the lead; no install/push.
+passed. Approved at `947911b`; builder's and reviewer's full gates passed (UI 594,
+4 ignored). The real Rekordbox check is open.
 [Rules and evidence](../docs/milestones/v40-cue-names/README.md).
 
 ## Press-time controls (v39) — independently approved

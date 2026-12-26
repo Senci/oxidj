@@ -1,8 +1,16 @@
 # Pad names and colours (v40)
 
-Candidate on `feature/cue-names-v40`, task `t_79fb4c0c`, base `4e47de9`.
+Status: built by GPT-6.1 Sol, independently reviewed and approved by GPT-6.1 Terra
+at `947911b7ff723819c99ee254572de5d7de581fc3` (task `t_79fb4c0c`), base `4e47de9`.
+
+| Before (v39) | After (v40) |
+|---|---|
+| ![v39 pads without names](before.png) | ![v40 pads with names and colours](after.png) |
+
+Synthetic demo library, release builds.
+
 Stage 1 is `6024300`; stage 2 completes display/export and the lead's dialog
-polish. Independent review is pending. No new dependency or library format
+polish. No new dependency or library format
 change: format 15 already stores the complete saved cue/loop value.
 
 ## Use
@@ -81,8 +89,10 @@ Imported slots win unchanged. XML escaping and Unicode are tested with
   byte baseline.
 - `cargo build --manifest-path prototypes/oxidj-library-ui/Cargo.toml --locked --features jack`:
   exit 0 (normal non-test production build).
-- Final `cargo xtask ci` and background `cargo xtask ci-full`: see the stage-2
-  commit body and card for exact results; no full-gate success is implied here.
+- Approved code: `cargo xtask ci-full` exit 0, run separately by builder and
+  reviewer: ci=ok test=ok ui-test=ok deny=ok [all pass]; UI 594 passed, 4 ignored.
+- Lead check of the approved code in the running app: a cue, a loop and a long
+  name saved with colour, start and end unchanged, short names readable in full.
 
 The busy regression first failed when its synthetic lock omitted the active
 update guard (ordinary saves retain the existing five-second ceiling); it
@@ -92,7 +102,8 @@ as AccessKit `toggled`, and the assertion now verifies that actual property.
 
 ## Not run / not claimed
 
-Lead owns final pictures and real Rekordbox import/re-import. No installation,
-push, real-library edit, new vendor qualification, hardware or platform claim.
+Real Rekordbox import of saved loops (v38), names and colours (v40) is **NOT RUN**;
+the Windows VM was off. No real-library edit, hardware or platform claim.
 The lead separately reports a stage-1 Bot Screen check of menu/key ownership,
-Purple + Enter, unchanged position and Ctrl+Z; that predates stage-2 polish.
+Purple + Enter, unchanged position and Ctrl+Z; that predates stage-2 polish. NOT RUN by hand: second deck, restart, imported pads
+and export in the app (automated tests only).
