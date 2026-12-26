@@ -365,6 +365,47 @@ impl Catalog {
         Ok(existing)
     }
 
+    /// Replace the complete effective pad only if it still equals the expected
+    /// value. The comparison and all identical-copy writes share the writer lock.
+    /// `Ok(false)` is a stale edit and writes nothing.
+    pub fn replace_hot_cue_if_unchanged(
+        &mut self,
+        id: TrackId,
+        source: [u8; 32],
+        slot: u8,
+        expected: Option<&SavedHotCue>,
+        value: &SavedHotCue,
+    ) -> Result<bool, CatalogError> {
+        if !(1..=8).contains(&slot) {
+            return Err(CatalogError::InvalidRecord("invalid hot cue slot"));
+        }
+        let key = track_key(id)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let known: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND sha256=?2)",
+            rusqlite::params![key, source.as_slice()],
+            |r| r.get(0),
+        )?;
+        if !known {
+            return Err(CatalogError::InvalidRecord("missing or stale track"));
+        }
+        let holders = cue_write_holders(&tx, key, slot, &source)?;
+        let existing = tx.query_row(
+            "SELECT position_ms,end_ms,name,red,green,blue FROM track_hot_cues WHERE track_id=?1 AND slot=?2 AND source_sha256=?3",
+            rusqlite::params![holders[0], slot, source.as_slice()], |r| read_cue(r, 0),
+        ).optional()?;
+        if existing.as_ref() != expected {
+            return Ok(false);
+        }
+        for owner in holders {
+            write_cue(&tx, owner, slot, &source, value)?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Read all eight cues for the current source identity in one snapshot.
     pub fn hot_cues(
         &self,
@@ -1479,6 +1520,58 @@ mod tests {
         assert_eq!(vendor_rows(&catalog), before);
         drop(catalog);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn cue_metadata_compare_and_swap_serializes_identical_copies() {
+        let path = db();
+        let mut c = Catalog::open(&path).unwrap();
+        let a = c.insert_track("a", "/a", [7; 32], 10).unwrap();
+        let b = c.insert_track("b", "/b", [7; 32], 10).unwrap();
+        let original = SavedHotCue {
+            start_ms: 100,
+            end_ms: Some(200),
+            name: Some("Old".into()),
+            colour: Some([1, 2, 3]),
+        };
+        c.set_hot_cue(a.id, [7; 32], 4, original.clone()).unwrap();
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let writers: Vec<_> = ["One", "Two"]
+            .into_iter()
+            .map(|name| {
+                let mut other = Catalog::open(&path).unwrap();
+                let gate = gate.clone();
+                let old = original.clone();
+                std::thread::spawn(move || {
+                    let mut new = old.clone();
+                    new.name = Some(name.into());
+                    gate.wait();
+                    other
+                        .replace_hot_cue_if_unchanged(b.id, [7; 32], 4, Some(&old), &new)
+                        .unwrap()
+                })
+            })
+            .collect();
+        let results: Vec<_> = writers.into_iter().map(|w| w.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|ok| **ok).count(), 1);
+        assert_eq!(
+            c.hot_cue(a.id, [7; 32], 4).unwrap(),
+            c.hot_cue(b.id, [7; 32], 4).unwrap()
+        );
+        assert!(
+            !c.replace_hot_cue_if_unchanged(a.id, [7; 32], 4, Some(&original), &original)
+                .unwrap()
+        );
+        assert!(
+            c.replace_hot_cue_if_unchanged(a.id, [8; 32], 4, Some(&original), &original)
+                .is_err()
+        );
+        assert!(
+            c.replace_hot_cue_if_unchanged(a.id, [7; 32], 9, Some(&original), &original)
+                .is_err()
+        );
+        drop(c);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

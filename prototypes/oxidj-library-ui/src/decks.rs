@@ -537,7 +537,7 @@ pub(crate) fn saved_pad(cue: &LibraryCue) -> oxidj_library::SavedHotCue {
     oxidj_library::SavedHotCue {
         start_ms: cue.start_ms,
         end_ms: cue.end_ms,
-        name: Some(cue.name.clone()),
+        name: (!cue.name.is_empty()).then(|| cue.name.clone()),
         colour: cue.colour,
     }
 }
@@ -3091,6 +3091,7 @@ impl LibraryApp {
         let mut load = None;
         let mut sync_press = None;
         let mut grid_press = None;
+        let mut edit_pad = None;
         let mut range_press = false;
         // Both strips use the grids SYNC actually follows, only while both
         // constant fits are available. Otherwise retain normal display rules.
@@ -3300,6 +3301,21 @@ impl LibraryApp {
                     }
                 }
                 response.context_menu(|ui| {
+                    if ui
+                        .add_enabled(
+                            loaded && set && !imported,
+                            egui::Button::new("Name and colour…"),
+                        )
+                        .on_disabled_hover_text(if imported {
+                            "Imported pads are read-only"
+                        } else {
+                            "Set a pad first"
+                        })
+                        .clicked()
+                    {
+                        edit_pad = Some((d, p));
+                        ui.close();
+                    }
                     if ui
                         .add_enabled(
                             loaded && set && !imported,
@@ -3781,6 +3797,9 @@ impl LibraryApp {
             let at = pos2(pitch_left, range_r.center().y - value.size().y / 2.0);
             ui.painter().galley(at, value, tokens.text);
             layout.tempo[d] = Some(fader_r);
+        }
+        if let Some((d, p)) = edit_pad {
+            self.open_cue_editor(d, p);
         }
         if let Some((d, action)) = grid_press {
             self.edit_deck_grid(d, action);

@@ -1,5 +1,16 @@
 # Project Status
 
+## Pad names and colours (v40) — implementation in progress
+
+Task `t_79fb4c0c`, branch `feature/cue-names-v40`, format 15 unchanged.
+Stage 1 adds a keyboard-owning editor for saved cues and loops, eight named
+swatches, normalized names and full-value conditional worker writes/undo.
+Five focused UI tests and the library concurrent identical-copy CAS test pass.
+The busy FIFO test first failed without an active update guard (the normal
+five-second save ceiling); with the real update guard it passes across a
+six-second writer lock, edit, clear and undo. Stage 2 display/export and final
+full gate/review remain. No real Rekordbox run or pictures yet.
+
 ## Press-time controls (v39) — independently approved
 
 Task `t_72c3ddb7`, branch `feature/pads-on-press-v39`, base `43135b1`.

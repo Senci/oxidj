@@ -177,6 +177,7 @@ impl LibraryApp {
         self.rekordbox_update_window(ctx, tokens);
         self.catalog_export_window(ctx, tokens);
         self.playlist_dialogs(ctx, tokens);
+        self.cue_editor(ctx);
         self.shortcuts_dialog(ctx, tokens);
         self.picker_dialog(ctx, tokens);
         let status = egui::Panel::bottom("status-bar")
