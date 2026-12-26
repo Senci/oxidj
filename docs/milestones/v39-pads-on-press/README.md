@@ -1,8 +1,9 @@
 # v39 — reliable clicks and press-time deck controls
 
 Task `t_72c3ddb7`, branch `feature/pads-on-press-v39`, base `43135b1` (v38).
-No dependency or library format change. Independent review remains required;
-the lead's desktop check below is separate from the widget-test evidence.
+No dependency or library format change. Built by GPT-6.1 Sol, independently reviewed
+and approved by GPT-6.1 Terra at `6b7e4a5f35fbf3698715d196090e198dd0b0478a`.
+No visible layout change, so there are no before/after captures.
 
 ## Stage 1 — cause investigation
 
@@ -69,14 +70,17 @@ speculatively here. No touchscreen/hardware qualification is claimed.
 - Coverage includes both decks, paused/playing, batched and split frames for
   transport and cue/loop-pad actions, Shift clear, alternate activation, stable
   identity, outside-origin gestures, disabled/read-only controls, menus and CUE.
-- Final broad suite and repository gate results are recorded in the handoff.
+- Approved code: `cargo xtask ci-full` exit 0, run separately by builder and
+  reviewer: ci=ok test=ok ui-test=ok deny=ok [all pass]; UI 586 passed, 4 ignored.
 - Lead-reported native app check at `42fad40`: release build, synthetic library,
   Bot Screen, load 70–92. Both decks: 16/16 pads at 250 ms paused, 16/16 at
   1 s paused, 16/16 at 1 s playing: **48/48 registered, each once**. A 1 s
   Play press also started deck B. v38 comparison retained 1/8 at 1 s on paused
   deck B (its Play press was lost too). An extra round interrupted by the
   Bot Screen stopping is void. This is not a reviewer verdict.
-- PASS: standalone full UI suite, 585 passed, 0 failed, 4 ignored, exit 0.
+- Lead check of the approved `6b7e4a5`, deck B playing: 8/8 pads held 1 s; Shift
+  released 30 ms after the press still cleared the pad (2/2); Ctrl+Z restored it;
+  right-click opened the pad menu without another change.
 - NOT RUN: owner desktop, touchscreen, other platforms and physical-device
-  latency qualification. The lead did not manually exercise Shift/menu/focus/
+  latency qualification. The lead did not manually exercise focus activation or
   delayed-drag paths; their widget-test coverage is not native backend proof.
