@@ -7,7 +7,8 @@ Stage 1 `6024300`: normalized names, ordered full-value CAS and guarded undo.
 Stage 2: shared dialog with song/time, nine square accessible swatches and
 selected check/ring; precise saved/restored/refused notices. Saved colours and
 names appear on pads and both waveforms; named loops keep range colours.
-Seven focused UI tests pass, including both decks, identical copies, restart,
+Eight focused UI tests pass, including normal-width two-line pad names, useful
+waveform labels (no lone ellipsis), both decks, identical copies, restart,
 stale popup/storage/undo, six-second update lock, tag rebind and vendor update.
 The library concurrent CAS test passes. CLI XML suite: 33 passed, 1 ignored,
 including independent decoded Unicode/XML-special names, RGB and frozen

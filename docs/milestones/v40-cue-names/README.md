@@ -22,9 +22,12 @@ slot's own default colour. Existing other RGB values display as Custom until
 changed, without converting them on a name-only edit.
 
 The full name is in pad tooltips, accessible names and waveform hover labels.
-Pads keep their number and ellipsize long names within the existing geometry.
-Waveform names use compact, ellipsized labels next to the numbered flags;
-they stop at the next marker or right edge. Unnamed and imported pads keep
+Named pads at least 30 px tall use two lines: small number at top left and
+a centred 10 px name across the full width below it, with 2 px inner margins.
+Shorter pads show only the number; long names ellipsize without changing geometry.
+Detail waveform names require either the whole name or three characters plus
+ellipsis; overview names appear only when they fit whole. Labels stop at the
+next marker or right edge; neither waveform paints a lone ellipsis. Unnamed and imported pads keep
 previous appearance. Both detail and overview use saved RGB, including loop
 regions, with `ink_on` text. Active manual/scaled ranges remain independent.
 
@@ -62,12 +65,16 @@ Imported slots win unchanged. XML escaping and Unicode are tested with
 - `cargo test -p oxidj-library cue_metadata_compare -- --nocapture`: 1 passed,
   concurrent writers through an identical copy produce exactly one CAS winner.
 - `cargo test --manifest-path prototypes/oxidj-library-ui/Cargo.toml cue_names -- --test-threads=2`:
-  7 passed. Real production widgets cover cue/loop save and metadata undo,
+  8 passed. Real production widgets cover cue/loop save and metadata undo,
   clear/undo/restart, both decks, identical copies, six-second update lock/FIFO,
   same-audio tags, library update, Enter/Esc, shortcut ownership, disabled imports,
   all eight swatches/Default, accessible toggle state, Unicode length,
   stale popup, stale storage and stale undo. Painted-shape assertions cover
   pad/detail/overview colours, loop regions, labels, ellipsis and full tooltip.
+  The normal-layout readability regression checks complete Drop/Break labels,
+  a bounded ellipsized 64-character name, top-left numbers and no lone waveform
+  ellipsis. Its first fixture attempt correctly refused editing an imported pad;
+  it passes using saved slots 4–6.
 - `cargo test -p oxidj-cli --test library_import_export`: 33 passed, 1 ignored.
   The actual CLI's XML is decoded independently with quick-xml, including exact
   Name/RGB, loop endpoints, unchanged imported marks and the frozen imported-only

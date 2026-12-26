@@ -1817,6 +1817,7 @@ fn paint_cues(
     deck: &Deck,
     top_edge: bool,
     flag: f32,
+    allow_truncated_names: bool,
     memory: Color32,
     label: Color32,
 ) {
@@ -1971,6 +1972,16 @@ fn paint_cues(
                     FontId::proportional(11.0),
                     text,
                 );
+                // Overview names must fit whole; detail truncation must retain
+                // at least three characters, never an uninformative lone ellipsis.
+                let minimum = painter.layout_no_wrap(
+                    format!("{}…", name.chars().take(3).collect::<String>()),
+                    FontId::proportional(11.0),
+                    text,
+                );
+                if g.elided && (!allow_truncated_names || minimum.size().x > width - 4.0) {
+                    continue;
+                }
                 let r = Rect::from_min_size(pos2(left, fy), vec2(g.size().x + 4.0, size.y));
                 painter.rect_filled(r, 2.0, colour);
                 painter.galley(r.center() - g.size() / 2.0, g, text);
@@ -3035,6 +3046,7 @@ impl LibraryApp {
                     deck,
                     up,
                     14.0,
+                    true,
                     tokens.error,
                     tokens.text,
                 );
@@ -4045,6 +4057,7 @@ impl LibraryApp {
                 deck,
                 true,
                 OVERVIEW_FLAG,
+                false,
                 tokens.error,
                 tokens.text,
             );
@@ -4235,32 +4248,26 @@ fn pad_button(
             egui::StrokeKind::Inside,
         );
     }
-    let g = if let Some(name) = pad_name {
-        // Keep the number even at narrow widths; truncate the name only.
-        let number = painter.layout_no_wrap(format!("{n} "), crate::theme::small_font(), ink);
-        let available = (rect.width() - 8.0 - number.size().x).max(0.0);
+    if let Some(name) = pad_name.filter(|_| rect.height() >= 30.0) {
+        // Reserve the entire second line for the name at normal pad sizes.
+        // The loop glyph owns the top right; the number stays top left.
+        let number = painter.layout_no_wrap(n.to_string(), FontId::proportional(9.0), ink);
+        painter.galley(rect.left_top() + vec2(3.0, 2.0), number, ink);
         let label = cue_text(
             &painter,
             name.to_owned(),
-            available,
-            crate::theme::small_font(),
+            rect.width() - 4.0,
+            FontId::proportional(10.0),
             ink,
         );
-        let x = rect.center().x - (number.size().x + label.size().x) / 2.0;
-        painter.galley(
-            pos2(x, rect.center().y - number.size().y / 2.0),
-            number.clone(),
-            ink,
+        let lower = Rect::from_min_max(
+            rect.left_top() + vec2(2.0, 14.0),
+            rect.right_bottom() - vec2(2.0, 2.0),
         );
-        painter.galley(
-            pos2(x + number.size().x, rect.center().y - label.size().y / 2.0),
-            label,
-            ink,
-        );
+        painter.galley(lower.center() - label.size() / 2.0, label, ink);
         return response;
-    } else {
-        painter.layout_no_wrap(n.to_string(), crate::theme::small_font(), ink)
-    };
+    }
+    let g = painter.layout_no_wrap(n.to_string(), crate::theme::small_font(), ink);
     painter.galley(rect.center() - g.size() / 2.0, g, ink);
     response
 }

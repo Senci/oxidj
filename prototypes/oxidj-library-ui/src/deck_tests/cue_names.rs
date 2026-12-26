@@ -409,6 +409,96 @@ fn cue_names_saved_colours_painted_on_pad_waveforms_and_loop_with_full_labels() 
 }
 
 #[test]
+fn cue_names_normal_pad_two_lines_and_no_unreadable_waveform_chips() {
+    let (root, mut h) = fresh("cue-names-readable", 20.0);
+    h.select_and_load("a-120.wav", egui::Key::A);
+    h.wait_cues();
+    let long = "W".repeat(64);
+    for (slot, name) in ["Drop", "Break", long.as_str()].into_iter().enumerate() {
+        let slot = slot + 3; // fixture slots 1–3 contain read-only imports
+        // Nearby marks also force the overview's available name width below
+        // the three-character minimum; the detail still has useful room.
+        h.seek(0, 5000.0 + slot as f64 * 700.0);
+        h.click(h.layout().pads[0].unwrap()[slot].center());
+        h.wait_cues();
+        open(&mut h, 0, slot);
+        type_name(&mut h, name);
+        text_button(&mut h, "Save");
+        h.wait_cues();
+    }
+    h.seek(0, 5500.0);
+    let out = h.settle();
+    for (slot, name) in ["Drop", "Break", long.as_str()].into_iter().enumerate() {
+        let pad = h.layout().pads[0].unwrap()[slot + 3];
+        assert!(
+            pad.height() >= 30.0 && pad.width() < 45.0,
+            "normal pad: {pad:?}"
+        );
+        let text = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t)
+                    if t.galley.job.text == name && pad.intersects(t.visual_bounding_rect()) =>
+                {
+                    Some(t)
+                }
+                _ => None,
+            })
+            .expect("name painted on production pad");
+        assert_eq!(text.galley.elided, slot == 2, "{name}");
+        assert!(
+            pad.contains_rect(text.visual_bounding_rect()),
+            "{name} stays inside pad"
+        );
+        let number = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t)
+                    if t.galley.job.text == (slot + 4).to_string()
+                        && pad.contains_rect(t.visual_bounding_rect()) =>
+                {
+                    Some(t)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(number.pos.x < pad.center().x);
+        assert!(number.visual_bounding_rect().bottom() <= text.visual_bounding_rect().top());
+    }
+    for rect in [
+        h.layout().halves.unwrap()[0],
+        h.layout().overviews.unwrap()[0],
+    ] {
+        for s in &out.shapes {
+            if let Shape::Text(t) = &s.shape
+                && rect.intersects(t.visual_bounding_rect())
+                && ["Drop", "Break", long.as_str()].contains(&t.galley.job.text.as_str())
+            {
+                let painted: String = t
+                    .galley
+                    .rows
+                    .iter()
+                    .flat_map(|r| r.glyphs.iter().map(|g| g.chr))
+                    .collect();
+                assert_ne!(painted, "…", "no lone ellipsis in {rect:?}");
+                if rect == h.layout().overviews.unwrap()[0] {
+                    assert!(!t.galley.elided, "overview names must fit whole");
+                } else if t.galley.elided {
+                    assert!(
+                        painted.chars().count() >= 4,
+                        "three characters plus ellipsis: {painted}"
+                    );
+                }
+            }
+        }
+    }
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn cue_names_stale_popup_and_stale_worker_never_overwrite() {
     let (root, mut h) = fresh("cue-names-stale", 20.0);
     h.select_and_load("a-120.wav", egui::Key::A);
