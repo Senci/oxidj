@@ -6,6 +6,12 @@ OxiDJ is a modern, open-source DJ library manager and performance application wr
 
 ## Status
 
+**Press-time controls (v39):** pads, Play and loop buttons act
+on the primary press, never again on release. Ordinary clicks no longer expire
+across a slow frame. Shift-clear uses the modifiers at the press, even if Shift
+is released before the frame. Mouse/keyboard menus remain; touchscreen long-press menus
+are a [known limitation](docs/milestones/v39-pads-on-press/README.md).
+
 **Fits deck** (`Ctrl+M`, [rules](docs/milestones/v36-matching-songs/README.md)) lists the songs that suit the loaded one by tempo and key; these are suggestions by numbers, not a promise that songs mix well.
 
 M0 and the bounded local M1–M3 scopes are complete; M4/M7 interoperability and M6 analysis remain in progress. The M8 two-deck UI and audio engine are provisional, not a production or hardware compatibility claim. See [project status](plan/STATUS.md) and [audio handoff](plan/AUDIO.md). The separate 500k-track/60fps qualification remains unpassed.
@@ -103,7 +109,7 @@ Saved loops survive restart and are exported to Rekordbox XML, with separate
 loop counts. Loop marks, lengths and waveform regions identify them.
 
 **Library format 15: older versions cannot open the library after upgrade.**
-Back up before upgrading. Names and colours are preserved; their editor is v39.
+Back up before upgrading. Names and colours are preserved; their editor is planned for v40.
 [Behavior, tests and limits](docs/milestones/v38-saved-loops/README.md).
 Independent review and the real Rekordbox check are still pending; not installed.
 

@@ -58,6 +58,12 @@ use track_edit::*;
 use widgets::*;
 use xml_order::*;
 
+/// Click duration is measured between UI frames, not native event timestamps.
+/// Slow frames must not discard a stationary mouse click anywhere in the app.
+fn configure_context(ctx: &egui::Context) {
+    ctx.options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
+}
+
 /// Headless frames have no renderer: explicitly consume the GPU texture work.
 #[cfg(test)]
 fn test_frame(
@@ -65,6 +71,7 @@ fn test_frame(
     input: egui::RawInput,
     ui: impl FnMut(&mut egui::Ui),
 ) -> egui::FullOutput {
+    configure_context(ctx);
     let mut output = ctx.run_ui(input, ui);
     output.textures_delta.clear();
     output
@@ -99,6 +106,7 @@ fn main() -> eframe::Result<()> {
         session.app_id,
         session.options,
         Box::new(move |cc| {
+            configure_context(&cc.egui_ctx);
             cc.egui_ctx.enable_accesskit();
             let app = if let Some(preset) = preset {
                 // Do not read saved preferences, environment output selection,

@@ -3171,7 +3171,7 @@ impl LibraryApp {
             } else {
                 (Icon::Play, "play")
             };
-            if icon_button(
+            let play = icon_button(
                 ui,
                 play_r,
                 play_icon,
@@ -3182,9 +3182,8 @@ impl LibraryApp {
                 tokens.success,
                 tokens,
             )
-            .on_hover_text(format!("Deck {letter} {play_name}"))
-            .clicked()
-            {
+            .on_hover_text(format!("Deck {letter} {play_name}"));
+            if crate::components::pressed_or_activated(&play) {
                 deck.toggle_play();
             }
             layout.cue[d] = Some(cue_r);
@@ -3196,7 +3195,7 @@ impl LibraryApp {
                 let active = (k == 0 && deck.loop_in.is_some()) || (k == 1 && has_loop);
                 let name = ["loop in", "loop out / exit", "halve loop", "double loop"][k];
                 let name = format!("Deck {letter} {name}");
-                let clicked = match k {
+                let response = match k {
                     0 | 1 => icon_button(
                         ui,
                         r,
@@ -3208,8 +3207,7 @@ impl LibraryApp {
                         tokens.text,
                         tokens,
                     )
-                    .on_hover_text(name.clone())
-                    .clicked(),
+                    .on_hover_text(name.clone()),
                     _ => deck_button(
                         ui,
                         r,
@@ -3220,10 +3218,9 @@ impl LibraryApp {
                         c.outer,
                         tokens,
                     )
-                    .on_hover_text(name.clone())
-                    .clicked(),
+                    .on_hover_text(name.clone()),
                 };
-                if clicked {
+                if crate::components::pressed_or_activated(&response) {
                     match k {
                         0 => deck.loop_in(),
                         1 => deck.loop_out(),
@@ -3276,7 +3273,7 @@ impl LibraryApp {
                     "Empty hot cue; click to set and save"
                 };
                 let response =
-                    pad_button(ui, r, n, set, colour, loaded, &name, tokens).on_hover_text(tip);
+                    pad_button(ui, r, d, n, set, colour, loaded, &name, tokens).on_hover_text(tip);
                 if loop_length.is_some() {
                     let at = r.right_top() + vec2(-11.0, 4.0);
                     let ink = crate::theme::ink_on(colour);
@@ -3295,8 +3292,8 @@ impl LibraryApp {
                         Stroke::new(1.0, ink),
                     );
                 }
-                if response.clicked() {
-                    if ui.input(|i| i.modifiers.shift) {
+                if let Some(modifiers) = crate::components::activation_modifiers(&response) {
+                    if modifiers.shift {
                         deck.clear_pad(p);
                     } else {
                         deck.pad(p);
@@ -4093,6 +4090,7 @@ pub(crate) fn reset_clicked(slider: &egui::Response) -> bool {
 fn pad_button(
     ui: &mut Ui,
     rect: Rect,
+    deck: usize,
     n: usize,
     set: bool,
     colour: Color32,
@@ -4102,7 +4100,7 @@ fn pad_button(
 ) -> egui::Response {
     let response = ui.interact(
         rect,
-        ui.scope_id().with(("pad", name)),
+        ui.scope_id().with(("pad", deck, n)),
         if enabled {
             Sense::click()
         } else {

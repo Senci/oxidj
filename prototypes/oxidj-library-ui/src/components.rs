@@ -2,6 +2,45 @@ use eframe::egui::{self, Color32, RichText, Stroke};
 
 use crate::theme::ColorTokens;
 
+/// Activate a click-sensing control at the primary press, never again on
+/// release. Keep egui's keyboard/accessibility activation, which has no
+/// pointer click. Ownership comes from egui (not hover), and the raw press
+/// position rejects gestures that began outside even when events are batched.
+pub fn pressed_or_activated(response: &egui::Response) -> bool {
+    activation_modifiers(response).is_some()
+}
+
+/// Pointer activation retains the press event's modifiers, which can differ
+/// from the final frame state. Keyboard/accessibility use the frame modifiers.
+pub fn activation_modifiers(response: &egui::Response) -> Option<egui::Modifiers> {
+    if !response.enabled() || !response.sense.senses_click() {
+        return None;
+    }
+    let primary = egui::PointerButton::Primary;
+    let pointer_click = response.clicked_by(primary);
+    let pointer_owned = response.is_pointer_button_down_on() || pointer_click;
+    let alternate_activation = response.clicked() && !pointer_click;
+    response.ctx.input(|input| {
+        if pointer_owned {
+            let press = input.events.iter().find_map(|event| match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: true,
+                    modifiers,
+                } if *button == primary && response.interact_rect.contains(*pos) => {
+                    Some(*modifiers)
+                }
+                _ => None,
+            });
+            if press.is_some() {
+                return press;
+            }
+        }
+        alternate_activation.then_some(input.modifiers)
+    })
+}
+
 /// A native egui button styled as the library's primary action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PrimaryActionButton<'a> {
