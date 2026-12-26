@@ -6,7 +6,7 @@ OxiDJ is a modern, open-source DJ library manager and performance application wr
 
 ## Status
 
-**Press-time controls (v39, review pending):** pads, Play and loop buttons act
+**Press-time controls (v39):** pads, Play and loop buttons act
 on the primary press, never again on release. Ordinary clicks no longer expire
 across a slow frame. Shift-clear uses the modifiers at the press, even if Shift
 is released before the frame. Mouse/keyboard menus remain; touchscreen long-press menus
@@ -109,7 +109,7 @@ Saved loops survive restart and are exported to Rekordbox XML, with separate
 loop counts. Loop marks, lengths and waveform regions identify them.
 
 **Library format 15: older versions cannot open the library after upgrade.**
-Back up before upgrading. Names and colours are preserved; their editor is v39.
+Back up before upgrading. Names and colours are preserved; their editor is planned for v40.
 [Behavior, tests and limits](docs/milestones/v38-saved-loops/README.md).
 Independent review and the real Rekordbox check are still pending; not installed.
 
