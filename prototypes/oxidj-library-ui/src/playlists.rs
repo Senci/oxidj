@@ -196,7 +196,8 @@ impl LibraryApp {
 
     /// One of the library's own dialogs is open.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.catalog_append_pending.is_some()
+        self.cue_editor_open()
+            || self.catalog_append_pending.is_some()
             || self.catalog_create_pending.is_some()
             || self.catalog_remove_pending.is_some()
             || self.catalog_rename_open

@@ -20,12 +20,13 @@ struct Edit {
     kind: ChangeKind,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 enum ChangeKind {
     #[default]
     Normal,
     SetIfEmpty,
     ClearIfOwn(u64),
+    ReplaceIfUnchanged(Option<SavedHotCue>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -77,7 +78,7 @@ impl DeckCues {
     ) {
         let order = NEXT_EDIT.fetch_add(1, Ordering::Relaxed);
         self.pending_errors[slot] = None;
-        self.pending_kinds[slot] = kind;
+        self.pending_kinds[slot] = kind.clone();
         self.pending[slot] = if !matches!(kind, ChangeKind::Normal) {
             Some((order, value.clone()))
         } else {
@@ -261,6 +262,7 @@ struct UndoClear {
     value: SavedHotCue,
     order: u64,
     conditional: bool,
+    expected: Option<SavedHotCue>,
 }
 
 #[derive(Default)]
@@ -280,6 +282,8 @@ pub(crate) struct SavedCues {
     #[cfg(test)]
     pub(crate) source_checks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     undo_clear: Option<UndoClear>,
+    editor: Option<CueEditor>,
+    metadata_actions: HashMap<u64, (bool, bool)>,
     playlist_order: u64,
     #[cfg(test)]
     pub(crate) gate: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<std::sync::Barrier>>>>,
@@ -423,6 +427,27 @@ fn execute(
                                 .hot_cue(id, key.source, (slot + 1) as u8)
                                 .map_err(|e| e.to_string())?;
                             Ok(ConditionalResult::Occupied(existing))
+                        }
+                    }
+                    ChangeKind::ReplaceIfUnchanged(expected) => {
+                        if catalog
+                            .replace_hot_cue_if_unchanged(
+                                id,
+                                key.source,
+                                (slot + 1) as u8,
+                                expected.as_ref(),
+                                value.as_ref().unwrap(),
+                            )
+                            .map_err(|e| e.to_string())?
+                        {
+                            owners.insert((key.clone(), slot), order);
+                            Ok(ConditionalResult::Accepted(value))
+                        } else {
+                            Ok(ConditionalResult::Occupied(
+                                catalog
+                                    .hot_cue(id, key.source, (slot + 1) as u8)
+                                    .map_err(|e| e.to_string())?,
+                            ))
                         }
                     }
                     ChangeKind::Normal => unreachable!(),
@@ -870,7 +895,185 @@ impl SavedCues {
     }
 }
 
+struct CueEditor {
+    key: Key,
+    deck: usize,
+    slot: usize,
+    original: SavedHotCue,
+    name: String,
+    colour: Option<[u8; 3]>,
+    fresh: bool,
+}
+
+/// Shared named swatches; Default uses the existing per-slot colour.
+pub(crate) const CUE_COLOURS: [(&str, [u8; 3]); 8] = [
+    ("Red", [230, 64, 64]),
+    ("Orange", [245, 145, 50]),
+    ("Yellow", [245, 220, 65]),
+    ("Green", [70, 200, 105]),
+    ("Cyan", [60, 200, 220]),
+    ("Blue", [65, 120, 235]),
+    ("Purple", [160, 95, 220]),
+    ("Pink", [235, 100, 175]),
+];
+
+#[test]
+fn cue_names_normalize_unicode_not_bytes() {
+    assert_eq!(cue_name(" \n\tA\0B 🎧  ").as_deref(), Some("AB 🎧"));
+    assert_eq!(cue_name(" \n\r\t"), None);
+    assert_eq!(cue_name(&"🎧".repeat(65)).unwrap().chars().count(), 64);
+}
+
+fn cue_name(text: &str) -> Option<String> {
+    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+    let name: String = clean.trim().chars().take(64).collect();
+    (!name.is_empty()).then_some(name)
+}
+
 impl LibraryApp {
+    pub(crate) fn cue_editor_open(&self) -> bool {
+        self.saved_cues.editor.is_some()
+    }
+
+    pub(crate) fn open_cue_editor(&mut self, deck: usize, slot: usize) {
+        let d = &self.decks.decks[deck];
+        if !d.ready() || d.track.as_ref().and_then(|t| t.hot_cue(slot + 1)).is_some() {
+            return;
+        }
+        if let (Some(key), Some(cue)) = (&d.saved_cues.key, &d.pads[slot]) {
+            self.saved_cues.editor = Some(CueEditor {
+                key: key.clone(),
+                deck,
+                slot,
+                original: cue.clone(),
+                name: cue.name.clone().unwrap_or_default(),
+                colour: cue.colour,
+                fresh: true,
+            });
+        }
+    }
+
+    pub(crate) fn cue_editor(&mut self, ctx: &eframe::egui::Context) {
+        use eframe::egui;
+        let Some(mut edit) = self.saved_cues.editor.take() else {
+            return;
+        };
+        use crate::components::{DialogChoice, dialog, dialog_buttons};
+        let tokens = self.active_tokens();
+        let kind = if edit.original.end_ms.is_some() {
+            "Loop"
+        } else {
+            "Hot cue"
+        };
+        let title = format!("{kind} {}", edit.slot + 1);
+        let song = self.decks.decks[edit.deck]
+            .track
+            .as_ref()
+            .map(|t| t.name.as_str())
+            .unwrap_or("Track");
+        let context = format!(
+            "{song} · {}",
+            crate::decks::format_clock(f64::from(edit.original.start_ms))
+        );
+        // Observe Enter before TextEdit consumes it; global shortcuts already
+        // saw the editor as the keyboard owner at this frame's start.
+        let enter = ctx.input(|i| crate::decks::first_press(i, egui::Key::Enter));
+        let modal = dialog(ctx, "cue-name-colour", &title, 340.0, tokens, |ui| {
+            ui.add(
+                egui::Label::new(egui::RichText::new(context).color(tokens.muted_text)).truncate(),
+            );
+            let label = ui.label("Name");
+            let field = ui
+                .add(egui::TextEdit::singleline(&mut edit.name).desired_width(f32::INFINITY))
+                .labelled_by(label.id);
+            if edit.fresh {
+                field.request_focus();
+                edit.fresh = false;
+            }
+            ui.label("Colour");
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let size = ((ui.available_width() - 8.0 * 4.0) / 9.0).clamp(12.0, 26.0);
+                for (name, value) in std::iter::once(("Default", None))
+                    .chain(CUE_COLOURS.iter().map(|(name, rgb)| (*name, Some(*rgb))))
+                {
+                    let colour = value.map_or(crate::decks::PAD_COLOURS[edit.slot], |[r, g, b]| {
+                        egui::Color32::from_rgb(r, g, b)
+                    });
+                    let selected = edit.colour == value;
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::Button, true, selected, name)
+                    });
+                    ui.painter()
+                        .rect_filled(rect.shrink(2.0), crate::theme::RADIUS, colour);
+                    if selected || response.has_focus() {
+                        ui.painter().rect_stroke(
+                            rect,
+                            crate::theme::RADIUS,
+                            egui::Stroke::new(2.0, tokens.focus),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    if selected {
+                        let point = |x, y| rect.min + egui::vec2(size * x, size * y);
+                        ui.painter().add(egui::Shape::line(
+                            vec![point(0.25, 0.5), point(0.43, 0.68), point(0.76, 0.30)],
+                            egui::Stroke::new(2.0, crate::theme::ink_on(colour)),
+                        ));
+                    }
+                    if response.on_hover_text(name).clicked() {
+                        edit.colour = value;
+                    }
+                }
+            });
+            let selected = CUE_COLOURS
+                .iter()
+                .find(|(_, rgb)| Some(*rgb) == edit.colour)
+                .map_or(
+                    if edit.colour.is_none() {
+                        "Default"
+                    } else {
+                        "Custom"
+                    },
+                    |(name, _)| *name,
+                );
+            ui.colored_label(tokens.muted_text, selected);
+            dialog_buttons(ui, tokens, "Save", true, enter, true)
+        });
+        if modal.cancelled || modal.inner == Some(DialogChoice::Cancel) {
+            return;
+        }
+        if modal.inner != Some(DialogChoice::Confirm) {
+            self.saved_cues.editor = Some(edit);
+            return;
+        }
+        let d = &mut self.decks.decks[edit.deck];
+        if d.saved_cues.key.as_ref() != Some(&edit.key)
+            || d.pads[edit.slot].as_ref() != Some(&edit.original)
+            || d.track
+                .as_ref()
+                .and_then(|t| t.hot_cue(edit.slot + 1))
+                .is_some()
+        {
+            self.notice = format!("{title} was changed meanwhile; nothing was overwritten");
+            return;
+        }
+        let mut value = edit.original.clone();
+        value.name = cue_name(&edit.name);
+        value.colour = edit.colour;
+        if value == edit.original {
+            return;
+        }
+        d.saved_cues.change_with_kind(
+            edit.slot,
+            Some(edit.original.clone()),
+            Some(value),
+            ChangeKind::ReplaceIfUnchanged(Some(edit.original)),
+        );
+    }
+
     /// Keep the independent playlist undo step. The newest accepted edit owns
     /// Ctrl+Z; a replacement track or newly imported pad cannot be overwritten.
     pub(crate) fn undo_saved_cue_clear(&mut self) -> bool {
@@ -895,7 +1098,7 @@ impl LibraryApp {
                         .as_ref()
                         .and_then(|t| t.hot_cue(undo.slot + 1))
                         .is_none()
-                    && deck.pads[undo.slot].is_none()
+                    && deck.pads[undo.slot] == undo.expected
             })
         else {
             self.notice = if self
@@ -916,7 +1119,15 @@ impl LibraryApp {
             "Hot cue"
         };
         let restored_slot = undo.slot + 1;
-        if undo.conditional {
+        let metadata_undo = undo.expected.is_some();
+        if undo.expected.is_some() {
+            deck.saved_cues.change_with_kind(
+                undo.slot,
+                None,
+                Some(undo.value),
+                ChangeKind::ReplaceIfUnchanged(undo.expected),
+            );
+        } else if undo.conditional {
             deck.saved_cues.change_with_kind(
                 undo.slot,
                 None,
@@ -926,8 +1137,15 @@ impl LibraryApp {
         } else {
             deck.saved_cues.change(undo.slot, None, Some(undo.value));
         }
+        self.notice = if metadata_undo {
+            format!(
+                "Restoring name and colour of {} {restored_slot}…",
+                restored_kind.to_lowercase()
+            )
+        } else {
+            format!("{restored_kind} {restored_slot} is back")
+        };
         self.pump_saved_cues(None);
-        self.notice = format!("{restored_kind} {restored_slot} is back");
         true
     }
 
@@ -1029,6 +1247,15 @@ impl LibraryApp {
         }
         queued.sort_by_key(|(_, _, edit)| edit.order);
         for (key, index, edit) in queued {
+            if matches!(edit.kind, ChangeKind::ReplaceIfUnchanged(_)) {
+                self.saved_cues.metadata_actions.insert(
+                    edit.order,
+                    (
+                        edit.value.as_ref().is_some_and(|c| c.end_ms.is_some()),
+                        edit.previous.is_none(),
+                    ),
+                );
+            }
             if self
                 .saved_cues
                 .undo_clear
@@ -1037,9 +1264,7 @@ impl LibraryApp {
             {
                 self.saved_cues.undo_clear = None;
             }
-            if edit.value.is_none()
-                && let Some(value) = edit.previous
-            {
+            if let Some(value) = edit.previous {
                 self.saved_cues.undo_clear = Some(UndoClear {
                     key: key.clone(),
                     deck: index,
@@ -1047,12 +1272,14 @@ impl LibraryApp {
                     value,
                     order: edit.order,
                     conditional: matches!(edit.kind, ChangeKind::ClearIfOwn(_)),
+                    expected: edit.value.clone(),
                 });
             }
             if matches!(edit.kind, ChangeKind::Normal) {
                 self.saved_cues.sessions.get_mut(&key).unwrap().edits[edit.slot] =
                     Some((edit.order, edit.value.clone()));
-                self.saved_cues.sessions.get_mut(&key).unwrap().kinds[edit.slot] = edit.kind;
+                self.saved_cues.sessions.get_mut(&key).unwrap().kinds[edit.slot] =
+                    edit.kind.clone();
             }
             let mut retries: Vec<_> = self.saved_cues.sessions[&key]
                 .write_errors
@@ -1072,7 +1299,12 @@ impl LibraryApp {
                             && deck.saved_cues.pending_errors[slot].is_some()
                             && let Some((order, value)) = deck.saved_cues.pending[slot].clone()
                         {
-                            retries.push((slot, order, value, deck.saved_cues.pending_kinds[slot]));
+                            retries.push((
+                                slot,
+                                order,
+                                value,
+                                deck.saved_cues.pending_kinds[slot].clone(),
+                            ));
                         }
                     }
                 }
@@ -1082,7 +1314,7 @@ impl LibraryApp {
             ))) {
                 let request = match kind {
                     ChangeKind::Normal => Request::Change(key.clone(), slot, value, order),
-                    _ => Request::Conditional(key.clone(), slot, value, order, kind),
+                    _ => Request::Conditional(key.clone(), slot, value, order, kind.clone()),
                 };
                 if let Err(error) = self.saved_cues.send(request) {
                     if matches!(kind, ChangeKind::Normal) {
@@ -1283,6 +1515,33 @@ impl LibraryApp {
                     key
                 }
                 Reply::Conditional(key, slot, order, result) => {
+                    let action = self.saved_cues.metadata_actions.get(&order).copied();
+                    if result.is_ok() {
+                        self.saved_cues.metadata_actions.remove(&order);
+                    }
+                    if let Some((is_loop, restoring)) = action {
+                        let kind = if is_loop { "Loop" } else { "Hot cue" };
+                        match &result {
+                            Ok(ConditionalResult::Accepted(_)) => {
+                                self.notice = if restoring {
+                                    format!(
+                                        "Name and colour of {} {} restored",
+                                        kind.to_lowercase(),
+                                        slot + 1
+                                    )
+                                } else {
+                                    format!("{kind} {}: name and colour saved", slot + 1)
+                                }
+                            }
+                            Ok(ConditionalResult::Occupied(_)) => {
+                                self.notice = format!(
+                                    "{kind} {} was changed meanwhile; nothing was overwritten",
+                                    slot + 1
+                                )
+                            }
+                            Err(_) => {}
+                        }
+                    }
                     // Until acceptance, an edit belongs only to its originating
                     // deck. In particular it must never move a verified deck's
                     // existing cue during the conditional-write queue window.
@@ -1318,8 +1577,26 @@ impl LibraryApp {
                         }
                         Ok(ConditionalResult::Occupied(value)) => {
                             session.saved[slot] = value;
-                            self.notice =
-                                format!("Pad {} already had a saved hot cue; kept it", slot + 1);
+                            if session.edits[slot]
+                                .as_ref()
+                                .is_some_and(|(current, _)| *current < order)
+                            {
+                                session.edits[slot] = None;
+                            }
+                            if self
+                                .saved_cues
+                                .undo_clear
+                                .as_ref()
+                                .is_some_and(|u| u.order == order)
+                            {
+                                self.saved_cues.undo_clear = None;
+                            }
+                            if action.is_none() {
+                                self.notice = format!(
+                                    "Pad {} already had a saved hot cue; kept it",
+                                    slot + 1
+                                );
+                            }
                         }
                         Err(_) => {}
                     }
